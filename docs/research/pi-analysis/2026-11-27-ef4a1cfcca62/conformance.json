@@ -1,0 +1,1887 @@
+{
+  "source_tree_sha256": "422ea00d25158df755e7b135be9dbac55a40311757d684db638d0b7c5b1ba9f6",
+  "oracle_commit": "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe",
+  "cases": [
+    {
+      "id": "case.agent.proxy.eof",
+      "contract_ids": [
+        "agent.proxy.eof"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "取 proxy.test.ts 的无换行终帧和缺终帧两个响应，包含多字节 UTF-8 文本。",
+      "actions": [
+        "对同一响应改变读取边界；分别保留或去掉最后一个终止事件。"
+      ],
+      "expected": "完整尾帧正常收尾；无终帧时 result() 返回 stopReason=error 和固定连接关闭说明。",
+      "fixture_source": "packages/agent/test/proxy.test.ts#L78",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.agent.run.settlement",
+      "contract_ids": [
+        "agent.run.settlement"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "假流返回一个 done；第一个 agent_end 监听器等待栅栏，第二个追加日志。",
+      "actions": [
+        "阻塞第一个监听器时调用 waitForIdle 并提交第二个 prompt；观察后释放栅栏。"
+      ],
+      "expected": "第二个 prompt 拒绝，idle 等待；第二个监听器执行后 idle 才兑现，isStreaming=false。",
+      "fixture_source": "packages/agent/test/agent.test.ts#L400",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.agent.tools.hook-arguments",
+      "contract_ids": [
+        "agent.tools.hook-arguments"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "echo 的 schema 要求 value 为 string，模型发送 {value:'hello'}；beforeToolCall 将 args.value 改成数字 123。",
+      "actions": [
+        "捕获 execute 实参并消费至 agent_end。"
+      ],
+      "expected": "实际执行一次，参数值为 number 123。",
+      "fixture_source": "packages/agent/test/agent-loop.test.ts#L581",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.agent.tools.order",
+      "contract_ids": [
+        "agent.tools.order"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "令假模型同一批返回 A、B，各工具用两个独立 Promise 压住。",
+      "actions": [
+        "两个 execute 都进入后先释放 B，再释放 A；记录 end 及 result 消息。"
+      ],
+      "expected": "tool_execution_end[B,A]；两个 toolResult 的 message_end 顺序 [A,B]，都在两工具的执行结束之后。",
+      "fixture_source": "packages/agent/test/agent-loop.test.ts#L790",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.agent.tools.truncated",
+      "contract_ids": [
+        "agent.tools.truncated"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "假模型先返回 stopReason=length，含两个参数合法的只读计数工具 A、B；第二轮返回普通文本。",
+      "actions": [
+        "记录 execute 次数、执行事件、工具结果和下一次模型请求。"
+      ],
+      "expected": "执行次数为 0；A、B 各产生 start/end 与一个 isError=true 的工具结果；下一次请求可见两个结果。",
+      "fixture_source": "packages/agent/test/agent-loop.test.ts#L509",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.anthropic-prefer",
+      "contract_ids": [
+        "ai.adapters.anthropic-prefer"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "lookup(prefer) 与 named(require) 同时声明；session=s；首请求回 400 invalid_request_error / The compiled grammar is too large，后续回正常 SSE。",
+      "actions": [
+        "记录初次和二次尝试。再调用同 session、other session；对照首 HTTP 回应前触发 AbortSignal 及首响应为 200 后报同文 SSE error。"
+      ],
+      "expected": "严格标记矩阵 [true,true]→[省略,true]→[省略,true]→[true,true]。只在实际降级时有 anthropic_strict_tools_fallback。取消只发一次并 aborted；SSE error 只发一次，最终 error。",
+      "fixture_source": "packages/ai/test/anthropic-strict-tool-fallback.test.ts#L228",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.anthropic-replay",
+      "contract_ids": [
+        "ai.adapters.anthropic-replay"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "三份成功历史：thinking='work',signature=' '；thinking='',signature='signed'；redacted=true,signature='opaque'。",
+      "actions": [
+        "同模型分别以 allowEmptySignature false/true 捕获下一轮 messages；切换模型后重复。"
+      ],
+      "expected": "默认非空 work 回放为 text；开关启用后回放为 thinking 且 signature=''。signed 的空块保留；redacted 回放 opaque data。模型三元组不匹配时上述 thinking 块全部去掉。",
+      "fixture_source": "packages/ai/test/anthropic-empty-thinking-signature-compat.test.ts#L82；packages/ai/test/transform-messages-cross-model-thinking.test.ts#L40",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.billed-total",
+      "contract_ids": [
+        "ai.adapters.billed-total"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "以 catalog 各组成金额合计 1 构造 usage，分别注入 non-BYOK 报 0、BYOK 报 0.1+upstream 0.9、BYOK 仅报 0.1 且无详情。",
+      "actions": [
+        "在 OpenRouter 命中的 Chat/Anthropic 流交付 usage，核对 totalFromProvider 及各成本组成。"
+      ],
+      "expected": "三者总额为 0、1、1，来源标志依次 true、true、false。覆盖只写 total 与来源标志。",
+      "fixture_source": "packages/ai/test/openrouter-cost.test.ts#L25",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.chat-eof",
+      "contract_ids": [
+        "ai.adapters.chat-eof"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "mock 单帧 content='complete answer', finish_reason=null，然后 EOF；另一份有工具块后 EOF。",
+      "actions": [
+        "对 supportsFinishReason=true/false 分别消费；另输入 finish_reason=content_filter。"
+      ],
+      "expected": "要求 finish_reason 时返回 error 和 Stream ended without finish_reason；关闭要求后，文本得到 stop，有调用得到 toolUse。content_filter 有 rawStopReason 与 provider error。",
+      "fixture_source": "packages/ai/test/openai-completions-tool-choice.test.ts#L707；packages/ai/test/openai-completions-raw-stop-reason.test.ts#L72",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.chat-history",
+      "contract_ids": [
+        "ai.adapters.chat-history"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "历史 A 为 thinkingSignature JSON 数组附 encrypted detail；B 只保留某 toolCall.thoughtSignature 的同一旧格式 encrypted detail 对象。",
+      "actions": [
+        "对同模型两份历史分别构造下一轮 Chat Completions 请求，捕获 assistant。"
+      ],
+      "expected": "两者均发同一 reasoning_details 数组；与 choices.delta 同时出现的普通 reasoning 字段优先级为 reasoning_content、reasoning、reasoning_text，正常思考先于同一 delta 的可见文本。",
+      "fixture_source": "packages/ai/test/openai-completions-reasoning-details.test.ts#L118",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.google-eof",
+      "contract_ids": [
+        "ai.adapters.google-eof"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "两端 fake fetch 依次给 0 个 chunk、只有 promptFeedback(PROHIBITED_CONTENT)、CONTINUATION+continuationToken、一个文本块后 AbortSignal。",
+      "actions": [
+        "每种输入均读取最终事件、原始原因、错误消息和请求次数。"
+      ],
+      "expected": "空流为 error，含 0 chunks；单独反馈为 prompt blocked 以及原因。CONTINUATION 只请求一次，length，rawStopReason=CONTINUATION。观察到 signal 的错误终态为 aborted。",
+      "fixture_source": "packages/ai/test/google-stream-errors.test.ts#L63；packages/ai/test/google-stop-reason-continuation.test.ts#L35",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.google-mode",
+      "contract_ids": [
+        "ai.adapters.google-mode"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "同一 require 工具、模型 gemini-3.1-pro-preview、gemini-2.5-pro 及别名 argon-latest+supportsStrictMode=true；工具参数为对象。",
+      "actions": [
+        "分别运行两适配器的 payload 捕获；对支持 strict 的输入改变 toolChoice 为 auto、any、none。"
+      ],
+      "expected": "3.x 与开启覆盖的别名支持 VALIDATED，显式 any/none 改用 ANY/NONE。2.5 未覆盖时 require 失败；不传工具时不发 tools/toolConfig。工具声明使用 parametersJsonSchema，无逐工具 strict 字段。",
+      "fixture_source": "packages/ai/test/google-shared-convert-tools.test.ts#L237",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.google-replay",
+      "contract_ids": [
+        "ai.adapters.google-replay"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "Gemini 3 成功历史里工具 a 带 'AAAAAAAAAAAAAAAAAAAAAA=='、工具 b 无签名、空文本/空思考携同样有效签名；对照非 base64 及跨模型消息。",
+      "actions": [
+        "对两个适配器转换历史，在 model turn 的 parts 中按调用逐项核对。"
+      ],
+      "expected": "签名只在来源及校验均通过的 part 上出现，无签名工具原样回送，空且带有效签名的块保留；跨模型清除签名。Gemini 3 带调用 id。",
+      "fixture_source": "packages/ai/test/google-shared-gemini3-unsigned-tool-call.test.ts#L100；packages/ai/test/google-shared-signed-empty-blocks.test.ts#L59",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.google-tool-parts",
+      "contract_ids": [
+        "ai.adapters.google-tool-parts"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "给 GenAI 与 Vertex 两个 functionCall parts 同 id='x'、名 'read'、参数分别 {n:1}/{n:2}，candidate.finishReason='STOP'；对照第二个缺 id。",
+      "actions": [
+        "捕获事件、最终 output 的两个调用，按 first occurrence 为生成时间/计数分配占位符。"
+      ],
+      "expected": "第一个调用保留 x，第二个为不同的本地 id。各自一组 start→delta(JSON.stringify(args))→end；整个响应 rawStopReason='STOP', stopReason='toolUse'。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.responses-replay",
+      "contract_ids": [
+        "ai.adapters.responses-replay"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "同模型成功历史含 function read(call_1|fc_1)、custom codemode(call_2|ctc_2)；reasoning rs_a 的 output_item.done 缺 encrypted_content，response.completed 给 cipher；对照 done 已给 first。",
+      "actions": [
+        "消费流保存 assistant，再以相同模型串行提交下一请求；重放工具集合支持 codemode grammar。"
+      ],
+      "expected": "传回整份 type:reasoning item，加密值为 cipher（已给 first 则为 first）。两个调用均为 status=completed、call_id=call_1/call_2，项 id=fc_1/ctc_2。grammar 为 input 字符串，function 为字符串化 arguments。",
+      "fixture_source": "packages/ai/test/azure-openai-responses-reasoning-replay.test.ts#L83；packages/ai/test/openai-responses-tool-call-replay.test.ts#L30",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.responses-terminal",
+      "contract_ids": [
+        "ai.adapters.responses-terminal"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "mock SSE 添加 read(call_1|fc_1)，发参数 delta 后直接 response.completed；另喂只有 output_text.delta 的 EOF 及 incomplete(max_output_tokens/content_filter)。",
+      "actions": [
+        "按 wire 顺序送入 stream，等待 .result()，记录最终事件和 rawStopReason。"
+      ],
+      "expected": "缺 output_item.done 的 toolUse 返回 error 与 call id；普通 EOF 返回缺 terminal 的 error。incomplete.max_output_tokens 映射 length，incomplete.content_filter 映射 error 并保留原始原因。",
+      "fixture_source": "packages/ai/test/openai-responses-terminal-event.test.ts#L244；packages/ai/test/openai-responses-terminal-event.test.ts#L396",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.usage-anthropic",
+      "contract_ids": [
+        "ai.adapters.usage-anthropic"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "采用同 tag 的 claude-opus-4-8 固定价格，message_start 写缓存 1M，5m=600k/1h=400k，message_delta 没有输入用量。对照去掉 TTL 细分。",
+      "actions": [
+        "回放成功 SSE，比较 cacheWrite、cacheWrite1h、cost.cacheWrite；另在 message_start 后中断并带 abort 信号。"
+      ],
+      "expected": "两种情况下 cacheWrite 都是 1M；有细分的 cost.cacheWrite 7.75，否则为 6.25；缺值 delta 保留初值，已消费 message_start 后的 abort 保留初始 usage 与 responseId 并结束为 aborted。",
+      "fixture_source": "packages/ai/test/anthropic-cache-write-1h-cost.test.ts#L62；packages/ai/test/anthropic-cache-write-1h-cost.test.ts#L112",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.usage-google",
+      "contract_ids": [
+        "ai.adapters.usage-google"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "对各自的 fake generateContentStream 注入 STOP，usageMetadata: promptTokenCount=20,cachedContentTokenCount=7,candidatesTokenCount=5,thoughtsTokenCount=3,totalTokenCount=29。",
+      "actions": [
+        "分别执行转换和本地估价；以每百万 input/output/cacheRead/cacheWrite 全 1 为 fixture 费率。"
+      ],
+      "expected": "input=13,output=8,reasoning=3,cacheRead=7,cacheWrite=0,totalTokens=29。按组成估算成本为 28/1M，按容差比较；Google 不校正人为不一致的 totalTokenCount。",
+      "fixture_source": "packages/ai/test/google-raw-stop-reason.test.ts#L220",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.usage-openai",
+      "contract_ids": [
+        "ai.adapters.usage-openai"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "两种 API 分别 mock 对应格式：prompt/input=100，completion/output=5，cached=50，cache_write=30，reasoning=2；provider total 人为置 999。",
+      "actions": [
+        "Chat 先以 chunk.usage，再以仅 choice.usage；Responses 送 completed 终态。记录内部 usage。"
+      ],
+      "expected": "共同 input=20,output=5,cacheRead=50,cacheWrite=30,reasoning=2。Chat totalTokens=105，Responses totalTokens=999；原生 total 缺失时后者为 0。",
+      "fixture_source": "packages/ai/test/openai-completions-tool-choice.test.ts#L1591；packages/ai/test/openai-responses-terminal-event.test.ts#L396",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.adapters.wire-strict",
+      "contract_ids": [
+        "ai.adapters.wire-strict"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "函数 check，参数 {s:string}；分别传默认、prefer、require 和 grammar(Lark，唯一必填字符串 s)；切换 supportsStrictMode、supportsOpenAIGrammarTools。",
+      "actions": [
+        "在两种适配器用 onPayload 收集最终工具声明；对 require+unsupported 记录结果与请求次数。"
+      ],
+      "expected": "支持 strict 时默认 false、prefer true。禁用支持时 prefer 省略 strict，require 在发请求前失败。Responses 函数字段平铺，Chat 放在 function 内；启用 grammar 时 Responses 格式平铺，Chat 为 custom.format.grammar；关闭 grammar 能力时按普通函数处理。",
+      "fixture_source": "packages/ai/test/constrained-sampling.test.ts#L92",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.classifier.openai-decision",
+      "contract_ids": [
+        "ai.classifier.openai-decision"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "假 fetch 恒返 504；配置 maxRetries=2，输入 state={v:1}, questions={ok:{type:'bool',instructions:'choose',criteria:{true:'ok',false:'no'}}}。 传入 apiKey='test'。",
+      "actions": [
+        "调用 openai-decisions，记录次数、请求体、onResponse 与结果。"
+      ],
+      "expected": "只有一次 POST，input 是 state 的 JSON 字符串；问题为 predicate，instructions 包含两项含义；onResponse 收到 504 后结果为 error。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.ai.classifier.pi-decision",
+      "contract_ids": [
+        "ai.classifier.pi-decision"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "仅传入原测试的 questions.approved 与原 state，指定 apiKey='test'、本地假 fetch；先返回 responseId='r1', usage={input:3,output:1}, answers={approved:{type:'bool',probability:1.1}}。",
+      "actions": [
+        "通过注入 fetch 返回 200；再把 probability 改为 1 并重复。"
+      ],
+      "expected": "首个结果 stopReason=error、answers={}、responseId=r1 且保留 usage；第二个 stopReason=stop 并返回概率 1。",
+      "fixture_source": "packages/ai/test/pi-decision.test.ts#L39",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.build.catalog.hydrate",
+      "contract_ids": [
+        "build.catalog.hydrate"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "在临时副本预置旧数据；以固定 pin 的目录作为输入。反例删除必需 provider 或用空数组替换。",
+      "actions": [
+        "正常输入先 validateOnly，再两次实际生成并比较摘要；对错误输入捕获错误并比较原目录。"
+      ],
+      "expected": "相同输入生成同一组数据字节；校验模式保留原目录。缺 provider 或空清单在替换前失败，旧数据可见。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.build.release.selection",
+      "contract_ids": [
+        "build.release.selection"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "构造 ai、tui、private evals、无 manifest 的 notes、ai/binaries/darwin-arm64/package.json。",
+      "actions": [
+        "执行发布选择函数，比较目录、包名和版本。"
+      ],
+      "expected": "返回 ai、tui 两项，顺序固定；嵌套 manifest 不得产生重复发布项。",
+      "fixture_source": "scripts/release-packages.test.mjs#L13",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.chord.reload.cycle",
+      "contract_ids": [
+        "chord.reload.cycle"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "采用 reload-cycle.test.ts 首例 v1 provider、工作屏障、v2 raised provider 与 fresh 对象。",
+      "actions": [
+        "启动 v1 工作，等待已到屏障",
+        "reload 到 v2 后释放屏障",
+        "记录错误及是否走满 drain 超时"
+      ],
+      "expected": "错误 code=unavailable、reason=reload_cycle，message 含 app.f(fresh) → app.p；在 drain 上界前完成。",
+      "fixture_source": "packages/chord/test/host/reload-cycle.test.ts#L48",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.chord.store.batch",
+      "contract_ids": [
+        "chord.store.batch"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "用 apply-batch.test.ts 的 everyKind() 与 commits() 获取 outbox。构造 [all[0],all[2]] 以及另一副本中 updateWhere.count 加 1 的序列。",
+      "actions": [
+        "分别送入独立空副本",
+        "读取 lastSeq，再发完整正确批次"
+      ],
+      "expected": "两副本错误后 lastSeq=0；跳序的副本随后可完整应用，行数不符的副本拒绝完整批次（invalid/args）。",
+      "fixture_source": "packages/chord/test/store/apply-batch.test.ts#L257",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.codemode.branch.store",
+      "contract_ids": [
+        "codemode.branch.store"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "空分支先执行 store(\"x\",1); return 1，再执行 store(\"x\",2); text(\"before\"); throw Error(\"failed\")，随后执行 return load(\"x\")。",
+      "actions": [
+        "每次执行后读取会话自定义条目与工具输出",
+        "复用同一活动分支执行读取脚本"
+      ],
+      "expected": "只有成功写 x=1 的脚本追加该键差量。失败脚本保留 before 及错误输出。最后读得 1。",
+      "fixture_source": "packages/coding-agent/test/suite/agent-session-codemode.test.ts#L690",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.codemode.declaration.char-budget",
+      "contract_ids": [
+        "codemode.declaration.char-budget"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "对象只有可选整数属性 n，minimum 为 1；预算分别为 20 和 10。",
+      "actions": [
+        "用两个预算调用 schemaToType"
+      ],
+      "expected": "分别返回 { n?: number; } 和 unknown。",
+      "fixture_source": "packages/codemode/test/declarations.test.ts#L185",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "exact-bytes",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.codemode.image.mime-signature",
+      "contract_ids": [
+        "codemode.image.mime-signature"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "data:image/png;base64,UklGRgAAAABXRUJQ，内容是 WebP 签名。",
+      "actions": [
+        "调用 image 并读取输出记录"
+      ],
+      "expected": "输出为 type=image,data=UklGRgAAAABXRUJQ,mimeType=image/webp。",
+      "fixture_source": "packages/codemode/test/sandbox.test.ts#L97",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.codemode.inline.interrupt-budget",
+      "contract_ids": [
+        "codemode.inline.interrupt-budget"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "inline backend；interruptBudget=1000、timeoutMs=Infinity；原有 portable 套件中指令与 promise jobs 两个计算夹具。",
+      "actions": [
+        "分别执行原套件的两种计算夹具",
+        "检查结果与错误文本；另用 tick 工具的分段 fixture 检查跨调用累计"
+      ],
+      "expected": "前两种返回 ok=false、kind=timeout，消息指出 interrupt budget of 1000；分段 fixture 在多于一次 tick 后同类失败。",
+      "fixture_source": "packages/codemode/test/portable.test.ts#L36",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.codemode.options.first-line",
+      "contract_ids": [
+        "codemode.options.first-line"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "第一行 // @options: {\"max_output_tokens\":0,\"timeout_ms\":1500}，CRLF 后跟 text(1)；另给 timeout_ms=0 及第二行 options 两种反例。",
+      "actions": [
+        "分别调用解析入口，保留 code 与 error"
+      ],
+      "expected": "正常 code 是以 LF 开头的 text(1)，两个数值均保留；零超时与第二行 directive 各自被拒绝，后者给出第 2 行。",
+      "fixture_source": "packages/codemode/test/source.test.ts#L13",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.codemode.remote.output-batch",
+      "contract_ids": [
+        "codemode.remote.output-batch"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "recordingRemote；脚本依次输出整数 0 至 4999 后返回字符串 ok。",
+      "actions": [
+        "收集 execute 的输出，并统计 exchange 次数"
+      ],
+      "expected": "结果 ok=true,value=ok；5000 条记录，最后一条为 console=true 的文本 4999；exchange 次数不超过 6。",
+      "fixture_source": "packages/codemode/test/portable.test.ts#L83",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.codemode.remote.silent-rpc",
+      "contract_ids": [
+        "codemode.remote.silent-rpc"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "remote stub 的 execute 直接返回已完成 Promise，脚本为 return 1。",
+      "actions": [
+        "创建 RemoteCodemodeSandbox",
+        "执行脚本，等候 result"
+      ],
+      "expected": "ok=false、kind=sandbox、message=Remote sandbox returned before the script settled。",
+      "fixture_source": "packages/codemode/test/portable.test.ts#L134",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.codemode.replay.order",
+      "contract_ids": [
+        "codemode.replay.order"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "复用 deterministic.test.ts 的双 wait(a,b) 及 Promise.all 脚本，固定开始时间与种子。",
+      "actions": [
+        "等两个调用与首个 idle",
+        "先给 a 送 seq=2，再给 b 送 seq=1",
+        "记录脚本输出和 idle 序列"
+      ],
+      "expected": "返回数组 [\"b\",\"a\"]；可观察 idle 为 [[0,2],[1,2]]。",
+      "fixture_source": "packages/codemode/test/deterministic.test.ts#L159",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.codemode.store.snapshot-copy",
+      "contract_ids": [
+        "codemode.store.snapshot-copy"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "初始 obj={a:1}；读取后把副本 a 改 2，将 kept={b:1} 写入，再把原对象 b 改 2。",
+      "actions": [
+        "读取 obj 和 kept 的字段并检查 storeWrites"
+      ],
+      "expected": "两次读取字段均为 1；成功的 storeWrites.set 仅有 kept:{b:1}，delete 为空数组。",
+      "fixture_source": "packages/codemode/test/sandbox.test.ts#L444",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.codemode.worker.release",
+      "contract_ids": [
+        "codemode.worker.release"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "text(\"partial\"); await tools.hang()；hang 记录 signal 后挂起，暂挂 worker 的终止完成事件。",
+      "actions": [
+        "确认挂起工具已启动",
+        "取消执行并收集结果",
+        "向旧 worker 注入晚到的 done，再触发 exit"
+      ],
+      "expected": "退出前结果已是 ok:false、kind:aborted；保留 partial 输出和 cancelled 调用，工具信号被取消；late done 不改变结果，worker release 仅随 exit 发生。",
+      "fixture_source": "packages/codemode/test/worker-lifetime.test.ts#L71；packages/codemode/test/worker-lifetime.test.ts#L160",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.cli.print-result",
+      "contract_ids": [
+        "coding.cli.print-result"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "用受控 session 提供最终 assistant，依序 text='a'、thinking='b'、text='c'，stopReason=length。",
+      "actions": [
+        "以 print 模式完成一次 prompt，分开采集 stdout/stderr 与状态码。",
+        "切换 stopReason=aborted，errorMessage='cancelled' 后复测。"
+      ],
+      "expected": "length 时 stdout 为 a\\nc\\n，stderr 含截断原因，退出码 1；aborted 时 stderr 含 cancelled，不输出这两个 text 块，退出码 1。两者均等待宿主 dispose 与 stdout flush。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.cli.sdk-resources",
+      "contract_ids": [
+        "coding.cli.sdk-resources"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "隔离 agentDir、无扩展的临时目录 X，其中 .pi/settings.json 设 notices.cacheMisses=true；用 SessionManager.inMemory(X) 和可控模型。",
+      "actions": [
+        "仅向 createAgentSession 提供上述 manager、agentDir、模型。检查 sessionManager 身份、cwd、settings 和已加载的 CLI 命名内置扩展。",
+        "对比显式装入 builtInExtensions 的资源加载器，避免共享受测目录以外的全局扩展。"
+      ],
+      "expected": "裸 SDK 保留传入的内存 manager，基于 X 取设置和 cwd，四个 CLI 工厂不会由默认 loader 自动出现。显式装配的工厂可按对应配置和替换规则参与装载。",
+      "fixture_source": "packages/coding-agent/test/sdk-session-manager.test.ts#L49",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.commands.discovery",
+      "contract_ids": [
+        "coding.commands.discovery"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "使用一个含内置 /model、额外扩展命令 x、同名扩展 model、模板 p 和 skill s 的 TUI fixture，禁用和启用 skill 命令各一次。",
+      "actions": [
+        "取得四组候选；检查 /model、/x、/p、/skill:s 来源与出现次数。"
+      ],
+      "expected": "内置 model 仅出现一次。x 和 p 均出现；启用时额外出现 skill:s。模板/扩展/技能在基础列表的次序由 createBaseAutocompleteProvider 的入参决定；具体搜索排序由查询词决定。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.config.agent-directory",
+      "contract_ids": [
+        "coding.config.agent-directory"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "隔离目录 A、B，设 PI_CODING_AGENT_DIR 为 A，普通启动参数 --agent-dir B，扩展注册列表为空。",
+      "actions": [
+        "分别调用 getAgentDir()、parseArgs，再将 unknownFlags 交给没有注册该 flag 的服务选项流程。"
+      ],
+      "expected": "getAgentDir() 为 A 的规范路径；parser 得到 unknownFlags['agent-dir']='B'，服务报告 Unknown option: --agent-dir。flag 不改变 A。",
+      "fixture_source": "packages/coding-agent/test/args.test.ts#L533",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.context.worktree",
+      "contract_ids": [
+        "coding.context.worktree"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "在临时主仓和其内部 linked worktree 的根各放 AGENTS.md，内容不同；在 worktree/src 调用加载器，agentDir 单设，其他祖先无指令。",
+      "actions": [
+        "读取上下文序列；再移除 worktree 的 context 重试。"
+      ],
+      "expected": "首轮只得到 worktree 版本；次轮恢复主仓版本。其他无关祖先仍可贡献各自指令。",
+      "fixture_source": "packages/coding-agent/test/resource-loader.test.ts#L1320",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.extensions.hello",
+      "contract_ids": [
+        "coding.extensions.hello"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "从固定包直接复用 examples/extensions/hello.ts，准备工具输入 {name:'Lin'}。",
+      "actions": [
+        "在绑定宿主中加载未修改扩展；查找 hello 并按其声明执行一次，记录最终结果。"
+      ],
+      "expected": "注册的工具名 hello，名称参数为字符串；返回 content=[{type:'text',text:'Hello, Lin!'}] 与 details={greeted:'Lin'}。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.extensions.replaceable",
+      "contract_ids": [
+        "coding.extensions.replaceable"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "在隔离资源目录中分别装配两个可替换、都注册 /x 的扩展；再加入一个普通扩展注册相同命令。",
+      "actions": [
+        "reload 后从 getExtensions() 读取路径序列。额外以普通扩展只注册名为 x 的工具作对照。"
+      ],
+      "expected": "只有两个可替换扩展时两者均保留；普通扩展注册 /x 时它们都被排除。普通扩展只注册工具 x 时不同类别互不覆盖。比较加载列表，后续 runner 如何选择同名 handler 属另一观察点。",
+      "fixture_source": "packages/coding-agent/test/resource-loader.test.ts#L1125",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.extensions.session-generation",
+      "contract_ids": [
+        "coding.extensions.session-generation"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "两套隔离会话；扩展持有旧 ctx；记录 session_before_switch/session_shutdown、beforeSessionInvalidate、rebindSession、withSession。",
+      "actions": [
+        "第一次 before_switch 返回 cancel=true，再取消该拦截执行合法切换。",
+        "在 beforeSessionInvalidate 和切换完成后读取旧 ctx.cwd，在 withSession 读取新 ctx.cwd。"
+      ],
+      "expected": "首次流程只触发 before_switch，目标维持原会话。成功流程先 shutdown，再 beforeSessionInvalidate，再 rebind、withSession；在同步拆卸阶段可读旧 cwd，切换后旧 ctx 访问抛 stale 错误，新 ctx 可用。",
+      "fixture_source": "packages/coding-agent/test/agent-session-runtime-events.test.ts#L159",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.prompt.placeholders",
+      "contract_ids": [
+        "coding.prompt.placeholders"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "模板 t 的正文为 <$1>|<${1:-none}>|<$2>|<${@:2}>，命令 /t \"\" \"$1\"。",
+      "actions": [
+        "让 expandPromptTemplate 解析命令、匹配 t、展开参数。",
+        "把 t 改为不存在的名字后再展开同一消息。"
+      ],
+      "expected": "结果为 <>|<none>|<$1>|<$1>，参数中原样的 $1 不再递归展开。未知模板保留原输入。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "exact-bytes",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.rpc.dialog-cancel",
+      "contract_ids": [
+        "coding.rpc.dialog-cancel"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "RPC 扩展在绑定后调用 select('Pick',['yes'],{blockedKind:'permission',timeout:20})，在原始请求超时后发送同 ID 的 value 响应。",
+      "actions": [
+        "捕获并检查请求字段、最终返回值和迟到响应后的所有输出；对已提前 abort 的 confirm 重试。"
+      ],
+      "expected": "select 请求有 type/id/method/title/options/timeout，缺省 blockedKind；超时返回 undefined，迟到响应不发额外响应。提前取消的 confirm 返回 false，不写请求。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.rpc.empty-assistant-text",
+      "contract_ids": [
+        "coding.rpc.empty-assistant-text"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "对新建无消息会话发送 {\"id\":\"t\",\"type\":\"get_last_assistant_text\"}。再在历史里放一条文本为「 a 」的正常回答，分别追加一条只有工具调用的异常结束或一条正常结束的空白回答。",
+      "actions": [
+        "捕获 stdout，按 LF 解析 JSON；检查 data 是否自有 text 属性。随后读取同版 RpcClient 的返回值。"
+      ],
+      "expected": "初始 data 为 {}、没有 text 属性；最近一轮无文本且非正常 stop 时向前找到 a，正常 stop 的空白回答则得到 {}。输入 id 均被回显。",
+      "fixture_source": "packages/coding-agent/test/rpc.test.ts#L293",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.rpc.entries-cursor",
+      "contract_ids": [
+        "coding.rpc.entries-cursor"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "准备三个已知条目的分支，ID 依序为 A、B、C，其中 C 为 compaction，另备无效 ID Z。",
+      "actions": [
+        "发送 get_entries，再用 since=B、since=C、since=Z 分别请求，按请求 id 收集结果。"
+      ],
+      "expected": "未传 since 时得到 A、B、C；since=B 得到 C；since=C 得到空列表。三者均回 leafId=C。since=Z 返回失败、原 id 及 Entry not found: Z。",
+      "fixture_source": "packages/coding-agent/test/rpc.test.ts#L350",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.rpc.framing",
+      "contract_ids": [
+        "coding.rpc.framing"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "将 {\"t\":\"甲\\u2028乙\\u2029\"} 的两个转义改成实际字符，追加 CR LF 与无末尾换行的 {\"t\":\"尾\"}。",
+      "actions": [
+        "按 UTF-8 字节每个位置拆成两块，再逐字节发送给行读取器并结束流。",
+        "分别用空流和只有 LF 的流重复。"
+      ],
+      "expected": "每种切分得到同样两个 JSON 文本；汉字与两个 Unicode 分隔符保留。空流无帧，单 LF 得到一个空字符串。",
+      "fixture_source": "packages/coding-agent/test/rpc-jsonl.test.ts#L5；packages/coding-agent/test/rpc-jsonl.test.ts#L48",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "exact-bytes",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.rpc.handled-wait",
+      "contract_ids": [
+        "coding.rpc.handled-wait"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "空闲会话。扩展就地处理 prompt；没有后台 run 或其他命令制造 settled。分别调用 prompt 和 promptAndWait，将超时设为 30ms，使用受控时钟。",
+      "actions": [
+        "记录 prompt disposition、started/settled 事件和等待器结果。"
+      ],
+      "expected": "单独 prompt 得 handled。promptAndWait 没有收到 settled 时在 timeout 后拒绝，消息以前缀 Timeout collecting events. 开头。若另一个 run 先发 settled，订阅按事件类型可以提前完成。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.rpc.prompt-preflight",
+      "contract_ids": [
+        "coding.rpc.prompt-preflight"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "无鉴权测试宿主，注册 /handled 空命令，按次送 {id:'h',type:'prompt',message:'/handled'} 和 {id:'e',type:'prompt',message:'hello'}；第二轮带受控假模型。",
+      "actions": [
+        "记录 id=h、e 的响应与 agent_start。",
+        "带假模型启动 hello，在流挂起时依次发一个普通 prompt 和一个 streamingBehavior=followUp 的 prompt；释放模型屏障。"
+      ],
+      "expected": "h 恰好一次 handled，无模型运行；无鉴权普通输入一次失败。有鉴权首条 started，忙时无入队方式失败，有 followUp 时 queued；成功预检之后无第二个同 ID 的失败确认。",
+      "fixture_source": "packages/coding-agent/test/rpc-prompt-response-semantics.test.ts#L230",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.session.context-edit",
+      "contract_ids": [
+        "coding.session.context-edit"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "按顺序加入 user A，user B，compaction('S', B,100)，针对 B 的 replacement=null，再替换为 {content:'C'}。",
+      "actions": [
+        "读取 raw B 和模型投影。",
+        "切分支到 B 并重建投影，再在该分支添加 user D。"
+      ],
+      "expected": "原叶子的模型投影为 S、C，raw B 仍为 B。切到 B 得 A、B，新 D 的 parentId 为 B；原分支的 S 和编辑仍在原始历史中。",
+      "fixture_source": "packages/coding-agent/test/session-context-edit.test.ts#L36；packages/coding-agent/test/session-context-edit.test.ts#L119",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.session.first-write",
+      "contract_ids": [
+        "coding.session.first-write"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "空临时目录中创建持久会话 S；追加 model_change 和 thinking_level_change，再追加 user 消息 x。",
+      "actions": [
+        "检查追加消息前的路径存在性、首条消息后的行顺序。",
+        "另创会话，在其预分配路径放置内容为 occupied 的文件，记录旧 leaf，再首次追加消息。"
+      ],
+      "expected": "路径在初始化后可查但文件尚未创建；首次 user 后 header、设置与消息都落盘。占位文件不被覆盖，追加抛错，未成功的消息不是后续条目的 parent。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.session.fork-other-branch",
+      "contract_ids": [
+        "coding.session.fork-other-branch"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "创建有共同根、两条不同分支的已保存 JSONL，当前 leaf 为 B，另一分支包含父节点 P 和用户节点 U。允许 before_fork，且 U 的父节点非空。",
+      "actions": [
+        "RPC 请求 fork(U)，读新会话树、选中文本和原文件。"
+      ],
+      "expected": "新会话包含通往 P 的祖先路径，不含 U 和 B 的专属节点；RPC 成功帧 data.text 为 U 的文本。原文件可继续打开。未知 ID 或 before 形式的非 user 行会报无效 entry。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.settings.notices",
+      "contract_ids": [
+        "coding.settings.notices"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "全局设置 {\"showCacheMissNotices\":true,\"notices\":{\"cacheWarming\":false}}，项目设置为空。",
+      "actions": [
+        "读取 getNotices()，执行 setNotice('reasoningDrops',false)，等待 flush()，重读全局 JSON，再次打开设置。",
+        "用空全局文件和项目级 cacheMisses=true 重试 setNotice('cacheWarming',false)。"
+      ],
+      "expected": "首次读取四个值依次为 cacheMisses=true、cacheWarming=false、compactionCosts=true、reasoningDrops=true。保存后旧键消失，reasoningDrops=false；第二组全局只写 notices.cacheWarming=false。",
+      "fixture_source": "packages/coding-agent/test/settings-manager.test.ts#L177",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.shell.command-prefix",
+      "contract_ids": [
+        "coding.shell.command-prefix"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "本地 POSIX Bash，配置前缀 echo prefix-output，命令 echo command-output，连续运行两次；另在同配置下调用 executeBash。",
+      "actions": [
+        "分别调用内置工具及 executeBash，记录每次传给 operations 的完整命令和可见 stdout"
+      ],
+      "expected": "每次传入 echo prefix-output\\necho command-output；每次输出均先含 prefix-output 行再含 command-output 行。",
+      "fixture_source": "packages/coding-agent/test/tools.test.ts#L776",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.system.prompt-sections",
+      "contract_ids": [
+        "coding.system.prompt-sections"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "cwd=/tmp/x，customPrompt='P'，appendSystemPrompt='A'；第二次省略 appendSystemPrompt；第三次显式 forceSystemPrompt=''。",
+      "actions": [
+        "生成前两次 prompt state 并对 sections 求 diff，随后生成第三次的 state。"
+      ],
+      "expected": "前两次均含未包标签的 preamble=P、cwd 段；只有第一次有 addendum。diff 用 null 标记 addendum 删除；第三次只得 {content:''}。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.telemetry.attribution",
+      "contract_ids": [
+        "coding.telemetry.attribution"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "隔离设置 enableInstallTelemetry=true，enableAnalytics=false；在 fake OpenRouter provider 捕获 identity，替换所有 fetch 为内存记录。",
+      "actions": [
+        "先清除 PI_TELEMETRY，再设为 'unexpected'、'YES'，逐次取得 identity。",
+        "在空会话且无 lastChangelogVersion 的交互初始化中测试 PI_OFFLINE 非空时是否发出 report-install。"
+      ],
+      "expected": "identity 均保留 detailed UA 和 VERSION；attribution 在未设置、'YES' 时启用，在 'unexpected' 时为 null。离线时没有 report-install；设置 enableAnalytics 与该判定独立。",
+      "fixture_source": "packages/coding-agent/test/sdk-client-identity.test.ts#L142",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.terminal.status",
+      "contract_ids": [
+        "coding.terminal.status"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "在 mock Terminal 设置会话名 T，依次发送 agent_start、assistant error 原因 'A\\nB'、后续 assistant stop、agent_settled(aborted:false)。",
+      "actions": [
+        "记录 setProgramStatus，重复 report。",
+        "单次失败无成功重试、单次用户取消两种情形分别重试。"
+      ],
+      "expected": "成功重试的终态 done，附 T；单次失败终态 error 并只附 A；用户取消终态 idle。重复同状态无额外上报，assistant 正文不出现在报文中。",
+      "fixture_source": "packages/coding-agent/test/program-status-reporter.test.ts#L49",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.tools.mutation-order",
+      "contract_ids": [
+        "coding.tools.mutation-order"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "临时文件，受控 writeFile 让写入 'first\\n' 停在写盘前，第二个写入为 'second\\n'。",
+      "actions": [
+        "第一项到达屏障后 abort 并发起第二项，观察第二项 writeFile 是否已进入；释放第一项屏障。",
+        "对同一现存文件的规范路径与符号链接重复。"
+      ],
+      "expected": "屏障关闭时第二项不能进入写操作。第一项可有磁盘副作用并以 Operation aborted 拒绝，第二项随后完成，最终字节为 second\\n。",
+      "fixture_source": "packages/coding-agent/test/file-mutation-queue.test.ts#L176；packages/coding-agent/test/file-mutation-queue.test.ts#L221",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.tools.text-units",
+      "contract_ids": [
+        "coding.tools.text-units"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "grep 行分别为 499 或 498 个 a 后接 😀tail；另给 truncateHead 与 truncateTail 相同输入 '😀x'，maxBytes=4。",
+      "actions": [
+        "分别以 maxChars=500 对 grep 行求 truncateLine；分别调用读取头和尾的字节限制器。"
+      ],
+      "expected": "499 个 a 的样本裁掉整个 emoji，498 个 a 的样本保留整个 emoji，两者都附 ... [truncated]；头返回空内容及 firstLineExceedsLimit=true，尾回 x 并标 lastLinePartial=true。",
+      "fixture_source": "packages/coding-agent/test/truncate-surrogates.test.ts#L12",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.trust.resolution",
+      "contract_ids": [
+        "coding.trust.resolution"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "两个空目录 A 和 B；A 无受保护资源且保存 false；B 有 .pi/settings.json，未保存决策，全局 defaultProjectTrust=ask，宿主 hasUI=false。",
+      "actions": [
+        "分别解析 A、B；为 B 加一个受信任全局 project_trust 处理器返回 {trusted:'yes',remember:true} 后重试。",
+        "对同一 B 显式传 trustOverride=false 重试。"
+      ],
+      "expected": "A、B 首次均 false。全局处理器允许且写入 B 决策；显式 false 立即生效。作用域包括资源加载；普通进程文件访问使用其自身权限。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.coding.tui.blocked-kind",
+      "contract_ids": [
+        "coding.tui.blocked-kind"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "交互模拟终端，调用 select('Choose',['yes'],{blockedKind:'permission'})，再打开 confirm('First','prompt',{signal})。",
+      "actions": [
+        "记录 programStatus.setBlocked，按回车选 yes；触发 confirm 的 abort，记录返回值。"
+      ],
+      "expected": "select 上报 kind=permission，message=Choose 并返回 yes；confirm 的 signal 取消返回 false。",
+      "fixture_source": "packages/coding-agent/test/interactive-mode-extension-dialogs.test.ts#L136",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.durable.storage.group-order",
+      "contract_ids": [
+        "durable.storage.group-order"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "open(3) 创建一个 SessionImpl 和该 Session 内三个 ConversationId a/b/c；存储先挂起 a 的写入。",
+      "actions": [
+        "b、c 更新不同的文档；确认回调已运行；再放行 a。单独用同一测试的 leaked entry id 查询。"
+      ],
+      "expected": "b、c 回调完成时发布数为零，其提交 Promise 仍挂起；释放 a 后三项 Promise 依 a,b,c 完成，最后两次物理写入分别含一个、两个逻辑提交，三个独立 seq 递增。另一用例里未发布的 leaked id 在发布前不兑现。",
+      "fixture_source": "packages/durable/test/session-group-commit.test.ts#L101；packages/durable/test/session-group-commit.test.ts#L170",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.durable.tools.recovery",
+      "contract_ids": [
+        "durable.tools.recovery"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "测试的 SQLite 临时路径 + blockingTool('work')；faux 使用 [call('work'),DONE]。",
+      "actions": [
+        "提交 go，等待首次 details({run:1}) 持久化且 started 兑现。",
+        "关闭并以同一路径重开，读取原 submission 直到完成，检查结果。"
+      ],
+      "expected": "状态 done，state.runs 为 1；结果 isError=true、details.run=1，保留此前 run 1 与中断诊断。",
+      "fixture_source": "packages/durable/test/harness-tools-recovery.test.ts#L109",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.env.frame.binary",
+      "contract_ids": [
+        "env.frame.binary"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "测试原帧 RESULT, id=7, json={a:1}, payload=[0,255,10]。",
+      "actions": [
+        "按每个切分点送入 TS 解析器；Rust 读完整帧；分别在长度字段第 2 字节和 body 中途截断 EOF。"
+      ],
+      "expected": "完整帧还原 ID 和原字节；Rust 首种截断返回 Ok(None)，第二种报 UnexpectedEof。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.env.transport.session",
+      "contract_ids": [
+        "env.transport.session"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "采用 connection.test.ts 假 daemon，子孙继续持有管道；保存旧 session ID。",
+      "actions": [
+        "发送 lstat 后触发 daemon 退出；待新 info() 握手，再指定旧 session ID 请求。"
+      ],
+      "expected": "在途请求以 lost=true、code=unknown 失败；旧 session 的 request 在本地失败，新 daemon 收不到它。",
+      "fixture_source": "packages/env/test/connection.test.ts#L208",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.evals.harness.restore-env",
+      "contract_ids": [
+        "evals.harness.restore-env"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "PI_EVAL_VARIANT=with_docs、PI_EVAL_ARTIFACT_DIR=/tmp/artifacts，保存原 HOME，传入临时 home 和 agentDir。",
+      "actions": [
+        "调用 applyIsolatedEnvironment",
+        "观察临时环境后调用 restore 并复核原值"
+      ],
+      "expected": "临时 HOME 和 PI_CODING_AGENT_DIR 与输入一致，两个 PI_EVAL_* 暂时缺席；恢复后原变量和值复原。",
+      "fixture_source": "packages/evals/test/harness.test.ts#L40",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.evals.plan.variant-order",
+      "contract_ids": [
+        "evals.plan.variant-order"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "单例 Add model > adds the model，文件 evals/models.docs.eval.ts，模型 fixture/model，两轮。",
+      "actions": [
+        "parseDiscoveredCases 后建计划",
+        "重复一次同名发现结果再尝试解析"
+      ],
+      "expected": "首次顺序 [(without_docs,1),(with_docs,1),(with_docs,2),(without_docs,2)]；重复身份时抛 Duplicate eval case identity。",
+      "fixture_source": "packages/evals/test/plan.test.ts#L24",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.evals.report.incomplete",
+      "contract_ids": [
+        "evals.report.incomplete"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "同一套件有两个计划配对，第一对两侧均 scored；第二对只有 control scored。",
+      "actions": [
+        "构造 observation 并调用 summarizeEvalObservations",
+        "检查该套件 headline 和全局 blockedPairs"
+      ],
+      "expected": "totalPairs=2，eligiblePairs=1，blockedPairs=1；controlPassRate、treatmentPassRate、lift 均为 null，失败原因记录缺少 treatment，保留运营汇总。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.evals.report.session-model-mismatch",
+      "contract_ids": [
+        "evals.report.session-model-mismatch"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "task.model=fixture/model，匹配案例和正常 harness run，但 usage.model=other，报告携带原生会话文本。",
+      "actions": [
+        "读取该任务的 Vitest 报告",
+        "检查 outcome 与 variant/sessions 下保存的 session.jsonl"
+      ],
+      "expected": "outcome=errored，无模型使用指标；session.jsonl 的字节与输入 artifact 相同，目录名为身份元组 JSON 的 SHA256。",
+      "fixture_source": "packages/evals/test/report.test.ts#L187",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.evals.tui.footer-score",
+      "contract_ids": [
+        "evals.tui.footer-score"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "builtInStatusLine=\"tokens used 42.2%/272k\"；无扩展错误；三个 observation 的 contextWindow=272000，percent 依次 42.2、65、120，renderedOutput 仅含各自正确的十格条和 42%、65%、100% 文本。",
+      "actions": [
+        "将这组结构传给 ContextFooterJudge",
+        "读取 score 与 retainedPercent"
+      ],
+      "expected": "score=1；retainedPercent 小于 100；三组正确百分比及有效上下文是独立的必要条件。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.extension.bus.reentry",
+      "contract_ids": [
+        "extension.bus.reentry"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "注册回调 A，写 A0 后触发嵌套 B，等待一个受控 Promise 后写 A1；B 回调同步写 B0。",
+      "actions": [
+        "emit A，返回后写 R，释放 Promise 并清空监听；再 emit。"
+      ],
+      "expected": "前缀 A0,B0,R，之后才出现 A1；清空后的新 emit 无回调。一个拒绝的 handler 进入自己的异常处理。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.extension.npm.duration",
+      "contract_ids": [
+        "extension.npm.duration"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "保留 with-deps 示例原文件，用已锁 ms 2.1.3，先传 duration='2 days'，再传 duration='nope'。",
+      "actions": [
+        "经宿主正常 loader 和 factory 注册工具，以同一组参数运行并观察扩展 execute 的返回或抛错。"
+      ],
+      "expected": "成功文本为 2 days = 172800000 milliseconds，details 为 {}。无效输入由 execute 抛 Invalid duration: \"nope\"。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.mcp.oauth.refresh-stale",
+      "contract_ids": [
+        "mcp.oauth.refresh-stale"
+      ],
+      "preconditions": "库中 a2 仍有效超过 30,000ms，有 refresh token；传入的 challenge 没有 insufficient_scope。",
+      "input": "模拟凭证库已轮换到 a2/r2，输入上一次 a1 请求收到的 401 challenge；onChallenge 记录参数。",
+      "actions": [
+        "对旧请求调用 onUnauthorized",
+        "等待 settled 及 token()，记录向代理 token 端点的刷新次数"
+      ],
+      "expected": "challenge 传到宿主；锁内发现 a2 与旧 a1 不同，刷新次数为 0；无临期条件时 token() 返回 a2。",
+      "fixture_source": "由 packages/mcp/src/oauth/auth-provider.ts:62–66 的锁内 stale guard 推导。test/auth-provider.test.ts:47–55 仅为有效当前 token 被刷新的对照。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.mcp.progress.timeout",
+      "contract_ids": [
+        "mcp.progress.timeout"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "内存服务；slow 调用超时 50ms，40ms 返回 progress、80ms 返回 done；独立客户端 initialize 超时 5ms。",
+      "actions": [
+        "启动 fake clock，发带 onProgress 的 slow 调用",
+        "分两次各推进 40ms",
+        "独立发起永不回答的 initialize，推进 5ms"
+      ],
+      "expected": "slow 返回 done 并获一次 progress 回调；另一个客户端以 McpTimeoutError 结束初始化，未发送 notifications/cancelled。",
+      "fixture_source": "packages/mcp/test/client.test.ts#L185；packages/mcp/test/client.test.ts#L293",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.mcp.result.missing-content",
+      "contract_ids": [
+        "mcp.result.missing-content"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "tools/call 回应依次为 {\"structuredContent\":false} 与 {\"content\":\"x\"}。",
+      "actions": [
+        "消费第一条结果",
+        "消费第二条结果并记录错误类别和信息"
+      ],
+      "expected": "第一条返回 {\"structuredContent\":false,\"content\":[]}；第二条以 Invalid MCP tools/call result 失败。",
+      "fixture_source": "packages/mcp/test/client.test.ts#L274",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.mcp.retry.operation",
+      "contract_ids": [
+        "mcp.retry.operation"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "内存桩对第一次 resources/read docs://a 与 tools/call echo 各发 502 后可成功；另一桩对旧会话发 McpSessionExpiredError。",
+      "actions": [
+        "分别调用资源读取和 echo 并记录请求次数",
+        "另开实例，两个 echo 并发遇会话过期后共用重开连接"
+      ],
+      "expected": "502 变种读取发两次并成功、工具发一次并失败。过期变种每一失败操作可重试一次，两项均成功，包含最初连接共打开两次。",
+      "fixture_source": "packages/coding-agent/test/mcp-extension.test.ts#L518；packages/coding-agent/test/mcp-extension.test.ts#L689；packages/coding-agent/test/mcp-extension.test.ts#L518；packages/coding-agent/test/mcp-extension.test.ts#L689",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.mcp.stdio.lf",
+      "contract_ids": [
+        "mcp.stdio.lf"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "CRLF 结尾的 JSON-RPC 2.0 响应 id=1，result.text 为 héllo 🌍；后接空行、bad 加 LF、有效的 id=2 响应但无 LF。",
+      "actions": [
+        "以每一种字节切分位置分两次喂入",
+        "调用 end()，保存消息与错误的顺序"
+      ],
+      "expected": "只产出 id=1 的完整 Unicode 响应；bad 各输入变种均报解析错误，最后非空尾片产生 incomplete JSON-RPC message 错误。",
+      "fixture_source": "packages/mcp/test/lines.test.ts#L36",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.models.catalog.same-id",
+      "contract_ids": [
+        "models.catalog.same-id"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "给同一 provider 安排两个同 ID、不同名称的 chat 以及同 ID 的 classifier。另造含两个 API 分组、各有相同 ID chat 的数据对象。",
+      "actions": [
+        "分别比较生成阶段的分类型输出、公开 all 格式和直接 flattenChatModelCatalog 的结果。"
+      ],
+      "expected": "生成 chat 列表保留首个名称，all 另含同 ID 的 classifier；人为构造的重复分组在运行时 chat 表中保留后一个名称。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.p2.server.selection",
+      "contract_ids": [
+        "p2.server.selection"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "在内置根声明 b，在用户根声明 a、b、c；测试宿主选内置 b，设置 telemetry=false。",
+      "actions": [
+        "打开服务；观察选中集合与 telemetry 数据库打开次数；运行中改设置，再重启。"
+      ],
+      "expected": "选择结果 a,b,c 且 b 取内置实现；禁用时没有 telemetry store，打开中的实例保留其启动值；下次启动重新读取。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.p2.voice.preroll",
+      "contract_ids": [
+        "p2.voice.preroll"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "16 kHz float32，给 extend 的快照为 detected=1000、snap_start=0；当前段从 900 开始，previous_end=850，preroll=250。历史数组使用索引作样本。",
+      "actions": [
+        "调用 extend 并记录样本；分别以 preroll=0、有预卷以及没有快照再测。"
+      ],
+      "expected": "有预卷时在段前加 850..899，共 50 点；无预卷或无快照时返回原段。每次消费清空快照，无重复音频。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "Python 3.12，NumPy float32，使用受控 VAD 快照。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.p2mac.bridge.theme",
+      "contract_ids": [
+        "p2mac.bridge.theme"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "同源主 frame 与同源子 frame 各发 {type:'theme'}；用主 frame 发带非法 preference 的 set-theme。",
+      "actions": [
+        "比较每个 reply 和偏好的变化；再从主 frame 发送合法值 dark。"
+      ],
+      "expected": "子 frame 得到 piHost: not allowed here；非法值返回 piHost: invalid preference；均不改变偏好。主 frame 的合法值返回 dark。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "macOS 14+，SwiftPM 固定依赖、独立 WKWebView 和测试偏好存储。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.p3.config.port",
+      "contract_ids": [
+        "p3.config.port"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "新建命名实例 two。再分别以空配置、port 为 0、65535、65536、字符串 8789 的配置打开。",
+      "actions": [
+        "读取 keptPort，再从同一目录重新启动一个正常实例，读取 pi.json 和 status 端口。"
+      ],
+      "expected": "无配置的新命名实例先返回 0；正常启动把获得的端口留在 pi.json，下次沿用。65535 可读取，0、65536 和字符串触发配置错误。",
+      "fixture_source": "apps/p3/test/command.test.ts#L61",
+      "environment": "Node >=26.3.1，独立数据目录与可控 worker IPC。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.p3.supervisor.crash",
+      "contract_ids": [
+        "p3.supervisor.crash"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "三个受控子进程，A 直接退出 1，B 发一条 IPC 后退出 1，C 发消息后退出 0。",
+      "actions": [
+        "逐例启动 supervisor，记录子进程启动次数和间隔；让 B 连续迅速失败，再测试运行满 60 秒后失败。"
+      ],
+      "expected": "A 与 C 都只启动一次；B 的快速连续失败使等待从 1 秒翻倍，最高 30 秒。满 60 秒后发生的故障将当次等待重置为 1 秒。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "Node >=26.3.1，独立数据目录与可控 worker IPC。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.p3.worker.idle-close",
+      "contract_ids": [
+        "p3.worker.idle-close"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "活动 worker，延迟完成一个模拟 store commit，分别触发 idle close 和外部 shutdown。",
+      "actions": [
+        "记录 settled、闭包的 IPC 发送回调、host.close、store.close、进程退出；在另一轮让清理悬挂。"
+      ],
+      "expected": "idle 正常路径先完成提交、后发送 closed，再关闭资源；收到 closed 的瞬间允许资源仍在关闭。shutdown 路径不要求 closed。悬挂时可在 3 秒强制以 0 退出。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "Node >=26.3.1，独立数据目录与可控 worker IPC。",
+      "comparison": {
+        "mode": "event-partial-order",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.schema.coercion.optional-null",
+      "contract_ids": [
+        "schema.coercion.optional-null"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "schema 为 object，a、b 均 string，required=['b']；输入 {a:null,b:null}。",
+      "actions": [
+        "同一实例先 validate 再 parse；比较原输入、结果与错误路径。"
+      ],
+      "expected": "严格验证失败；parse 成功值只有 b，内容为字符串 'null'；原对象仍含两个 null。",
+      "fixture_source": "packages/schema/test/coerce.test.ts#L315",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.session.compaction.threshold",
+      "contract_ids": [
+        "session.compaction.threshold"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "reserveTokens=16384、contextWindow=32768；依次给 16384 与 16385 个 context token，再禁用压缩。构造已有 usage 的分支并追加 context_edit。",
+      "actions": [
+        "比较 shouldCompact 返回值，检查编辑后的估算是否继续采用原 usage。"
+      ],
+      "expected": "阈值相等返回 false，超出 1 返回 true；关闭压缩总为 false。新编辑晚于最近有效 usage 时，估算结果的 lastUsageIndex 为 null，usageTokens=0。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.settings.install-telemetry.env",
+      "contract_ids": [
+        "settings.install-telemetry.env"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "设置值 true；分别传空字符串、'YES'、'on'，并测变量完全不存在。",
+      "actions": [
+        "在受控空环境读取 isInstallTelemetryEnabled，记录布尔值和设置读取次数。"
+      ],
+      "expected": "空、YES、on、未设置分别得到 false、true、false、true。前三项不读 SettingsManager。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.telemetry.noop.admission",
+      "contract_ids": [
+        "telemetry.noop.admission"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "外层回调先设置 admitted=true，内层返回 span；另造对象 E 作为同步 throw 的值。",
+      "actions": [
+        "调用 startSpan 后、await 前检查 admitted；检查内外 span 身份；然后观测 E。"
+      ],
+      "expected": "同步可见 admitted，内外句柄相同且冻结；Promise 以同一 E 拒绝。",
+      "fixture_source": "packages/telemetry/test/telemetry.test.ts#L138",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.telemetry.render.order",
+      "contract_ids": [
+        "telemetry.render.order"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "使用测试的冻结数组 [root,z(parent=root),a(parent=root),other]，所有时间相同且 duration=10ms。",
+      "actions": [
+        "渲染并按 UTF-8 比较字符串。"
+      ],
+      "expected": "root (10ms)\n  z (10ms)\n  a (10ms)\nother (10ms)",
+      "fixture_source": "packages/telemetry/test/render.test.ts#L119",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "exact-bytes",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.telemetry.store.visibility",
+      "contract_ids": [
+        "telemetry.store.visibility"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "使用独立 InMemoryTelemetryContext，span 'root' 设 status=ok，await gate，然后 throw 同一 Error E。",
+      "actions": [
+        "gate 前比较 getSpans() 与 findTraces()；释放 gate 并捕获异常，再次查询。"
+      ],
+      "expected": "进行中时快照 settled=false 且 traces 为空；结束后仍以 E 拒绝，存储可见且 status 为 ok。",
+      "fixture_source": "packages/telemetry/test/store-conformance.ts#L22",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.tools.truncate.head-tail",
+      "contract_ids": [
+        "tools.truncate.head-tail"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "单行 A猫B，maxBytes=3、maxLines=10。另传带末尾 LF 的单行 x。",
+      "actions": [
+        "分别对这两条文本使用 truncateHead 与 truncateTail，核对 UTF-8 字节、标志和原行数。"
+      ],
+      "expected": "A猫B 共 5 字节。head 为空并置 firstLineExceedsLimit；tail 只保留 B 且 lastLinePartial=true。x 后有 LF 时 totalLines 为 1。",
+      "fixture_source": "依本项 input 与所引实现自行构造合成 fixture。",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "mixed",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.tui.keyboard.modified-enter",
+      "contract_ids": [
+        "tui.keyboard.modified-enter"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "setKittyProtocolActive(false)；输入 ESC [ 27;2;13~、ESC [ 27;5;13~、ESC [ 27;3;13~ 以及单字节 CR。（ESC 后无空格。）",
+      "actions": [
+        "逐一调用 matchesKey 与对应预期键比较；调用 parseKey 确认三个修饰键名称"
+      ],
+      "expected": "三个序列依次识别 shift+enter、ctrl+enter、alt+enter；CR 匹配普通 enter。",
+      "fixture_source": "packages/tui/test/keys.test.ts#L232",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.tui.overlay.focus",
+      "contract_ids": [
+        "tui.overlay.focus"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "VirtualTerminal(80,24)，editor 当前获焦，叠一可见 nonCapturing overlay。",
+      "actions": [
+        "创建并刷新；记录 focus",
+        "显式 handle.focus() 后再 handle.hide()，记录每步目标"
+      ],
+      "expected": "创建时 editor 保持焦点；显式 focus 后 overlay 获焦，移除后回到 editor。",
+      "fixture_source": "packages/tui/test/overlay-non-capturing.test.ts#L55",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "state-effects",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.tui.status.osc7501",
+      "contract_ids": [
+        "tui.status.osc7501"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "分别输入 blocked/app=pi/kind=permission/message=\"Allow bash?\" 及 working/app=\"my app\"/kind=auth/message=2000 个 é。",
+      "actions": [
+        "调用格式化并捕获原始字节",
+        "解析第二个报告的 msg base64"
+      ],
+      "expected": "第一帧字段顺序 state、app、kind、msg，使用 ST 终止；第二帧没有 app 与 kind，msg 解码为正好 1024 个 é。",
+      "fixture_source": "packages/tui/test/program-status.test.ts#L12",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "exact-bytes",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    },
+    {
+      "id": "case.tui.width.flag",
+      "contract_ids": [
+        "tui.width.flag"
+      ],
+      "preconditions": "使用本项输入构造隔离宿主，只记录定义的观察面。",
+      "input": "六个空格、连字符、一个空格及 🇨；另比较单字符 🇨 与 🇨🇳。",
+      "actions": [
+        "分别调用 visibleWidth",
+        "对列表行调用 wrapTextWithAnsi(width=9)，逐行测宽"
+      ],
+      "expected": "三个原始宽度分别为十、二、二；换行结果恰有两行，宽七和二。",
+      "fixture_source": "packages/tui/test/regression-regional-indicator-width.test.ts#L5",
+      "environment": "固定源码和对应 workspace 锁、Node/ESM；使用隔离临时目录、可控时钟和所需内存替身。",
+      "comparison": {
+        "mode": "json-structure",
+        "normalization": []
+      },
+      "status": "defined-not-run"
+    }
+  ]
+}

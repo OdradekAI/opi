@@ -1,5 +1,10 @@
 ## Unreleased
 
+### Fixed
+
+- Corrected the `opi-agent` embedding guides to identify `convert_to_llm` as
+  the required `AgentHooks` method and distinguish the optional hooks.
+
 ## 0.8.4 - 2026-11-24
 
 ### Breaking Changes

@@ -1,0 +1,359 @@
+# 本地文本资料审读索引
+
+固定版本 `ef4a1cfcca62`。共列入 .md/.mdx/.rst/.txt。范围为实际审读的 1-based 闭区间；仅索引的材料保留待审。每个路径链接回本地归档，精确字节摘要在 JSON。
+
+| 材料 | 行数 | 审读记录 |
+|---|---:|---|
+| [.pi/prompts/cl.md](../../../../.pi/pi-1.6.1/.pi/prompts/cl.md) | 54 | 仅建立索引，正文尚待审读 |
+| [.pi/prompts/deslop.md](../../../../.pi/pi-1.6.1/.pi/prompts/deslop.md) | 67 | 仅建立索引，正文尚待审读 |
+| [.pi/prompts/dup.md](../../../../.pi/pi-1.6.1/.pi/prompts/dup.md) | 18 | 仅建立索引，正文尚待审读 |
+| [.pi/prompts/is.md](../../../../.pi/pi-1.6.1/.pi/prompts/is.md) | 28 | 仅建立索引，正文尚待审读 |
+| [.pi/prompts/pr.md](../../../../.pi/pi-1.6.1/.pi/prompts/pr.md) | 37 | 仅建立索引，正文尚待审读 |
+| [.pi/prompts/sa.md](../../../../.pi/pi-1.6.1/.pi/prompts/sa.md) | 163 | 仅建立索引，正文尚待审读 |
+| [.pi/prompts/wr.md](../../../../.pi/pi-1.6.1/.pi/prompts/wr.md) | 41 | 仅建立索引，正文尚待审读 |
+| [.pi/skills/add-llm-provider.md](../../../../.pi/pi-1.6.1/.pi/skills/add-llm-provider.md) | 56 | 仅建立索引，正文尚待审读 |
+| [.pi/skills/github-work.md](../../../../.pi/pi-1.6.1/.pi/skills/github-work.md) | 21 | 仅建立索引，正文尚待审读 |
+| [.pi/skills/interactive-testing.md](../../../../.pi/pi-1.6.1/.pi/skills/interactive-testing.md) | 19 | 仅建立索引，正文尚待审读 |
+| [.pi/skills/p2-ui.md](../../../../.pi/pi-1.6.1/.pi/skills/p2-ui.md) | 122 | 仅建立索引，正文尚待审读 |
+| [.pi/skills/release.md](../../../../.pi/pi-1.6.1/.pi/skills/release.md) | 52 | 仅建立索引，正文尚待审读 |
+| [AGENTS.md](../../../../.pi/pi-1.6.1/AGENTS.md) | 160 | 仅建立索引，正文尚待审读 |
+| [CONTRIBUTING.md](../../../../.pi/pi-1.6.1/CONTRIBUTING.md) | 102 | 仅建立索引，正文尚待审读 |
+| [README.md](../../../../.pi/pi-1.6.1/README.md) | 206 | 全文审读 |
+| [SECURITY.md](../../../../.pi/pi-1.6.1/SECURITY.md) | 87 | 全文审读 |
+| [apps/p2-mac/README.md](../../../../.pi/pi-1.6.1/apps/p2-mac/README.md) | 153 | 仅建立索引，正文尚待审读 |
+| [apps/p2/DEV.md](../../../../.pi/pi-1.6.1/apps/p2/DEV.md) | 58 | 仅建立索引，正文尚待审读 |
+| [apps/p2/README.md](../../../../.pi/pi-1.6.1/apps/p2/README.md) | 374 | 段落核对 1–82 |
+| [apps/p2/docs/agent-plugins.md](../../../../.pi/pi-1.6.1/apps/p2/docs/agent-plugins.md) | 75 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/artifacts.md](../../../../.pi/pi-1.6.1/apps/p2/docs/artifacts.md) | 91 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/changes.md](../../../../.pi/pi-1.6.1/apps/p2/docs/changes.md) | 531 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/chord-next-walkthrough.md](../../../../.pi/pi-1.6.1/apps/p2/docs/chord-next-walkthrough.md) | 1839 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/chord-walkthrough.md](../../../../.pi/pi-1.6.1/apps/p2/docs/chord-walkthrough.md) | 918 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/codemode-tools/brief.md](../../../../.pi/pi-1.6.1/apps/p2/docs/codemode-tools/brief.md) | 227 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/discord.md](../../../../.pi/pi-1.6.1/apps/p2/docs/discord.md) | 141 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/durable-request.md](../../../../.pi/pi-1.6.1/apps/p2/docs/durable-request.md) | 52 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/glyph-editor-port.md](../../../../.pi/pi-1.6.1/apps/p2/docs/glyph-editor-port.md) | 59 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/handoff.md](../../../../.pi/pi-1.6.1/apps/p2/docs/handoff.md) | 197 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/history-tool.md](../../../../.pi/pi-1.6.1/apps/p2/docs/history-tool.md) | 135 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/mcp-durable.md](../../../../.pi/pi-1.6.1/apps/p2/docs/mcp-durable.md) | 706 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/optimistic-ui.md](../../../../.pi/pi-1.6.1/apps/p2/docs/optimistic-ui.md) | 138 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p2-notes.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p2-notes.md) | 2105 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p2-tui-port.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p2-tui-port.md) | 1738 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-functions/README.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-functions/README.md) | 74 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-functions/conversations.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-functions/conversations.md) | 175 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-functions/core.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-functions/core.md) | 199 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-functions/environments-workspace.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-functions/environments-workspace.md) | 185 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-functions/models-prompt-shells.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-functions/models-prompt-shells.md) | 169 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-functions/sessions-access.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-functions/sessions-access.md) | 160 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-handoff.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-handoff.md) | 322 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/digest.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/digest.md) | 266 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/dsh-compare.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/dsh-compare.md) | 208 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/durable-deferred-commits.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/durable-deferred-commits.md) | 152 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/durable-run-progress.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/durable-run-progress.md) | 124 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/pl-agent.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/pl-agent.md) | 531 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/pl-chat.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/pl-chat.md) | 346 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/plan-review4-summary.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/plan-review4-summary.md) | 21 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/rel-sol.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/rel-sol.md) | 36 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/rev-ho-fable.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/rev-ho-fable.md) | 696 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/rev-ho-opus.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/rev-ho-opus.md) | 838 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/rev-ho-sol.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/rev-ho-sol.md) | 811 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/session-data-scenarios.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/session-data-scenarios.md) | 306 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/session-sync-explainer/book.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/session-sync-explainer/book.md) | 356 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/store-bulk-migrations.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/store-bulk-migrations.md) | 106 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/store-proposal.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/store-proposal.md) | 183 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/store-review-summary.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/store-review-summary.md) | 51 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/v2-cost-model.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/v2-cost-model.md) | 167 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/v2-review-astra.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/v2-review-astra.md) | 183 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/v2-review-fable.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/v2-review-fable.md) | 314 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/v2-review-summary.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/v2-review-summary.md) | 71 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/v2-review2-astra.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/v2-review2-astra.md) | 30 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/v2-review2-fable.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/v2-review2-fable.md) | 44 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/v2-review2-summary.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/v2-review2-summary.md) | 55 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/v2-review3-astra.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/v2-review3-astra.md) | 431 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/v2-review3-fable.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/v2-review3-fable.md) | 274 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/v2-review3-q10-prototype.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/v2-review3-q10-prototype.md) | 72 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-reviews/v2-review3-summary.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-reviews/v2-review3-summary.md) | 66 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/p3-walkthrough.md](../../../../.pi/pi-1.6.1/apps/p2/docs/p3-walkthrough.md) | 317 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/plugin-hooks.md](../../../../.pi/pi-1.6.1/apps/p2/docs/plugin-hooks.md) | 462 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/plugin-loading.md](../../../../.pi/pi-1.6.1/apps/p2/docs/plugin-loading.md) | 711 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/plugin-practices.md](../../../../.pi/pi-1.6.1/apps/p2/docs/plugin-practices.md) | 160 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/questions.md](../../../../.pi/pi-1.6.1/apps/p2/docs/questions.md) | 182 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/remote-envs.md](../../../../.pi/pi-1.6.1/apps/p2/docs/remote-envs.md) | 172 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/research/chord-on-durable-objects.md](../../../../.pi/pi-1.6.1/apps/p2/docs/research/chord-on-durable-objects.md) | 896 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/research/chord-trace-history.md](../../../../.pi/pi-1.6.1/apps/p2/docs/research/chord-trace-history.md) | 428 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/rooms-v2.md](../../../../.pi/pi-1.6.1/apps/p2/docs/rooms-v2.md) | 316 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/rooms-v3-model.md](../../../../.pi/pi-1.6.1/apps/p2/docs/rooms-v3-model.md) | 93 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/rooms-v3/book.md](../../../../.pi/pi-1.6.1/apps/p2/docs/rooms-v3/book.md) | 829 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/target-design.md](../../../../.pi/pi-1.6.1/apps/p2/docs/target-design.md) | 592 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/tool-ui.md](../../../../.pi/pi-1.6.1/apps/p2/docs/tool-ui.md) | 339 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/tree.md](../../../../.pi/pi-1.6.1/apps/p2/docs/tree.md) | 205 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/views.md](../../../../.pi/pi-1.6.1/apps/p2/docs/views.md) | 116 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/waiting.md](../../../../.pi/pi-1.6.1/apps/p2/docs/waiting.md) | 709 | 仅建立索引，正文尚待审读 |
+| [apps/p2/docs/workflows.md](../../../../.pi/pi-1.6.1/apps/p2/docs/workflows.md) | 190 | 仅建立索引，正文尚待审读 |
+| [apps/p2/plugins/agent-plugins/skills/writing-p2-plugins/SKILL.md](../../../../.pi/pi-1.6.1/apps/p2/plugins/agent-plugins/skills/writing-p2-plugins/SKILL.md) | 96 | 仅建立索引，正文尚待审读 |
+| [apps/p2/plugins/terminals/vendor/ghostty/README.md](../../../../.pi/pi-1.6.1/apps/p2/plugins/terminals/vendor/ghostty/README.md) | 17 | 仅建立索引，正文尚待审读 |
+| [apps/p2/test/fixtures/pre-files-data/data/uploads/699c5071-8153-49a7-8703-b76d38ebf297/50478c17-119b-43d3-a6e3-84378037d646-notes.txt](../../../../.pi/pi-1.6.1/apps/p2/test/fixtures/pre-files-data/data/uploads/699c5071-8153-49a7-8703-b76d38ebf297/50478c17-119b-43d3-a6e3-84378037d646-notes.txt) | 1 | 仅建立索引，正文尚待审读 |
+| [apps/p2/test/fixtures/pre-files-data/data/uploads/7de02a2c-caa8-4a90-ba1c-9ece12806be4/50478c17-119b-43d3-a6e3-84378037d646-notes.txt](../../../../.pi/pi-1.6.1/apps/p2/test/fixtures/pre-files-data/data/uploads/7de02a2c-caa8-4a90-ba1c-9ece12806be4/50478c17-119b-43d3-a6e3-84378037d646-notes.txt) | 1 | 仅建立索引，正文尚待审读 |
+| [apps/p2/test/fixtures/pre-files-data/data/uploads/c3216d2e-6b8b-48f7-b6d7-7e5877a24068/3fbf77c5-edd3-407f-8f4a-f4d19c87716c-memo.txt](../../../../.pi/pi-1.6.1/apps/p2/test/fixtures/pre-files-data/data/uploads/c3216d2e-6b8b-48f7-b6d7-7e5877a24068/3fbf77c5-edd3-407f-8f4a-f4d19c87716c-memo.txt) | 1 | 仅建立索引，正文尚待审读 |
+| [apps/p2/test/fixtures/pre-files-data/data/uploads/c4b37250-e6c9-46f7-8fb0-60442b0bc2c8/50478c17-119b-43d3-a6e3-84378037d646-notes.txt](../../../../.pi/pi-1.6.1/apps/p2/test/fixtures/pre-files-data/data/uploads/c4b37250-e6c9-46f7-8fb0-60442b0bc2c8/50478c17-119b-43d3-a6e3-84378037d646-notes.txt) | 1 | 仅建立索引，正文尚待审读 |
+| [apps/p2/test/fixtures/v1-data/data/uploads/21aba2c9-877c-47f8-b8f8-90182f87cd26/d6bd625c-98ca-4710-bd3a-8982b90e9574-photo.txt](../../../../.pi/pi-1.6.1/apps/p2/test/fixtures/v1-data/data/uploads/21aba2c9-877c-47f8-b8f8-90182f87cd26/d6bd625c-98ca-4710-bd3a-8982b90e9574-photo.txt) | 1 | 仅建立索引，正文尚待审读 |
+| [apps/p3/README.md](../../../../.pi/pi-1.6.1/apps/p3/README.md) | 46 | 全文审读 |
+| [apps/p3/docs/README.md](../../../../.pi/pi-1.6.1/apps/p3/docs/README.md) | 42 | 全文审读 |
+| [apps/p3/docs/archive/README.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/README.md) | 18 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/accounts/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/accounts/book.md) | 642 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/apps/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/apps/book.md) | 831 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/authz-research.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/authz-research.md) | 213 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/base-inventory/base-inventory-astra.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/base-inventory/base-inventory-astra.md) | 787 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/base-inventory/base-inventory-brief.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/base-inventory/base-inventory-brief.md) | 63 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/base-inventory/base-inventory-opus.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/base-inventory/base-inventory-opus.md) | 1095 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/base-inventory/base-inventory-sol.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/base-inventory/base-inventory-sol.md) | 434 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/base-inventory/explainer/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/base-inventory/explainer/book.md) | 868 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/base-inventory/merged.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/base-inventory/merged.md) | 251 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/direction-pi-roam.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/direction-pi-roam.md) | 30 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/efficiency.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/efficiency.md) | 75 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/handoff.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/handoff.md) | 180 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/hermes-opencode-teams.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/hermes-opencode-teams.md) | 306 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/locks/design.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/locks/design.md) | 187 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/map/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/map/book.md) | 895 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/model-stress/report.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/model-stress/report.md) | 1004 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/multiuser-walkthrough.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/multiuser-walkthrough.md) | 808 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/openclaw-teams.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/openclaw-teams.md) | 129 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/operation-gates-sketch.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/operation-gates-sketch.md) | 96 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/org-managed/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/org-managed/book.md) | 210 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/org-managed/details.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/org-managed/details.md) | 2256 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/overview.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/overview.md) | 77 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/people/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/people/book.md) | 572 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/plan-2026-11-11.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/plan-2026-11-11.md) | 49 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/reload-loop/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/reload-loop/book.md) | 216 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/resource-model/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/resource-model/book.md) | 1467 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/resource-model/explainer/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/resource-model/explainer/book.md) | 892 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/resources-code/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/resources-code/book.md) | 426 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/rundown/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/rundown/book.md) | 1696 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/sharing.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/sharing.md) | 100 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/startup-telemetry/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/startup-telemetry/book.md) | 122 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/status-2026-11-09.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/status-2026-11-09.md) | 219 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/status-2026-11-13.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/status-2026-11-13.md) | 102 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/step-0/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/step-0/book.md) | 346 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/step-0a/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/step-0a/book.md) | 133 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/users-sketch.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/users-sketch.md) | 983 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/views.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/views.md) | 137 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/archive/workflow.md](../../../../.pi/pi-1.6.1/apps/p3/docs/archive/workflow.md) | 90 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/chord-practices.md](../../../../.pi/pi-1.6.1/apps/p3/docs/chord-practices.md) | 236 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/decisions.md](../../../../.pi/pi-1.6.1/apps/p3/docs/decisions.md) | 472 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/names.md](../../../../.pi/pi-1.6.1/apps/p3/docs/names.md) | 47 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/performance.md](../../../../.pi/pi-1.6.1/apps/p3/docs/performance.md) | 91 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/process.md](../../../../.pi/pi-1.6.1/apps/p3/docs/process.md) | 133 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/01-base-and-sessions.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/01-base-and-sessions.md) | 582 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/01-base-and-sessions/walkthrough/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/01-base-and-sessions/walkthrough/book.md) | 2450 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/02-apply.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/02-apply.md) | 50 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/03-transcript.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/03-transcript.md) | 59 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/04-admission.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/04-admission.md) | 36 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/05-people-and-apps.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/05-people-and-apps.md) | 62 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/06-locks.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/06-locks.md) | 48 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/07-models.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/07-models.md) | 62 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/08-environments.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/08-environments.md) | 38 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/09-prompt.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/09-prompt.md) | 15 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/10-agents.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/10-agents.md) | 48 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/11-questions.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/11-questions.md) | 24 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/12-files.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/12-files.md) | 18 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/13-mcp.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/13-mcp.md) | 45 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/14-views.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/14-views.md) | 33 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/15-groupings.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/15-groupings.md) | 39 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/16-ui.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/16-ui.md) | 26 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/17-org.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/17-org.md) | 35 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/18-session-lifecycle.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/18-session-lifecycle.md) | 9 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/19-workspace.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/19-workspace.md) | 9 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/20-status-search.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/20-status-search.md) | 9 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/21-remote.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/21-remote.md) | 9 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/22-channels.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/22-channels.md) | 9 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/23-plugin-guide.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/23-plugin-guide.md) | 22 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/24-runners.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/24-runners.md) | 30 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/25-radius-sign-in.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/25-radius-sign-in.md) | 88 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/26-release.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/26-release.md) | 951 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/26-release/walkthrough/book.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/26-release/walkthrough/book.md) | 2338 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/27-terminal.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/27-terminal.md) | 621 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/28-telemetry.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/28-telemetry.md) | 542 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/slices/README.md](../../../../.pi/pi-1.6.1/apps/p3/docs/slices/README.md) | 83 | 仅建立索引，正文尚待审读 |
+| [apps/p3/docs/testing.md](../../../../.pi/pi-1.6.1/apps/p3/docs/testing.md) | 109 | 仅建立索引，正文尚待审读 |
+| [packages/agent/CHANGELOG.md](../../../../.pi/pi-1.6.1/packages/agent/CHANGELOG.md) | 818 | 段落核对 9–29 |
+| [packages/agent/README.md](../../../../.pi/pi-1.6.1/packages/agent/README.md) | 571 | 全文审读 |
+| [packages/ai/CHANGELOG.md](../../../../.pi/pi-1.6.1/packages/ai/CHANGELOG.md) | 2573 | 段落核对 1–14 |
+| [packages/ai/README.md](../../../../.pi/pi-1.6.1/packages/ai/README.md) | 2015 | 仅建立索引，正文尚待审读 |
+| [packages/ai/catalog/README.md](../../../../.pi/pi-1.6.1/packages/ai/catalog/README.md) | 55 | 全文审读 |
+| [packages/chord/CHANGELOG.md](../../../../.pi/pi-1.6.1/packages/chord/CHANGELOG.md) | 242 | 仅建立索引，正文尚待审读 |
+| [packages/chord/README.md](../../../../.pi/pi-1.6.1/packages/chord/README.md) | 228 | 段落核对 1–30 |
+| [packages/chord/docs/admission/design.md](../../../../.pi/pi-1.6.1/packages/chord/docs/admission/design.md) | 178 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/benchmarks.md](../../../../.pi/pi-1.6.1/packages/chord/docs/benchmarks.md) | 1182 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/decisions.md](../../../../.pi/pi-1.6.1/packages/chord/docs/decisions.md) | 3779 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/dependencies/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/dependencies/book.md) | 1671 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/dependencies/model.md](../../../../.pi/pi-1.6.1/packages/chord/docs/dependencies/model.md) | 330 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/design.md](../../../../.pi/pi-1.6.1/packages/chord/docs/design.md) | 3691 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/durable-observers/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/durable-observers/book.md) | 432 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/events/spec.md](../../../../.pi/pi-1.6.1/packages/chord/docs/events/spec.md) | 438 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/flow-control/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/flow-control/book.md) | 333 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/guide-plugins-hosts/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/guide-plugins-hosts/book.md) | 958 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/host-keyed/spec.md](../../../../.pi/pi-1.6.1/packages/chord/docs/host-keyed/spec.md) | 343 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/http-workers/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/http-workers/book.md) | 378 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/i18n/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/i18n/book.md) | 217 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/layer-1.md](../../../../.pi/pi-1.6.1/packages/chord/docs/layer-1.md) | 311 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/layer-2.md](../../../../.pi/pi-1.6.1/packages/chord/docs/layer-2.md) | 216 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/p3-features/README.md](../../../../.pi/pi-1.6.1/packages/chord/docs/p3-features/README.md) | 6 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/p3-features/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/p3-features/book.md) | 478 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/plugin-authoring.md](../../../../.pi/pi-1.6.1/packages/chord/docs/plugin-authoring.md) | 389 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/plugin-model/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/plugin-model/book.md) | 186 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/plugin-primer/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/plugin-primer/book.md) | 273 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/shared-holds/design.md](../../../../.pi/pi-1.6.1/packages/chord/docs/shared-holds/design.md) | 339 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-1.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-1.md) | 236 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-10.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-10.md) | 288 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-11.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-11.md) | 114 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-12.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-12.md) | 132 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-13.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-13.md) | 121 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-14-design.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-14-design.md) | 213 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-14.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-14.md) | 861 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-2.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-2.md) | 174 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-3a.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-3a.md) | 296 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-3b.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-3b.md) | 197 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-4.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-4.md) | 146 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-4a.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-4a.md) | 418 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-4b.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-4b.md) | 208 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-5.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-5.md) | 281 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-6a.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-6a.md) | 676 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-6b.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-6b.md) | 332 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-7a.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-7a.md) | 130 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-7b.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-7b.md) | 255 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-7b/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-7b/book.md) | 608 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-7c.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-7c.md) | 165 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-8.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-8.md) | 194 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slice-9.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slice-9.md) | 110 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/slices.md](../../../../.pi/pi-1.6.1/packages/chord/docs/slices.md) | 380 | 段落核对 26–113,352–380 |
+| [packages/chord/docs/store/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/store/book.md) | 670 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/store/walkthrough.md](../../../../.pi/pi-1.6.1/packages/chord/docs/store/walkthrough.md) | 193 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/theming/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/theming/book.md) | 223 | 仅建立索引，正文尚待审读 |
+| [packages/chord/docs/tutorial/book.md](../../../../.pi/pi-1.6.1/packages/chord/docs/tutorial/book.md) | 2170 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/contracts/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/contracts/README.md) | 107 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/data/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/data/README.md) | 61 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/delta/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/delta/README.md) | 262 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/documents/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/documents/README.md) | 91 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/host/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/host/README.md) | 707 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/jobs/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/jobs/README.md) | 122 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/link/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/link/README.md) | 160 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/node/app/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/node/app/README.md) | 356 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/node/http/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/node/http/README.md) | 181 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/node/plugins/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/node/plugins/README.md) | 183 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/node/surfaces/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/node/surfaces/README.md) | 62 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/node/tui/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/node/tui/README.md) | 76 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/node/workers/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/node/workers/README.md) | 162 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/react/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/react/README.md) | 35 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/registries/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/registries/README.md) | 87 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/remote/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/remote/README.md) | 262 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/state/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/state/README.md) | 93 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/store/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/store/README.md) | 102 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/surfaces/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/surfaces/README.md) | 62 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/tui/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/tui/README.md) | 40 | 仅建立索引，正文尚待审读 |
+| [packages/chord/src/web/README.md](../../../../.pi/pi-1.6.1/packages/chord/src/web/README.md) | 53 | 仅建立索引，正文尚待审读 |
+| [packages/chord/test/examples/40-http/plugins/notes/files/hello.md](../../../../.pi/pi-1.6.1/packages/chord/test/examples/40-http/plugins/notes/files/hello.md) | 3 | 仅建立索引，正文尚待审读 |
+| [packages/chord/test/node/fixtures/plugins/files/assets/data.txt](../../../../.pi/pi-1.6.1/packages/chord/test/node/fixtures/plugins/files/assets/data.txt) | 1 | 仅建立索引，正文尚待审读 |
+| [packages/codemode/CHANGELOG.md](../../../../.pi/pi-1.6.1/packages/codemode/CHANGELOG.md) | 119 | 全文审读 |
+| [packages/codemode/README.md](../../../../.pi/pi-1.6.1/packages/codemode/README.md) | 374 | 全文审读 |
+| [packages/codemode/examples/cloudflare/README.md](../../../../.pi/pi-1.6.1/packages/codemode/examples/cloudflare/README.md) | 31 | 全文审读 |
+| [packages/coding-agent/CHANGELOG.md](../../../../.pi/pi-1.6.1/packages/coding-agent/CHANGELOG.md) | 6760 | 段落核对 1–33,512–512 |
+| [packages/coding-agent/README.md](../../../../.pi/pi-1.6.1/packages/coding-agent/README.md) | 95 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/docs/cli-integration.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/cli-integration.md) | 106 | 全文审读 |
+| [packages/coding-agent/docs/cli.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/cli.md) | 356 | 全文审读 |
+| [packages/coding-agent/docs/codemode.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/codemode.md) | 232 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/docs/compaction.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/compaction.md) | 463 | 段落核对 1–4 |
+| [packages/coding-agent/docs/configuration.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/configuration.md) | 47 | 全文审读 |
+| [packages/coding-agent/docs/containerization.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/containerization.md) | 183 | 段落核对 1–4 |
+| [packages/coding-agent/docs/custom-provider.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/custom-provider.md) | 227 | 全文审读 |
+| [packages/coding-agent/docs/environment-variables.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/environment-variables.md) | 103 | 段落核对 78–99 |
+| [packages/coding-agent/docs/extensions.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/extensions.md) | 3377 | 段落核对 1–4 |
+| [packages/coding-agent/docs/how-pi-works.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/how-pi-works.md) | 49 | 全文审读 |
+| [packages/coding-agent/docs/index.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/index.md) | 39 | 全文审读 |
+| [packages/coding-agent/docs/json.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/json.md) | 226 | 全文审读 |
+| [packages/coding-agent/docs/keybindings.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/keybindings.md) | 195 | 段落核对 1–4,12–19 |
+| [packages/coding-agent/docs/llama-cpp.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/llama-cpp.md) | 129 | 段落核对 1–4 |
+| [packages/coding-agent/docs/mcp.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/mcp.md) | 274 | 段落核对 1–4 |
+| [packages/coding-agent/docs/message-types.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/message-types.md) | 280 | 段落核对 1–4 |
+| [packages/coding-agent/docs/models-configuration.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/models-configuration.md) | 210 | 段落核对 5–9 |
+| [packages/coding-agent/docs/models.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/models.md) | 244 | 全文审读 |
+| [packages/coding-agent/docs/nvidia-rtx-llama-cpp.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/nvidia-rtx-llama-cpp.md) | 96 | 段落核对 1–4 |
+| [packages/coding-agent/docs/packages.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/packages.md) | 153 | 段落核对 1–4 |
+| [packages/coding-agent/docs/prompt-templates.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/prompt-templates.md) | 59 | 全文审读 |
+| [packages/coding-agent/docs/providers.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/providers.md) | 249 | 全文审读 |
+| [packages/coding-agent/docs/quickstart.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/quickstart.md) | 140 | 段落核对 1–4 |
+| [packages/coding-agent/docs/rpc-commands.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/rpc-commands.md) | 860 | 全文审读 |
+| [packages/coding-agent/docs/rpc-extension-ui.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/rpc-extension-ui.md) | 200 | 全文审读 |
+| [packages/coding-agent/docs/rpc.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/rpc.md) | 195 | 全文审读 |
+| [packages/coding-agent/docs/sdk.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/sdk.md) | 147 | 全文审读 |
+| [packages/coding-agent/docs/security.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/security.md) | 99 | 全文审读 |
+| [packages/coding-agent/docs/session-format.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/session-format.md) | 293 | 全文审读 |
+| [packages/coding-agent/docs/sessions.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/sessions.md) | 80 | 全文审读 |
+| [packages/coding-agent/docs/settings.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/settings.md) | 176 | 全文审读 |
+| [packages/coding-agent/docs/shell-aliases.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/shell-aliases.md) | 93 | 全文审读 |
+| [packages/coding-agent/docs/skills.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/skills.md) | 93 | 段落核对 1–4 |
+| [packages/coding-agent/docs/slash-commands.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/slash-commands.md) | 61 | 全文审读 |
+| [packages/coding-agent/docs/terminal-setup.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/terminal-setup.md) | 235 | 段落核对 222–235 |
+| [packages/coding-agent/docs/termux.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/termux.md) | 117 | 段落核对 1–4 |
+| [packages/coding-agent/docs/themes.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/themes.md) | 138 | 段落核对 1–4,59–63 |
+| [packages/coding-agent/docs/tmux.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/tmux.md) | 61 | 全文审读 |
+| [packages/coding-agent/docs/tui.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/tui.md) | 199 | 段落核对 1–4 |
+| [packages/coding-agent/docs/usage.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/usage.md) | 94 | 段落核对 1–4 |
+| [packages/coding-agent/docs/virtual-models.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/virtual-models.md) | 114 | 全文审读 |
+| [packages/coding-agent/docs/windows.md](../../../../.pi/pi-1.6.1/packages/coding-agent/docs/windows.md) | 109 | 段落核对 1–4 |
+| [packages/coding-agent/examples/README.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/README.md) | 36 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/README.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/README.md) | 215 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/doom-overlay/README.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/doom-overlay/README.md) | 46 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/dynamic-resources/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/dynamic-resources/SKILL.md) | 8 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/dynamic-resources/dynamic.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/dynamic-resources/dynamic.md) | 5 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/plan-mode/README.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/plan-mode/README.md) | 66 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/subagent/README.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/subagent/README.md) | 180 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/subagent/agents/planner.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/subagent/agents/planner.md) | 37 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/subagent/agents/reviewer.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/subagent/agents/reviewer.md) | 35 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/subagent/agents/scout.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/subagent/agents/scout.md) | 50 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/subagent/agents/worker.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/subagent/agents/worker.md) | 24 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/subagent/prompts/implement-and-review.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/subagent/prompts/implement-and-review.md) | 10 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/subagent/prompts/implement.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/subagent/prompts/implement.md) | 10 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/extensions/subagent/prompts/scout-and-plan.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/extensions/subagent/prompts/scout-and-plan.md) | 9 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/examples/sdk/README.md](../../../../.pi/pi-1.6.1/packages/coding-agent/examples/sdk/README.md) | 141 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills-collision/first/calendar/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills-collision/first/calendar/SKILL.md) | 8 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills-collision/second/calendar/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills-collision/second/calendar/SKILL.md) | 8 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/consecutive-hyphens/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/consecutive-hyphens/SKILL.md) | 8 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/disable-model-invocation/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/disable-model-invocation/SKILL.md) | 9 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/invalid-name-chars/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/invalid-name-chars/SKILL.md) | 8 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/invalid-yaml/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/invalid-yaml/SKILL.md) | 8 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/long-name/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/long-name/SKILL.md) | 8 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/missing-description/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/missing-description/SKILL.md) | 7 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/multiline-description/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/multiline-description/SKILL.md) | 11 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/name-mismatch/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/name-mismatch/SKILL.md) | 8 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/nested/child-skill/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/nested/child-skill/SKILL.md) | 8 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/no-frontmatter/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/no-frontmatter/SKILL.md) | 3 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/root-skill-preferred/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/root-skill-preferred/SKILL.md) | 3 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/root-skill-preferred/nested-child/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/root-skill-preferred/nested-child/SKILL.md) | 3 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/unknown-field/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/unknown-field/SKILL.md) | 10 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/fixtures/skills/valid-skill/SKILL.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/fixtures/skills/valid-skill/SKILL.md) | 8 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/mcp-conformance/README.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/mcp-conformance/README.md) | 45 | 仅建立索引，正文尚待审读 |
+| [packages/coding-agent/test/suite/README.md](../../../../.pi/pi-1.6.1/packages/coding-agent/test/suite/README.md) | 10 | 仅建立索引，正文尚待审读 |
+| [packages/durable/CHANGELOG.md](../../../../.pi/pi-1.6.1/packages/durable/CHANGELOG.md) | 439 | 仅建立索引，正文尚待审读 |
+| [packages/durable/README.md](../../../../.pi/pi-1.6.1/packages/durable/README.md) | 1154 | 仅建立索引，正文尚待审读 |
+| [packages/durable/docs/group-commit.md](../../../../.pi/pi-1.6.1/packages/durable/docs/group-commit.md) | 299 | 段落核对 1–72 |
+| [packages/durable/docs/spec.md](../../../../.pi/pi-1.6.1/packages/durable/docs/spec.md) | 7303 | 仅建立索引，正文尚待审读 |
+| [packages/durable/docs/suspendable/book.md](../../../../.pi/pi-1.6.1/packages/durable/docs/suspendable/book.md) | 904 | 仅建立索引，正文尚待审读 |
+| [packages/durable/docs/suspendable/spec.md](../../../../.pi/pi-1.6.1/packages/durable/docs/suspendable/spec.md) | 1045 | 段落核对 952–963 |
+| [packages/env/CHANGELOG.md](../../../../.pi/pi-1.6.1/packages/env/CHANGELOG.md) | 61 | 段落核对 1–28 |
+| [packages/env/README.md](../../../../.pi/pi-1.6.1/packages/env/README.md) | 83 | 仅建立索引，正文尚待审读 |
+| [packages/env/docs/protocol.md](../../../../.pi/pi-1.6.1/packages/env/docs/protocol.md) | 173 | 段落核对 32–80 |
+| [packages/env/docs/semantics.md](../../../../.pi/pi-1.6.1/packages/env/docs/semantics.md) | 68 | 仅建立索引，正文尚待审读 |
+| [packages/evals/README.md](../../../../.pi/pi-1.6.1/packages/evals/README.md) | 129 | 全文审读 |
+| [packages/mcp/CHANGELOG.md](../../../../.pi/pi-1.6.1/packages/mcp/CHANGELOG.md) | 127 | 仅建立索引，正文尚待审读 |
+| [packages/mcp/README.md](../../../../.pi/pi-1.6.1/packages/mcp/README.md) | 191 | 仅建立索引，正文尚待审读 |
+| [packages/mcp/THIRD_PARTY_NOTICES/modelcontextprotocol-typescript-sdk.txt](../../../../.pi/pi-1.6.1/packages/mcp/THIRD_PARTY_NOTICES/modelcontextprotocol-typescript-sdk.txt) | 21 | 仅建立索引，正文尚待审读 |
+| [packages/schema/CHANGELOG.md](../../../../.pi/pi-1.6.1/packages/schema/CHANGELOG.md) | 41 | 段落核对 1–25 |
+| [packages/schema/README.md](../../../../.pi/pi-1.6.1/packages/schema/README.md) | 319 | 仅建立索引，正文尚待审读 |
+| [packages/schema/test/fixtures/json-schema-test-suite/README.md](../../../../.pi/pi-1.6.1/packages/schema/test/fixtures/json-schema-test-suite/README.md) | 9 | 仅建立索引，正文尚待审读 |
+| [packages/schema/test/fixtures/meta-schemas/README.md](../../../../.pi/pi-1.6.1/packages/schema/test/fixtures/meta-schemas/README.md) | 10 | 仅建立索引，正文尚待审读 |
+| [packages/telemetry/CHANGELOG.md](../../../../.pi/pi-1.6.1/packages/telemetry/CHANGELOG.md) | 90 | 全文审读 |
+| [packages/telemetry/README.md](../../../../.pi/pi-1.6.1/packages/telemetry/README.md) | 610 | 全文审读 |
+| [packages/tui/CHANGELOG.md](../../../../.pi/pi-1.6.1/packages/tui/CHANGELOG.md) | 1369 | 仅建立索引，正文尚待审读 |
+| [packages/tui/README.md](../../../../.pi/pi-1.6.1/packages/tui/README.md) | 951 | 仅建立索引，正文尚待审读 |
+| [packages/tui/native/darwin/README.md](../../../../.pi/pi-1.6.1/packages/tui/native/darwin/README.md) | 22 | 全文审读 |
+| [packages/tui/native/linux/README.md](../../../../.pi/pi-1.6.1/packages/tui/native/linux/README.md) | 23 | 全文审读 |
+| [packages/tui/native/win32/README.md](../../../../.pi/pi-1.6.1/packages/tui/native/win32/README.md) | 31 | 全文审读 |

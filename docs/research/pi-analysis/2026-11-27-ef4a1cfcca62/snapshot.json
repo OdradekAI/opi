@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "analysis_date": "2026-11-27",
+  "timezone": "Asia/Shanghai",
+  "repository": "D:\\Luiz\\Odradek\\opi",
+  "source_path": "D:\\Luiz\\Odradek\\opi\\.pi\\pi-1.6.1",
+  "source_relative_to_repository": ".pi/pi-1.6.1",
+  "remote": "https://github.com/earendil-works/pi.git",
+  "branch": null,
+  "tag": "v1.6.1",
+  "commit": "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe",
+  "sync_status": "pinned",
+  "synced_at": "2026-11-27T16:32:45+08:00",
+  "source_tree_sha256": "422ea00d25158df755e7b135be9dbac55a40311757d684db638d0b7c5b1ba9f6",
+  "excluded_report_roots": [
+    "docs/research/pi-analysis"
+  ],
+  "excluded_directories": [
+    "apps/p2/node_modules",
+    "node_modules",
+    "packages/ai/node_modules",
+    "packages/coding-agent/node_modules"
+  ],
+  "baseline": null,
+  "execution": "static",
+  "original_status": {
+    "scope": "opi report worktree",
+    "branch": "main",
+    "head": "733f01e7de370d78c6c58726fa87ccbb0e423028",
+    "staged": [],
+    "unstaged": [],
+    "untracked": []
+  },
+  "commands": [
+    {
+      "command": "git -C .pi/pi-1.6.1 rev-parse --show-toplevel HEAD",
+      "exit_code": 0,
+      "summary": "解析到外层 opi，源码归档没有自己的 Git 元数据。"
+    },
+    {
+      "command": "git ls-remote https://github.com/earendil-works/pi.git 'refs/tags/*1.6.1' 'refs/tags/*1.6.1^{}'",
+      "exit_code": 0,
+      "summary": "v1.6.1 解析为 ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe"
+    },
+    {
+      "command": "GET https://api.github.com/repos/earendil-works/pi/git/trees/ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe?recursive=1",
+      "http_status": 200,
+      "summary": "递归树完整。按 Git blob 字节公式重算后比对路径和内容，详见 evidence/archive-comparison.json。"
+    }
+  ],
+  "limitations": [
+    "commit 标识比较对象。归档有 3 个字节差异。source_tree_sha256 标识分析输入，不包含 node_modules、dist、.git 或单独生成的报告。",
+    "Windows 归档不提供 POSIX 可执行模式的运行验证；记录标签文件模式。",
+    "无可验证的历史审读账本。本次为首次分析。"
+  ],
+  "recovery": "恢复标签文件的原始 blob 字节，pi-test.bat 和 pi-test.ps1 使用 CRLF。对原始 package-lock.json 的 packages 对象，移除 evidence/archive-comparison.json 的 lock_changes 所列 30 个键的 libc 属性，保持其余缩进、顺序及 LF；依 source-manifest.json 校验全部文件。"
+}

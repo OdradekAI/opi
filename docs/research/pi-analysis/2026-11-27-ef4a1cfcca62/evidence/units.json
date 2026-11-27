@@ -1,0 +1,2995 @@
+{
+  "source_tree_sha256": "422ea00d25158df755e7b135be9dbac55a40311757d684db638d0b7c5b1ba9f6",
+  "workspaces": [
+    "apps/p2/package.json",
+    "apps/p3/package.json",
+    "packages/agent/package.json",
+    "packages/ai/package.json",
+    "packages/chord/package.json",
+    "packages/chord/test/examples/61-tutorial/package.json",
+    "packages/codemode/package.json",
+    "packages/coding-agent/examples/extensions/custom-provider-anthropic/package.json",
+    "packages/coding-agent/examples/extensions/gondolin/package.json",
+    "packages/coding-agent/examples/extensions/with-deps/package.json",
+    "packages/coding-agent/package.json",
+    "packages/durable/package.json",
+    "packages/env/package.json",
+    "packages/evals/package.json",
+    "packages/mcp/package.json",
+    "packages/schema/package.json",
+    "packages/telemetry/package.json",
+    "packages/tui/package.json"
+  ],
+  "units": [
+    {
+      "path": "apps/p2/package.json",
+      "unit": "apps/p2",
+      "role": "声明的 workspace",
+      "name": "p2",
+      "version": "0.0.3",
+      "report": "units/p2.md",
+      "workspace": true,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {
+        "dependencies": {
+          "@earendil-works/chord": "1.6.1",
+          "@earendil-works/design-tokens": "0.1.0",
+          "@earendil-works/elanor-fonts": "0.1.0",
+          "@earendil-works/elanor-icons-react": "0.1.0",
+          "@earendil-works/elanor-react": "0.1.0",
+          "@earendil-works/pi-ai": "1.6.1",
+          "@earendil-works/pi-codemode": "1.6.1",
+          "@earendil-works/pi-durable": "1.6.1",
+          "@earendil-works/pi-env": "1.6.1",
+          "@earendil-works/pi-mcp": "1.6.1",
+          "@earendil-works/pi-schema": "1.6.1",
+          "@earendil-works/pi-telemetry": "1.6.1",
+          "@earendil-works/pi-tui": "1.6.1",
+          "diff": "8.0.4",
+          "discord.js": "14.28.1",
+          "esbuild": "0.28.2",
+          "grok-mermaid": "0.2.3",
+          "lowlight": "3.3.0",
+          "marked": "18.0.14",
+          "proper-lockfile": "4.1.2",
+          "react": "19.3.0",
+          "react-dom": "19.3.0",
+          "undici": "8.12.4",
+          "ws": "8.21.0",
+          "yaml": "2.9.1"
+        },
+        "devDependencies": {
+          "@types/node": "22.19.19",
+          "@types/proper-lockfile": "4.1.4",
+          "@types/react": "19.2.14",
+          "@types/react-dom": "19.2.3",
+          "@types/ws": "8.18.2",
+          "typescript": "5.9.3"
+        }
+      }
+    },
+    {
+      "path": "apps/p2/plugins/agent-plugins/package.json",
+      "unit": "apps/p2/plugins/agent-plugins",
+      "role": "应用插件或随附示例",
+      "name": "agent-plugins",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/agent-plugins/skills/writing-p2-plugins/example/counter/package.json",
+      "unit": "apps/p2/plugins/agent-plugins/skills/writing-p2-plugins/example/counter",
+      "role": "应用插件或随附示例",
+      "name": "counter",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/agent/package.json",
+      "unit": "apps/p2/plugins/agent",
+      "role": "应用插件或随附示例",
+      "name": "agent",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/artifacts/package.json",
+      "unit": "apps/p2/plugins/artifacts",
+      "role": "应用插件或随附示例",
+      "name": "artifacts",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/backup/package.json",
+      "unit": "apps/p2/plugins/backup",
+      "role": "应用插件或随附示例",
+      "name": "backup",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/cache-warming/package.json",
+      "unit": "apps/p2/plugins/cache-warming",
+      "role": "应用插件或随附示例",
+      "name": "cache-warming",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/chat-mode/package.json",
+      "unit": "apps/p2/plugins/chat-mode",
+      "role": "应用插件或随附示例",
+      "name": "chat-mode",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/chat/package.json",
+      "unit": "apps/p2/plugins/chat",
+      "role": "应用插件或随附示例",
+      "name": "chat",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/codemode/package.json",
+      "unit": "apps/p2/plugins/codemode",
+      "role": "应用插件或随附示例",
+      "name": "codemode",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/coding-tools/package.json",
+      "unit": "apps/p2/plugins/coding-tools",
+      "role": "应用插件或随附示例",
+      "name": "coding-tools",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/conversations/package.json",
+      "unit": "apps/p2/plugins/conversations",
+      "role": "应用插件或随附示例",
+      "name": "conversations",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/dev-tools/package.json",
+      "unit": "apps/p2/plugins/dev-tools",
+      "role": "应用插件或随附示例",
+      "name": "dev-tools",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/devices/package.json",
+      "unit": "apps/p2/plugins/devices",
+      "role": "应用插件或随附示例",
+      "name": "devices",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/discord/package.json",
+      "unit": "apps/p2/plugins/discord",
+      "role": "应用插件或随附示例",
+      "name": "discord",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/drafts/package.json",
+      "unit": "apps/p2/plugins/drafts",
+      "role": "应用插件或随附示例",
+      "name": "drafts",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/envs/package.json",
+      "unit": "apps/p2/plugins/envs",
+      "role": "应用插件或随附示例",
+      "name": "envs",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/familiar/package.json",
+      "unit": "apps/p2/plugins/familiar",
+      "role": "应用插件或随附示例",
+      "name": "familiar",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/file-index/package.json",
+      "unit": "apps/p2/plugins/file-index",
+      "role": "应用插件或随附示例",
+      "name": "file-index",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/files/package.json",
+      "unit": "apps/p2/plugins/files",
+      "role": "应用插件或随附示例",
+      "name": "files",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/fit-images/package.json",
+      "unit": "apps/p2/plugins/fit-images",
+      "role": "应用插件或随附示例",
+      "name": "fit-images",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/history/package.json",
+      "unit": "apps/p2/plugins/history",
+      "role": "应用插件或随附示例",
+      "name": "history",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/locations/package.json",
+      "unit": "apps/p2/plugins/locations",
+      "role": "应用插件或随附示例",
+      "name": "locations",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/login/package.json",
+      "unit": "apps/p2/plugins/login",
+      "role": "应用插件或随附示例",
+      "name": "login",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/logs/package.json",
+      "unit": "apps/p2/plugins/logs",
+      "role": "应用插件或随附示例",
+      "name": "logs",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/mcp/package.json",
+      "unit": "apps/p2/plugins/mcp",
+      "role": "应用插件或随附示例",
+      "name": "mcp",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/models/package.json",
+      "unit": "apps/p2/plugins/models",
+      "role": "应用插件或随附示例",
+      "name": "models",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/ports/package.json",
+      "unit": "apps/p2/plugins/ports",
+      "role": "应用插件或随附示例",
+      "name": "ports",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/powershell/package.json",
+      "unit": "apps/p2/plugins/powershell",
+      "role": "应用插件或随附示例",
+      "name": "powershell",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/projects/package.json",
+      "unit": "apps/p2/plugins/projects",
+      "role": "应用插件或随附示例",
+      "name": "projects",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/prompt/package.json",
+      "unit": "apps/p2/plugins/prompt",
+      "role": "应用插件或随附示例",
+      "name": "prompt",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/proxy-marker/package.json",
+      "unit": "apps/p2/plugins/proxy-marker",
+      "role": "应用插件或随附示例",
+      "name": "proxy-marker",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/quiet-tools/package.json",
+      "unit": "apps/p2/plugins/quiet-tools",
+      "role": "应用插件或随附示例",
+      "name": "quiet-tools",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/radius/package.json",
+      "unit": "apps/p2/plugins/radius",
+      "role": "应用插件或随附示例",
+      "name": "radius",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/rollups/package.json",
+      "unit": "apps/p2/plugins/rollups",
+      "role": "应用插件或随附示例",
+      "name": "rollups",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/scope-prompt/package.json",
+      "unit": "apps/p2/plugins/scope-prompt",
+      "role": "应用插件或随附示例",
+      "name": "scope-prompt",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/search/package.json",
+      "unit": "apps/p2/plugins/search",
+      "role": "应用插件或随附示例",
+      "name": "search",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/send-file/package.json",
+      "unit": "apps/p2/plugins/send-file",
+      "role": "应用插件或随附示例",
+      "name": "send-file",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/sessions/package.json",
+      "unit": "apps/p2/plugins/sessions",
+      "role": "应用插件或随附示例",
+      "name": "sessions",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/settings/package.json",
+      "unit": "apps/p2/plugins/settings",
+      "role": "应用插件或随附示例",
+      "name": "settings",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/sharing/package.json",
+      "unit": "apps/p2/plugins/sharing",
+      "role": "应用插件或随附示例",
+      "name": "sharing",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/status/package.json",
+      "unit": "apps/p2/plugins/status",
+      "role": "应用插件或随附示例",
+      "name": "status",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/subagents/package.json",
+      "unit": "apps/p2/plugins/subagents",
+      "role": "应用插件或随附示例",
+      "name": "subagents",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/telemetry/package.json",
+      "unit": "apps/p2/plugins/telemetry",
+      "role": "应用插件或随附示例",
+      "name": "telemetry",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/terminals/package.json",
+      "unit": "apps/p2/plugins/terminals",
+      "role": "应用插件或随附示例",
+      "name": "terminals",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/tree/package.json",
+      "unit": "apps/p2/plugins/tree",
+      "role": "应用插件或随附示例",
+      "name": "tree",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/views/package.json",
+      "unit": "apps/p2/plugins/views",
+      "role": "应用插件或随附示例",
+      "name": "views",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/voice/package.json",
+      "unit": "apps/p2/plugins/voice",
+      "role": "应用插件或随附示例",
+      "name": "voice",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/web-shell/package.json",
+      "unit": "apps/p2/plugins/web-shell",
+      "role": "应用插件或随附示例",
+      "name": "web-shell",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/plugins/workspace/package.json",
+      "unit": "apps/p2/plugins/workspace",
+      "role": "应用插件或随附示例",
+      "name": "workspace",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/test/fixtures/plugins/word-count/package.json",
+      "unit": "apps/p2/test/fixtures/plugins/word-count",
+      "role": "测试/教程 fixture",
+      "name": "word-count",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p2/test/fixtures/recovery-plugin/package.json",
+      "unit": "apps/p2/test/fixtures/recovery-plugin",
+      "role": "测试/教程 fixture",
+      "name": "recovery",
+      "version": null,
+      "report": "units/p2.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p3/package.json",
+      "unit": "apps/p3",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/p3",
+      "version": "0.0.1",
+      "report": "units/p3.md",
+      "workspace": true,
+      "exports": {
+        "./v1": {
+          "source": "./src/api/v1/index.ts",
+          "types": "./dist/src/api/v1/index.d.ts",
+          "import": "./dist/src/api/v1/index.js"
+        },
+        "./v1/server": {
+          "source": "./src/api/v1/server.ts",
+          "types": "./dist/src/api/v1/server.d.ts",
+          "import": "./dist/src/api/v1/server.js"
+        },
+        "./v1/worker": {
+          "source": "./src/api/v1/worker.ts",
+          "types": "./dist/src/api/v1/worker.d.ts",
+          "import": "./dist/src/api/v1/worker.js"
+        }
+      },
+      "bin": {
+        "p3": "dist/p3.js"
+      },
+      "private": true,
+      "dependency_fields": {
+        "dependencies": {
+          "@earendil-works/chord": "1.6.1",
+          "@earendil-works/pi-schema": "1.6.1",
+          "@earendil-works/pi-telemetry": "1.6.1",
+          "esbuild": "0.28.2",
+          "ws": "8.21.0"
+        },
+        "devDependencies": {
+          "@earendil-works/pi-ai": "1.6.1",
+          "@earendil-works/pi-durable": "1.6.1"
+        }
+      }
+    },
+    {
+      "path": "apps/p3/plugins/control/package.json",
+      "unit": "apps/p3/plugins/control",
+      "role": "应用插件或随附示例",
+      "name": "@earendil-works/p3-control",
+      "version": null,
+      "report": "units/p3.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p3/plugins/runner/package.json",
+      "unit": "apps/p3/plugins/runner",
+      "role": "应用插件或随附示例",
+      "name": "@earendil-works/p3-runner",
+      "version": null,
+      "report": "units/p3.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p3/plugins/sessions/package.json",
+      "unit": "apps/p3/plugins/sessions",
+      "role": "应用插件或随附示例",
+      "name": "@earendil-works/p3-sessions",
+      "version": null,
+      "report": "units/p3.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p3/plugins/sign-in/package.json",
+      "unit": "apps/p3/plugins/sign-in",
+      "role": "应用插件或随附示例",
+      "name": "@earendil-works/p3-sign-in",
+      "version": null,
+      "report": "units/p3.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "apps/p3/test/plugins/probe/package.json",
+      "unit": "apps/p3/test/plugins/probe",
+      "role": "测试/教程 fixture",
+      "name": "p3-test-probe",
+      "version": null,
+      "report": "units/p3.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "package.json",
+      "unit": ".",
+      "role": "根 workspace",
+      "name": "pi-monorepo",
+      "version": "0.0.3",
+      "report": "units/build.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {
+        "devDependencies": {
+          "@biomejs/biome": "2.3.5",
+          "@biomejs/wasm-nodejs": "2.3.5",
+          "@types/node": "22.19.19",
+          "esbuild": "0.28.2",
+          "husky": "9.1.7",
+          "pnpm": "11.15.1",
+          "typescript": "7.0.2",
+          "yaml": "2.9.0"
+        }
+      }
+    },
+    {
+      "path": "packages/agent/package.json",
+      "unit": "packages/agent",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/pi-agent-core",
+      "version": "1.6.1",
+      "report": "packages/agent.md",
+      "workspace": true,
+      "exports": {
+        ".": {
+          "types": "./dist/index.d.ts",
+          "import": "./dist/index.js"
+        },
+        "./package.json": "./package.json"
+      },
+      "bin": null,
+      "private": false,
+      "dependency_fields": {
+        "dependencies": {
+          "@earendil-works/pi-ai": "1.6.1",
+          "@earendil-works/pi-schema": "1.6.1"
+        },
+        "devDependencies": {
+          "@types/node": "22.19.19",
+          "vitest": "4.1.12"
+        }
+      }
+    },
+    {
+      "path": "packages/ai/package.json",
+      "unit": "packages/ai",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/pi-ai",
+      "version": "1.6.1",
+      "report": "packages/ai.md",
+      "workspace": true,
+      "exports": {
+        ".": {
+          "types": "./dist/index.d.ts",
+          "import": "./dist/index.js"
+        },
+        "./models": {
+          "types": "./dist/models.d.ts",
+          "import": "./dist/models.js"
+        },
+        "./session-resources": {
+          "types": "./dist/session-resources.d.ts",
+          "import": "./dist/session-resources.js"
+        },
+        "./compat": {
+          "types": "./dist/compat.d.ts",
+          "import": "./dist/compat.js"
+        },
+        "./providers/*": {
+          "types": "./dist/providers/*.d.ts",
+          "import": "./dist/providers/*.js"
+        },
+        "./api/*": {
+          "types": "./dist/api/*.d.ts",
+          "import": "./dist/api/*.js"
+        },
+        "./utils/*": {
+          "types": "./dist/utils/*.d.ts",
+          "import": "./dist/utils/*.js"
+        },
+        "./oauth": {
+          "types": "./dist/oauth.d.ts",
+          "import": "./dist/oauth.js"
+        },
+        "./bedrock-provider": {
+          "types": "./dist/bedrock-provider.d.ts",
+          "import": "./dist/bedrock-provider.js"
+        },
+        "./bun-oauth": {
+          "types": "./dist/bun-oauth.d.ts",
+          "import": "./dist/bun-oauth.js"
+        },
+        "./lazy-bedrock-provider": {
+          "types": "./dist/lazy-bedrock-provider.d.ts",
+          "import": "./dist/lazy-bedrock-provider.js"
+        },
+        "./lazy-oauth": {
+          "types": "./dist/lazy-oauth.d.ts",
+          "import": "./dist/lazy-oauth.js"
+        }
+      },
+      "bin": {
+        "pi-ai": "dist/cli.js"
+      },
+      "private": false,
+      "dependency_fields": {
+        "dependencies": {
+          "@anthropic-ai/sdk": "0.129.0",
+          "@aws-sdk/client-bedrock-runtime": "3.1127.0",
+          "@aws-sdk/credential-provider-node": "3.972.82",
+          "@earendil-works/pi-schema": "1.6.1",
+          "@earendil-works/pi-telemetry": "1.6.1",
+          "@google/genai": "3.6.1",
+          "@smithy/node-http-handler": "4.12.1",
+          "http-proxy-agent": "9.1.0",
+          "https-proxy-agent": "9.1.0",
+          "openai": "7.59.0",
+          "partial-json": "0.1.7"
+        },
+        "devDependencies": {
+          "@types/node": "22.19.19",
+          "canvas": "3.2.3",
+          "typebox": "1.3.27",
+          "vitest": "4.1.12"
+        }
+      }
+    },
+    {
+      "path": "packages/chord/package.json",
+      "unit": "packages/chord",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/chord",
+      "version": "1.6.1",
+      "report": "packages/chord.md",
+      "workspace": true,
+      "exports": {
+        ".": {
+          "source": "./src/index.ts",
+          "types": "./dist/index.d.ts",
+          "import": "./dist/index.js"
+        },
+        "./context": {
+          "source": "./src/context/index.ts",
+          "types": "./dist/context/index.d.ts",
+          "import": "./dist/context/index.js"
+        },
+        "./delta": {
+          "source": "./src/delta/index.ts",
+          "types": "./dist/delta/index.d.ts",
+          "import": "./dist/delta/index.js"
+        },
+        "./json": {
+          "source": "./src/json.ts",
+          "types": "./dist/json.d.ts",
+          "import": "./dist/json.js"
+        },
+        "./watch": {
+          "source": "./src/watch.ts",
+          "types": "./dist/watch.d.ts",
+          "import": "./dist/watch.js"
+        },
+        "./output": {
+          "source": "./src/output.ts",
+          "types": "./dist/output.d.ts",
+          "import": "./dist/output.js"
+        },
+        "./sqlite": {
+          "source": "./src/sqlite/index.ts",
+          "types": "./dist/sqlite/index.d.ts",
+          "import": "./dist/sqlite/index.js"
+        },
+        "./sqlite/node": {
+          "source": "./src/sqlite/node.ts",
+          "types": "./dist/sqlite/node.d.ts",
+          "import": "./dist/sqlite/node.js"
+        },
+        "./sqlite/cloudflare": {
+          "source": "./src/sqlite/cloudflare.ts",
+          "types": "./dist/sqlite/cloudflare.d.ts",
+          "import": "./dist/sqlite/cloudflare.js"
+        },
+        "./telemetry-sqlite": {
+          "source": "./src/telemetry-sqlite/index.ts",
+          "types": "./dist/telemetry-sqlite/index.d.ts",
+          "import": "./dist/telemetry-sqlite/index.js"
+        },
+        "./telemetry-sqlite/node": {
+          "source": "./src/telemetry-sqlite/node.ts",
+          "types": "./dist/telemetry-sqlite/node.d.ts",
+          "import": "./dist/telemetry-sqlite/node.js"
+        },
+        "./telemetry-ingest": {
+          "source": "./src/telemetry-ingest/index.ts",
+          "types": "./dist/telemetry-ingest/index.d.ts",
+          "import": "./dist/telemetry-ingest/index.js"
+        },
+        "./http": {
+          "source": "./src/node/http/index.ts",
+          "types": "./dist/node/http/index.d.ts",
+          "import": "./dist/node/http/index.js"
+        },
+        "./workers": {
+          "source": "./src/node/workers/index.ts",
+          "types": "./dist/node/workers/index.d.ts",
+          "import": "./dist/node/workers/index.js"
+        },
+        "./compression": {
+          "source": "./src/node/compression.ts",
+          "types": "./dist/node/compression.d.ts",
+          "import": "./dist/node/compression.js"
+        },
+        "./workers/child": {
+          "source": "./src/node/workers/child.ts",
+          "types": "./dist/node/workers/child.d.ts",
+          "import": "./dist/node/workers/child.js"
+        },
+        "./plugins": {
+          "source": "./src/node/plugins/index.ts",
+          "types": "./dist/node/plugins/index.d.ts",
+          "import": "./dist/node/plugins/index.js"
+        },
+        "./plugins/runtime": {
+          "source": "./src/node/plugins/runtime.ts",
+          "types": "./dist/node/plugins/runtime.d.ts",
+          "import": "./dist/node/plugins/runtime.js"
+        },
+        "./app": {
+          "source": "./src/node/app/index.ts",
+          "types": "./dist/node/app/index.d.ts",
+          "import": "./dist/node/app/index.js"
+        },
+        "./app/files": {
+          "source": "./src/node/app/files-entry.ts",
+          "types": "./dist/node/app/files-entry.d.ts",
+          "import": "./dist/node/app/files-entry.js"
+        },
+        "./web": {
+          "source": "./src/web/index.ts",
+          "types": "./dist/web/index.d.ts",
+          "import": "./dist/web/index.js"
+        },
+        "./surfaces": {
+          "source": "./src/node/surfaces/index.ts",
+          "types": "./dist/node/surfaces/index.d.ts",
+          "import": "./dist/node/surfaces/index.js"
+        },
+        "./react": {
+          "source": "./src/react/index.ts",
+          "types": "./dist/react/index.d.ts",
+          "import": "./dist/react/index.js"
+        },
+        "./tui": {
+          "source": "./src/tui/index.ts",
+          "types": "./dist/tui/index.d.ts",
+          "import": "./dist/tui/index.js"
+        },
+        "./tui/launcher": {
+          "source": "./src/node/tui/index.ts",
+          "types": "./dist/node/tui/index.d.ts",
+          "import": "./dist/node/tui/index.js"
+        },
+        "./sync": {
+          "source": "./src/sync/index.ts",
+          "types": "./dist/sync/index.d.ts",
+          "import": "./dist/sync/index.js"
+        },
+        "./package.json": "./package.json"
+      },
+      "bin": null,
+      "private": false,
+      "dependency_fields": {
+        "dependencies": {
+          "@earendil-works/pi-schema": "1.6.1",
+          "@earendil-works/pi-telemetry": "1.6.1"
+        },
+        "devDependencies": {
+          "@types/react": "19.2.14",
+          "@types/react-dom": "19.2.3",
+          "@types/ws": "8.18.2",
+          "react": "19.3.0",
+          "react-dom": "19.3.0",
+          "vitest": "4.1.12",
+          "ws": "8.21.0"
+        },
+        "peerDependencies": {
+          "esbuild": "^0.28.2",
+          "react": "^19.3.0",
+          "ws": "^8.21.0"
+        }
+      }
+    },
+    {
+      "path": "packages/chord/test/examples/35-plugins/plugins/clock/package.json",
+      "unit": "packages/chord/test/examples/35-plugins/plugins/clock",
+      "role": "测试/教程 fixture",
+      "name": "@example/clock",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/35-plugins/plugins/contracts/package.json",
+      "unit": "packages/chord/test/examples/35-plugins/plugins/contracts",
+      "role": "测试/教程 fixture",
+      "name": "@example/contracts",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/35-plugins/plugins/notes/package.json",
+      "unit": "packages/chord/test/examples/35-plugins/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@example/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/36-plugin-failures/plugins/boot/package.json",
+      "unit": "packages/chord/test/examples/36-plugin-failures/plugins/boot",
+      "role": "测试/教程 fixture",
+      "name": "@example/boot",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/36-plugin-failures/plugins/cache/package.json",
+      "unit": "packages/chord/test/examples/36-plugin-failures/plugins/cache",
+      "role": "测试/教程 fixture",
+      "name": "@example/cache",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/36-plugin-failures/plugins/counter/package.json",
+      "unit": "packages/chord/test/examples/36-plugin-failures/plugins/counter",
+      "role": "测试/教程 fixture",
+      "name": "@example/counter",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/36-plugin-failures/plugins/forecast/package.json",
+      "unit": "packages/chord/test/examples/36-plugin-failures/plugins/forecast",
+      "role": "测试/教程 fixture",
+      "name": "@example/forecast",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/36-plugin-failures/plugins/greeter/package.json",
+      "unit": "packages/chord/test/examples/36-plugin-failures/plugins/greeter",
+      "role": "测试/教程 fixture",
+      "name": "@example/greeter",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/36-plugin-failures/plugins/prices/package.json",
+      "unit": "packages/chord/test/examples/36-plugin-failures/plugins/prices",
+      "role": "测试/教程 fixture",
+      "name": "@example/prices",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/36-plugin-failures/plugins/summary/package.json",
+      "unit": "packages/chord/test/examples/36-plugin-failures/plugins/summary",
+      "role": "测试/教程 fixture",
+      "name": "@example/summary",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/36-plugin-failures/plugins/weather/package.json",
+      "unit": "packages/chord/test/examples/36-plugin-failures/plugins/weather",
+      "role": "测试/教程 fixture",
+      "name": "@example/weather",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/37-plugin-imports/deps/example-greeting/package.json",
+      "unit": "packages/chord/test/examples/37-plugin-imports/deps/example-greeting",
+      "role": "测试/教程 fixture",
+      "name": "example-greeting",
+      "version": "1.0.0",
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/37-plugin-imports/deps/example-native/package.json",
+      "unit": "packages/chord/test/examples/37-plugin-imports/deps/example-native",
+      "role": "测试/教程 fixture",
+      "name": "example-native",
+      "version": "1.0.0",
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/37-plugin-imports/plugins/paths/package.json",
+      "unit": "packages/chord/test/examples/37-plugin-imports/plugins/paths",
+      "role": "测试/教程 fixture",
+      "name": "@example/paths",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/37-plugin-imports/plugins/refused/package.json",
+      "unit": "packages/chord/test/examples/37-plugin-imports/plugins/refused",
+      "role": "测试/教程 fixture",
+      "name": "@example/refused",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/37-plugin-imports/plugins/report/package.json",
+      "unit": "packages/chord/test/examples/37-plugin-imports/plugins/report",
+      "role": "测试/教程 fixture",
+      "name": "@example/report",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {
+        "dependencies": {
+          "example-greeting": "file:../../deps/example-greeting",
+          "example-native": "file:../../deps/example-native"
+        }
+      }
+    },
+    {
+      "path": "packages/chord/test/examples/37-plugin-imports/plugins/ruler/package.json",
+      "unit": "packages/chord/test/examples/37-plugin-imports/plugins/ruler",
+      "role": "测试/教程 fixture",
+      "name": "@example/ruler",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/37-plugin-imports/plugins/shapes/package.json",
+      "unit": "packages/chord/test/examples/37-plugin-imports/plugins/shapes",
+      "role": "测试/教程 fixture",
+      "name": "@example/shapes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/38-watch-and-rollout/incoming/extra/package.json",
+      "unit": "packages/chord/test/examples/38-watch-and-rollout/incoming/extra",
+      "role": "测试/教程 fixture",
+      "name": "@example/extra",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/38-watch-and-rollout/plugins/contracts/package.json",
+      "unit": "packages/chord/test/examples/38-watch-and-rollout/plugins/contracts",
+      "role": "测试/教程 fixture",
+      "name": "@example/shared",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/38-watch-and-rollout/plugins/notes/package.json",
+      "unit": "packages/chord/test/examples/38-watch-and-rollout/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@example/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/38-watch-and-rollout/plugins/old/package.json",
+      "unit": "packages/chord/test/examples/38-watch-and-rollout/plugins/old",
+      "role": "测试/教程 fixture",
+      "name": "@example/old",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/38-watch-and-rollout/plugins/tags/package.json",
+      "unit": "packages/chord/test/examples/38-watch-and-rollout/plugins/tags",
+      "role": "测试/教程 fixture",
+      "name": "@example/tags",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/39-browser-build/plugins/bad-web/package.json",
+      "unit": "packages/chord/test/examples/39-browser-build/plugins/bad-web",
+      "role": "测试/教程 fixture",
+      "name": "@example/bad-web",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/39-browser-build/plugins/gallery/package.json",
+      "unit": "packages/chord/test/examples/39-browser-build/plugins/gallery",
+      "role": "测试/教程 fixture",
+      "name": "@example/gallery",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/40-http/plugins/notes/package.json",
+      "unit": "packages/chord/test/examples/40-http/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@example/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/41-workers/plugins/sessions/package.json",
+      "unit": "packages/chord/test/examples/41-workers/plugins/sessions",
+      "role": "测试/教程 fixture",
+      "name": "@example/sessions",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/42-worker-crash/plugins/sessions/package.json",
+      "unit": "packages/chord/test/examples/42-worker-crash/plugins/sessions",
+      "role": "测试/教程 fixture",
+      "name": "@example/sessions",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/43-rollout/plugins/notes/package.json",
+      "unit": "packages/chord/test/examples/43-rollout/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@example/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/44-http-wraps/plugins/audit/package.json",
+      "unit": "packages/chord/test/examples/44-http-wraps/plugins/audit",
+      "role": "测试/教程 fixture",
+      "name": "@example/audit",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/44-http-wraps/plugins/notes/package.json",
+      "unit": "packages/chord/test/examples/44-http-wraps/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@example/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/45-plugin-socket/plugins/echo/package.json",
+      "unit": "packages/chord/test/examples/45-plugin-socket/plugins/echo",
+      "role": "测试/教程 fixture",
+      "name": "@example/echo",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/46-allowed-hosts/plugins/tunnel/package.json",
+      "unit": "packages/chord/test/examples/46-allowed-hosts/plugins/tunnel",
+      "role": "测试/教程 fixture",
+      "name": "@example/tunnel",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/47-http-own-server/plugins/notes/package.json",
+      "unit": "packages/chord/test/examples/47-http-own-server/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@example/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/48-http-baseline/plugins/notes/package.json",
+      "unit": "packages/chord/test/examples/48-http-baseline/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@example/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/49-plugin-api/plugins/ancient/package.json",
+      "unit": "packages/chord/test/examples/49-plugin-api/plugins/ancient",
+      "role": "测试/教程 fixture",
+      "name": "@acme/ancient",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/49-plugin-api/plugins/direct/package.json",
+      "unit": "packages/chord/test/examples/49-plugin-api/plugins/direct",
+      "role": "测试/教程 fixture",
+      "name": "@acme/direct",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/49-plugin-api/plugins/hello/package.json",
+      "unit": "packages/chord/test/examples/49-plugin-api/plugins/hello",
+      "role": "测试/教程 fixture",
+      "name": "@acme/hello",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/49-plugin-api/plugins/legacy/package.json",
+      "unit": "packages/chord/test/examples/49-plugin-api/plugins/legacy",
+      "role": "测试/教程 fixture",
+      "name": "@acme/legacy",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/49-plugin-api/plugins/mixed/package.json",
+      "unit": "packages/chord/test/examples/49-plugin-api/plugins/mixed",
+      "role": "测试/教程 fixture",
+      "name": "@acme/mixed",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/49-plugin-api/plugins/panel/package.json",
+      "unit": "packages/chord/test/examples/49-plugin-api/plugins/panel",
+      "role": "测试/教程 fixture",
+      "name": "@acme/panel",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/50-plugin-imports/plugins/notes/package.json",
+      "unit": "packages/chord/test/examples/50-plugin-imports/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@acme/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/50-plugin-imports/plugins/peek/package.json",
+      "unit": "packages/chord/test/examples/50-plugin-imports/plugins/peek",
+      "role": "测试/教程 fixture",
+      "name": "@acme/peek",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/50-plugin-imports/plugins/search/package.json",
+      "unit": "packages/chord/test/examples/50-plugin-imports/plugins/search",
+      "role": "测试/教程 fixture",
+      "name": "@acme/search",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/50-plugin-imports/user/reach/package.json",
+      "unit": "packages/chord/test/examples/50-plugin-imports/user/reach",
+      "role": "测试/教程 fixture",
+      "name": "@bob/reach",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/50-plugin-imports/user/stats/package.json",
+      "unit": "packages/chord/test/examples/50-plugin-imports/user/stats",
+      "role": "测试/教程 fixture",
+      "name": "@bob/stats",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {
+        "dependencies": {
+          "@bob/words": "git+file:///path/to/words.git#<commit>"
+        }
+      }
+    },
+    {
+      "path": "packages/chord/test/examples/50-plugin-imports/words/package.json",
+      "unit": "packages/chord/test/examples/50-plugin-imports/words",
+      "role": "测试/教程 fixture",
+      "name": "@bob/words",
+      "version": "1.0.0",
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": {
+        ".": "./words.ts"
+      },
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/52-test-plugin/plugins/notes/package.json",
+      "unit": "packages/chord/test/examples/52-test-plugin/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@acme/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/52-test-plugin/plugins/stats/package.json",
+      "unit": "packages/chord/test/examples/52-test-plugin/plugins/stats",
+      "role": "测试/教程 fixture",
+      "name": "@acme/stats",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/53-app/plugins/home/package.json",
+      "unit": "packages/chord/test/examples/53-app/plugins/home",
+      "role": "测试/教程 fixture",
+      "name": "@notes/home",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/53-app/plugins/notes/package.json",
+      "unit": "packages/chord/test/examples/53-app/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@notes/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/56-web/plugins/clock/package.json",
+      "unit": "packages/chord/test/examples/56-web/plugins/clock",
+      "role": "测试/教程 fixture",
+      "name": "@board/clock",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/56-web/plugins/notes/package.json",
+      "unit": "packages/chord/test/examples/56-web/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@board/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/58-themes/plugins/solarized/package.json",
+      "unit": "packages/chord/test/examples/58-themes/plugins/solarized",
+      "role": "测试/教程 fixture",
+      "name": "@board/solarized",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/59-chat/plugins/chat/package.json",
+      "unit": "packages/chord/test/examples/59-chat/plugins/chat",
+      "role": "测试/教程 fixture",
+      "name": "@chat/chat",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/61-tutorial/later/harbor/package.json",
+      "unit": "packages/chord/test/examples/61-tutorial/later/harbor",
+      "role": "测试/教程 fixture",
+      "name": "@todo/harbor",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/61-tutorial/package.json",
+      "unit": "packages/chord/test/examples/61-tutorial",
+      "role": "声明的 workspace",
+      "name": "@todo/app",
+      "version": "0.0.1",
+      "report": "packages/chord.md",
+      "workspace": true,
+      "exports": {
+        "./v1": "./src/api/v1/index.ts",
+        "./v1/server": "./src/api/v1/server.ts",
+        "./v1/web": "./src/api/v1/web.ts",
+        "./v1/tui": "./src/api/v1/tui.ts"
+      },
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/61-tutorial/plugins/french/package.json",
+      "unit": "packages/chord/test/examples/61-tutorial/plugins/french",
+      "role": "测试/教程 fixture",
+      "name": "@todo/french",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/61-tutorial/plugins/lists/package.json",
+      "unit": "packages/chord/test/examples/61-tutorial/plugins/lists",
+      "role": "测试/教程 fixture",
+      "name": "@todo/lists",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/61-tutorial/plugins/traces/package.json",
+      "unit": "packages/chord/test/examples/61-tutorial/plugins/traces",
+      "role": "测试/教程 fixture",
+      "name": "@todo/traces",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/examples/62-telemetry/plugins/tally/package.json",
+      "unit": "packages/chord/test/examples/62-telemetry/plugins/tally",
+      "role": "测试/教程 fixture",
+      "name": "@tally/tally",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/node/fixtures/plugins/contracts/package.json",
+      "unit": "packages/chord/test/node/fixtures/plugins/contracts",
+      "role": "测试/教程 fixture",
+      "name": "@test/contracts",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/node/fixtures/plugins/files/package.json",
+      "unit": "packages/chord/test/node/fixtures/plugins/files",
+      "role": "测试/教程 fixture",
+      "name": "@test/files",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/node/fixtures/plugins/notes/package.json",
+      "unit": "packages/chord/test/node/fixtures/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@test/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/chord/test/node/fixtures/workers/plugins/notes/package.json",
+      "unit": "packages/chord/test/node/fixtures/workers/plugins/notes",
+      "role": "测试/教程 fixture",
+      "name": "@test/notes",
+      "version": null,
+      "report": "packages/chord.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/codemode/package.json",
+      "unit": "packages/codemode",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/pi-codemode",
+      "version": "1.6.1",
+      "report": "packages/codemode.md",
+      "workspace": true,
+      "exports": {
+        ".": {
+          "source": "./src/index.ts",
+          "types": "./dist/index.d.ts",
+          "import": "./dist/index.js"
+        },
+        "./declarations": {
+          "source": "./src/declarations.ts",
+          "types": "./dist/declarations.d.ts",
+          "import": "./dist/declarations.js"
+        },
+        "./source": {
+          "source": "./src/source.ts",
+          "types": "./dist/source.d.ts",
+          "import": "./dist/source.js"
+        },
+        "./portable": {
+          "source": "./src/portable.ts",
+          "types": "./dist/portable.d.ts",
+          "import": "./dist/portable.js"
+        },
+        "./cloudflare": {
+          "source": "./src/cloudflare.ts",
+          "types": "./dist/cloudflare.d.ts",
+          "import": "./dist/cloudflare.js"
+        },
+        "./worker": {
+          "source": "./src/runtime/worker.ts",
+          "types": "./dist/runtime/worker.d.ts",
+          "import": "./dist/runtime/worker.js"
+        }
+      },
+      "bin": null,
+      "private": false,
+      "dependency_fields": {
+        "dependencies": {
+          "quickjs-wasi": "3.6.2"
+        },
+        "devDependencies": {
+          "vitest": "4.1.12"
+        }
+      }
+    },
+    {
+      "path": "packages/coding-agent/examples/extensions/custom-provider-anthropic/package.json",
+      "unit": "packages/coding-agent/examples/extensions/custom-provider-anthropic",
+      "role": "声明的 workspace",
+      "name": "pi-extension-custom-provider-anthropic",
+      "version": "1.5.2",
+      "report": "packages/coding-agent.md",
+      "workspace": true,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {
+        "dependencies": {
+          "@anthropic-ai/sdk": "0.52.0"
+        }
+      }
+    },
+    {
+      "path": "packages/coding-agent/examples/extensions/custom-provider-gitlab-duo/package.json",
+      "unit": "packages/coding-agent/examples/extensions/custom-provider-gitlab-duo",
+      "role": "应用插件或随附示例",
+      "name": "pi-extension-custom-provider-gitlab-duo",
+      "version": "1.5.2",
+      "report": "packages/coding-agent.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {}
+    },
+    {
+      "path": "packages/coding-agent/examples/extensions/gondolin/package.json",
+      "unit": "packages/coding-agent/examples/extensions/gondolin",
+      "role": "声明的 workspace",
+      "name": "pi-extension-gondolin",
+      "version": "1.5.2",
+      "report": "packages/coding-agent.md",
+      "workspace": true,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {
+        "dependencies": {
+          "@earendil-works/gondolin": "0.14.0"
+        }
+      }
+    },
+    {
+      "path": "packages/coding-agent/examples/extensions/with-deps/package.json",
+      "unit": "packages/coding-agent/examples/extensions/with-deps",
+      "role": "声明的 workspace",
+      "name": "pi-extension-with-deps",
+      "version": "1.5.2",
+      "report": "packages/coding-agent.md",
+      "workspace": true,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {
+        "dependencies": {
+          "ms": "2.1.3"
+        },
+        "devDependencies": {
+          "@types/ms": "2.1.0"
+        }
+      }
+    },
+    {
+      "path": "packages/coding-agent/install-lock/package.json",
+      "unit": "packages/coding-agent/install-lock",
+      "role": "安装器锁根",
+      "name": "@earendil-works/pi-coding-agent-install",
+      "version": "1.6.1",
+      "report": "packages/coding-agent.md",
+      "workspace": false,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {
+        "dependencies": {
+          "@earendil-works/pi-coding-agent": "1.6.1"
+        }
+      }
+    },
+    {
+      "path": "packages/coding-agent/package.json",
+      "unit": "packages/coding-agent",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/pi-coding-agent",
+      "version": "1.6.1",
+      "report": "packages/coding-agent.md",
+      "workspace": true,
+      "exports": {
+        ".": {
+          "types": "./dist/index.d.ts",
+          "import": "./dist/index.js"
+        },
+        "./rpc-entry": {
+          "import": "./dist/bundle/rpc-entry.js"
+        }
+      },
+      "bin": {
+        "pi": "dist/bundle/cli.js"
+      },
+      "private": false,
+      "dependency_fields": {
+        "dependencies": {
+          "@earendil-works/pi-agent-core": "1.6.1",
+          "@earendil-works/pi-ai": "1.6.1",
+          "@earendil-works/pi-codemode": "1.6.1",
+          "@earendil-works/pi-mcp": "1.6.1",
+          "@earendil-works/pi-tui": "1.6.1",
+          "@silvia-odwyer/photon-node": "0.3.4",
+          "brace-expansion": "5.0.12",
+          "chalk": "6.0.0",
+          "cross-spawn": "7.0.6",
+          "diff": "8.0.4",
+          "highlight.js": "10.7.3",
+          "hosted-git-info": "9.0.3",
+          "ignore": "7.0.8",
+          "jiti": "2.7.0",
+          "lovely-mermaid": "0.3.3",
+          "minimatch": "11.0.3",
+          "proper-lockfile": "4.1.2",
+          "quickjs-wasi": "3.6.2",
+          "semver": "7.8.5",
+          "typebox": "1.3.27",
+          "undici": "8.12.4",
+          "yaml": "2.9.0"
+        },
+        "devDependencies": {
+          "@types/cross-spawn": "6.0.6",
+          "@types/hosted-git-info": "3.0.5",
+          "@types/node": "22.19.19",
+          "@types/proper-lockfile": "4.1.4",
+          "@types/semver": "7.7.1",
+          "marked": "18.0.11",
+          "vitest": "4.1.12"
+        }
+      }
+    },
+    {
+      "path": "packages/durable/package.json",
+      "unit": "packages/durable",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/pi-durable",
+      "version": "1.6.1",
+      "report": "packages/durable.md",
+      "workspace": true,
+      "exports": {
+        ".": {
+          "source": "./src/index.ts",
+          "types": "./dist/index.d.ts",
+          "import": "./dist/index.js",
+          "default": "./dist/index.js"
+        },
+        "./env": {
+          "source": "./src/env/index.ts",
+          "types": "./dist/env/index.d.ts",
+          "import": "./dist/env/index.js",
+          "default": "./dist/env/index.js"
+        },
+        "./env/node": {
+          "source": "./src/env/node.ts",
+          "types": "./dist/env/node.d.ts",
+          "import": "./dist/env/node.js",
+          "default": "./dist/env/node.js"
+        },
+        "./codemode": {
+          "source": "./src/codemode/index.ts",
+          "types": "./dist/codemode/index.d.ts",
+          "import": "./dist/codemode/index.js",
+          "default": "./dist/codemode/index.js"
+        },
+        "./tool-search": {
+          "source": "./src/tool-search/index.ts",
+          "types": "./dist/tool-search/index.d.ts",
+          "import": "./dist/tool-search/index.js",
+          "default": "./dist/tool-search/index.js"
+        },
+        "./tools": {
+          "source": "./src/tools/index.ts",
+          "types": "./dist/tools/index.d.ts",
+          "import": "./dist/tools/index.js",
+          "default": "./dist/tools/index.js"
+        },
+        "./images": {
+          "source": "./src/images/index.ts",
+          "types": "./dist/images/index.d.ts",
+          "import": "./dist/images/index.js",
+          "default": "./dist/images/index.js"
+        },
+        "./images/fit": {
+          "source": "./src/images/fit.ts",
+          "types": "./dist/images/fit.d.ts",
+          "import": "./dist/images/fit.js",
+          "default": "./dist/images/fit.js"
+        },
+        "./images/node": {
+          "source": "./src/images/node.ts",
+          "types": "./dist/images/node.d.ts",
+          "import": "./dist/images/node.js",
+          "default": "./dist/images/node.js"
+        },
+        "./images/cloudflare": {
+          "source": "./src/images/cloudflare.ts",
+          "types": "./dist/images/cloudflare.d.ts",
+          "import": "./dist/images/cloudflare.js",
+          "default": "./dist/images/cloudflare.js"
+        },
+        "./storage/memory": {
+          "source": "./src/storage/memory.ts",
+          "types": "./dist/storage/memory.d.ts",
+          "import": "./dist/storage/memory.js",
+          "default": "./dist/storage/memory.js"
+        },
+        "./storage/indexeddb": {
+          "source": "./src/storage/indexeddb.ts",
+          "types": "./dist/storage/indexeddb.d.ts",
+          "import": "./dist/storage/indexeddb.js",
+          "default": "./dist/storage/indexeddb.js"
+        },
+        "./storage/jsonl": {
+          "source": "./src/storage/jsonl/index.ts",
+          "types": "./dist/storage/jsonl/index.d.ts",
+          "import": "./dist/storage/jsonl/index.js",
+          "default": "./dist/storage/jsonl/index.js"
+        },
+        "./storage/jsonl/node": {
+          "source": "./src/storage/jsonl/node.ts",
+          "types": "./dist/storage/jsonl/node.d.ts",
+          "import": "./dist/storage/jsonl/node.js",
+          "default": "./dist/storage/jsonl/node.js"
+        },
+        "./storage/store": {
+          "source": "./src/storage/store/index.ts",
+          "types": "./dist/storage/store/index.d.ts",
+          "import": "./dist/storage/store/index.js",
+          "default": "./dist/storage/store/index.js"
+        },
+        "./storage/sqlite": {
+          "source": "./src/storage/sqlite/index.ts",
+          "types": "./dist/storage/sqlite/index.d.ts",
+          "import": "./dist/storage/sqlite/index.js",
+          "default": "./dist/storage/sqlite/index.js"
+        },
+        "./storage/sqlite/cloudflare": {
+          "source": "./src/storage/sqlite/cloudflare.ts",
+          "types": "./dist/storage/sqlite/cloudflare.d.ts",
+          "import": "./dist/storage/sqlite/cloudflare.js",
+          "default": "./dist/storage/sqlite/cloudflare.js"
+        },
+        "./storage/sqlite/node": {
+          "source": "./src/storage/sqlite/node.ts",
+          "types": "./dist/storage/sqlite/node.d.ts",
+          "import": "./dist/storage/sqlite/node.js",
+          "default": "./dist/storage/sqlite/node.js"
+        },
+        "./testing": {
+          "source": "./src/testing/index.ts",
+          "types": "./dist/testing/index.d.ts",
+          "import": "./dist/testing/index.js",
+          "default": "./dist/testing/index.js"
+        },
+        "./package.json": "./package.json"
+      },
+      "bin": null,
+      "private": false,
+      "dependency_fields": {
+        "dependencies": {
+          "@earendil-works/chord": "1.6.1",
+          "@earendil-works/pi-ai": "1.6.1",
+          "@earendil-works/pi-codemode": "1.6.1",
+          "@earendil-works/pi-schema": "1.6.1",
+          "@earendil-works/pi-telemetry": "1.6.1",
+          "@silvia-odwyer/photon": "0.3.3",
+          "diff": "8.0.4"
+        },
+        "devDependencies": {
+          "@cloudflare/vitest-plugin": "1.4.10",
+          "fake-indexeddb": "6.2.6",
+          "vitest": "4.1.12"
+        }
+      }
+    },
+    {
+      "path": "packages/env/package.json",
+      "unit": "packages/env",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/pi-env",
+      "version": "1.6.1",
+      "report": "packages/env.md",
+      "workspace": true,
+      "exports": {
+        ".": {
+          "source": "./src/index.ts",
+          "types": "./dist/index.d.ts",
+          "import": "./dist/index.js",
+          "default": "./dist/index.js"
+        }
+      },
+      "bin": null,
+      "private": false,
+      "dependency_fields": {
+        "dependencies": {
+          "@earendil-works/chord": "1.6.1",
+          "@earendil-works/pi-durable": "1.6.1"
+        },
+        "devDependencies": {
+          "vitest": "4.1.12"
+        }
+      }
+    },
+    {
+      "path": "packages/evals/package.json",
+      "unit": "packages/evals",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/pi-evals",
+      "version": "1.6.1",
+      "report": "packages/evals.md",
+      "workspace": true,
+      "exports": null,
+      "bin": null,
+      "private": true,
+      "dependency_fields": {
+        "devDependencies": {
+          "@earendil-works/pi-ai": "1.6.1",
+          "@earendil-works/pi-coding-agent": "1.6.1",
+          "@types/node": "22.19.19",
+          "@vitest-evals/core": "0.15.0",
+          "vitest": "4.1.12",
+          "vitest-evals": "0.15.0"
+        }
+      }
+    },
+    {
+      "path": "packages/mcp/package.json",
+      "unit": "packages/mcp",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/pi-mcp",
+      "version": "1.6.1",
+      "report": "packages/mcp.md",
+      "workspace": true,
+      "exports": {
+        ".": {
+          "source": "./src/index.ts",
+          "types": "./dist/index.d.ts",
+          "import": "./dist/index.js"
+        },
+        "./oauth": {
+          "source": "./src/oauth/index.ts",
+          "types": "./dist/oauth/index.d.ts",
+          "import": "./dist/oauth/index.js"
+        },
+        "./testing": {
+          "source": "./src/testing/index.ts",
+          "types": "./dist/testing/index.d.ts",
+          "import": "./dist/testing/index.js"
+        }
+      },
+      "bin": null,
+      "private": false,
+      "dependency_fields": {
+        "dependencies": {
+          "cross-spawn": "7.0.6"
+        },
+        "devDependencies": {
+          "@types/cross-spawn": "6.0.6",
+          "vitest": "4.1.12"
+        }
+      }
+    },
+    {
+      "path": "packages/schema/package.json",
+      "unit": "packages/schema",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/pi-schema",
+      "version": "1.6.1",
+      "report": "packages/schema.md",
+      "workspace": true,
+      "exports": {
+        ".": {
+          "source": "./src/index.ts",
+          "types": "./dist/index.d.ts",
+          "import": "./dist/index.js"
+        },
+        "./formats": {
+          "source": "./src/formats/index.ts",
+          "types": "./dist/formats/index.d.ts",
+          "import": "./dist/formats/index.js"
+        }
+      },
+      "bin": null,
+      "private": false,
+      "dependency_fields": {
+        "devDependencies": {
+          "@cfworker/json-schema": "4.1.1",
+          "@oh-my-pi/omptype": "18.13.3",
+          "ajv": "8.20.0",
+          "ajv-formats": "3.0.1",
+          "ata-validator": "1.61.3",
+          "typebox": "1.3.27",
+          "vitest": "4.1.12",
+          "zod": "4.6.7"
+        }
+      }
+    },
+    {
+      "path": "packages/telemetry/package.json",
+      "unit": "packages/telemetry",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/pi-telemetry",
+      "version": "1.6.1",
+      "report": "packages/telemetry.md",
+      "workspace": true,
+      "exports": {
+        ".": {
+          "source": "./src/index.ts",
+          "types": "./dist/index.d.ts",
+          "import": "./dist/index.js"
+        },
+        "./render": {
+          "source": "./src/render.ts",
+          "types": "./dist/render.d.ts",
+          "import": "./dist/render.js"
+        },
+        "./testing": {
+          "source": "./src/testing/index.ts",
+          "types": "./dist/testing/index.d.ts",
+          "import": "./dist/testing/index.js"
+        }
+      },
+      "bin": null,
+      "private": false,
+      "dependency_fields": {
+        "devDependencies": {
+          "@types/node": "22.19.19",
+          "vitest": "4.1.12"
+        }
+      }
+    },
+    {
+      "path": "packages/tui/package.json",
+      "unit": "packages/tui",
+      "role": "声明的 workspace",
+      "name": "@earendil-works/pi-tui",
+      "version": "1.6.1",
+      "report": "packages/tui.md",
+      "workspace": true,
+      "exports": null,
+      "bin": null,
+      "private": false,
+      "dependency_fields": {
+        "dependencies": {
+          "get-east-asian-width": "1.6.0",
+          "marked": "18.0.11",
+          "marked-cjk-friendly": "0.1.2"
+        },
+        "devDependencies": {
+          "@xterm/headless": "5.5.0",
+          "chalk": "6.0.0"
+        }
+      }
+    },
+    {
+      "path": ".github/workflows/approve-contributor.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/build-binaries.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/env-daemons.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/env.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/issue-analysis.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/issue-gate.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/issue-triage-labels.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/nix.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/npm-audit.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/p2-cloud-bundle.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/p2-mac-nightly.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/pr-gate.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/preview-packages.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/publish-model-catalog.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".github/workflows/remove-labels-on-close.yml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": ".husky/pre-commit",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "apps/p2-mac/Makefile",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/p2-mac.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "apps/p2-mac/Package.swift",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/p2-mac.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "apps/p2/voice-server/Dockerfile",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/p2.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "flake.nix",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "packages/env/daemon/Cargo.toml",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "packages/env.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "packages/evals/docker/Dockerfile",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "packages/evals.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "packages/tui/native/darwin/build.sh",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "packages/tui.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "packages/tui/native/linux/build.sh",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "packages/tui.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "packages/tui/native/win32/build.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "packages/tui.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/agent-treeshake-smoke-entry.ts",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/auto-pi.sh",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/biome-check.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/biome/model-type-comparison.grit",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/browser-smoke-entry.ts",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/build-binaries.sh",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/build-coding-agent-bundle.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/check-browser-smoke.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/check-entry-graphs.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/check-lockfile-commit.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/check-model-catalog-compat.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/check-package-install.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/check-pinned-deps.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/check-released-changelogs.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/check-runtime-deps.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/check-ts-relative-imports.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/coding-agent-smoke.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/cost.ts",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/create-source-archive.sh",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/diff-model-catalog.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/durable-browser-smoke-entry.ts",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/edit-tool-stats.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/generate-coding-agent-install-lock.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/generate-thinking-capabilities.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/local-package-install.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/local-release.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/model-catalog-minimum-version.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/model-catalog-protocol.ts",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/npm-audit.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/npm-command.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/pack-packages.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/package-artifacts.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/package-files.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/package-workspaces.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/preview-packages.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/profile-coding-agent-node.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/publish-model-catalog.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/publish-release-announcement.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/publish.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/read-tool-stats.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/release-notes.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/release-packages.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/release.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/repro-5893-wsl-bash.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/session-context-stats.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/session-transcripts.ts",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/smoke-test-codemode-binary.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/stats.ts",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/sync-versions.js",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/tool-stats.ts",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/update-model-catalog-pin.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/update-source-imports-to-ts.sh",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    },
+    {
+      "path": "scripts/use-local-packages.mjs",
+      "role": "原生、构建、打包或独立脚本",
+      "report": "units/build.md",
+      "semantic_status": "见覆盖账本"
+    }
+  ]
+}

@@ -140,7 +140,7 @@ Rate limit 和 timeout 等可重试 Provider 错误可通过 `AgentLoopConfig.re
 
 ## Hook 语义
 
-`AgentHooks` 用于定制主循环。六个方法按以下顺序执行，效果如下：
+实现 `AgentHooks` 时必须提供 `convert_to_llm`，其余方法都有默认实现。下表按一轮运行的先后列出消息转换、工具执行、停止判断和下一轮准备所用的钩子。
 
 | Hook | 顺序 / 效果 |
 |------|------------|
@@ -162,8 +162,6 @@ Rate limit 和 timeout 等可重试 Provider 错误可通过 `AgentLoopConfig.re
 扩展组合：`ExtensionRegistry::wrap_hooks` 先运行基础 `AgentHooks` 方法，再按注册顺序依次运行每个扩展。
 扩展的 `on_before_tool_call` 返回 `Block` 会在首个 block 处中断链路；后续扩展不会被调用。
 扩展的 `on_after_tool_call` 观察者不能修改结果；只有基础 hook 可以 `Replace`。
-
-当 adapter 或扩展只实现了部分 hook 时，其余 hook 方法默认为 no-op。
 
 ## 工具调度
 
@@ -381,7 +379,7 @@ identity 保持为经校验的不透明字符串。`RunId` 是不透明 UUIDv7�
 | `Agent` | 支持的 0.x | 对主循环的有状态封装；经契约测试。 |
 | `agent_loop` | 支持的 0.x | 核心异步入口；运行时事件顺序契约已测试。 |
 | `AgentRunResult`、`AgentLoopResult`、`AgentRunLifecyclePhase`、`PendingCompaction` | 支持的 0.x | 带 `must_use` 的类型化执行/生命周期结果；调用方在显式转换或 finalization 前检查实际 outcome 与 evidence health。 |
-| `AgentHooks` | 支持的 0.x | 六个生命周期 hooks；hook 顺序与失败契约已测试。 |
+| `AgentHooks` | 支持的 0.x | 消息转换、工具钩子、轮次控制和准备事务。 |
 | `AgentLoopConfig`、`AgentLoopContext`、`AgentError`、`AgentMessage` | 支持的 0.x | 受支持的底层 `agent_loop` 入口所需的类型。 |
 | `Tool`、`ToolDef`、`ToolResult`、`ToolError`、`ExecutionMode` | 支持的 0.x | JSON-Schema 工具契约，以及嵌入方使用的结果、错误和调度类型。 |
 | `RegisteredTool`、`ToolRegistry`、`ToolAuthorizer`、`CapabilityIdentity` | 支持的 0.x | 产品中立的可信注册、经校验的不透明 capability identity、面向 provider 的投影，以及 fail-closed 的逐调用授权。产品策略和内置 capability 常量由产品/embedder 提供，不属于 Agent Core。 |

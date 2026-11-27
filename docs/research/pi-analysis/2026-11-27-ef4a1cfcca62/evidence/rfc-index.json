@@ -1,0 +1,86 @@
+{
+  "source_tree_sha256": "422ea00d25158df755e7b135be9dbac55a40311757d684db638d0b7c5b1ba9f6",
+  "proposals": [
+    {
+      "id": "rfc-0054",
+      "url": "https://rfc.earendil.com/rfc/0054",
+      "title": "Responses Lite Investigation",
+      "sha256": "b58c2909bde72d5c506ad5efff7866867762680c2867d736d9ac95b4c46dbd9d",
+      "retrieved_at": "2026-11-27T16:35:51+08:00",
+      "reading_scope": "核对标题、开头问题/提案及章节结构；对 0019 检查取代说明。",
+      "finding": "Responses Lite 仍属调查；作者认为当前动态工具需求不必引入该 transport。不能把调查文档列为 1.6.1 已公开协议。"
+    },
+    {
+      "id": "rfc-0047",
+      "url": "https://rfc.earendil.com/rfc/0047",
+      "title": "New Locked Pi Install",
+      "sha256": "418efe2577516bcee8cdf3c56d66bd27f859f82bbac61e7ed007bfb82b40d943",
+      "retrieved_at": "2026-11-27T16:35:51+08:00",
+      "reading_scope": "核对标题、开头问题/提案及章节结构；对 0019 检查取代说明。",
+      "finding": "安装锁与独立发行资产在标签中有实现；RFC 中关于旧 shrinkwrap 的现状描述属于提案背景。"
+    },
+    {
+      "id": "rfc-0044",
+      "url": "https://rfc.earendil.com/rfc/0044",
+      "title": "First Time Setup",
+      "sha256": "74ade023600962024cc756bc7a0807d7364b91f9362020744fb278b4ff9ee7be",
+      "retrieved_at": "2026-11-27T16:35:51+08:00",
+      "reading_scope": "核对标题、开头问题/提案及章节结构；对 0019 检查取代说明。",
+      "finding": "首次使用流程的实验性设计；未逐项核清默认 agent 目录、consent 和主题提示分支。"
+    },
+    {
+      "id": "rfc-0043",
+      "url": "https://rfc.earendil.com/rfc/0043",
+      "title": "Experimental Pi Flag",
+      "sha256": "712e56b3c6cf041dd6c490eb34ae50c287c6703dda60ec774ca1d8f7d8469f2b",
+      "retrieved_at": "2026-11-27T16:35:51+08:00",
+      "reading_scope": "核对标题、开头问题/提案及章节结构；对 0019 检查取代说明。",
+      "finding": "作者希望用环境开关试用未稳定功能；各能力应对照自身入口，不能一概判作实验态。"
+    },
+    {
+      "id": "rfc-0039",
+      "url": "https://rfc.earendil.com/rfc/0039",
+      "title": "Dynamic Model Configuration In Pi",
+      "sha256": "1e63c9e5f2220f4a9095645f59b96c8770569c3561bdd210791538b14f1bccaf",
+      "retrieved_at": "2026-11-27T16:35:51+08:00",
+      "reading_scope": "核对标题、开头问题/提案及章节结构；对 0019 检查取代说明。",
+      "finding": "按 provider 发布模型数据的机制已有固定目录、hydrate 工具与 Nix 消费者；文中旧表的体积/数量只描述当时状态。"
+    },
+    {
+      "id": "rfc-0038",
+      "url": "https://rfc.earendil.com/rfc/0038",
+      "title": "Pi Analytics",
+      "sha256": "88408b57b1a94318a355d1f062759cc5a6e206571013d79b9f28b6a0adb0494c",
+      "retrieved_at": "2026-11-27T16:35:51+08:00",
+      "reading_scope": "核对标题、开头问题/提案及章节结构；对 0019 检查取代说明。",
+      "finding": "区分 opt-in analytics 与版本检测、安装遥测和 provider attribution。标签默认值及 env 优先级另有独立契约。"
+    },
+    {
+      "id": "rfc-0031",
+      "url": "https://rfc.earendil.com/rfc/0031",
+      "title": "Terminal Multiplexers",
+      "sha256": "f6c2d71f9d6b0449734b8326bef58b162e0a5876c4b8219a2d31529f6c96154e",
+      "retrieved_at": "2026-11-27T16:35:51+08:00",
+      "reading_scope": "核对标题、开头问题/提案及章节结构；对 0019 检查取代说明。",
+      "finding": "记录终端复用器协议和设备能力的差异；每种终端和版本仍须实测。"
+    },
+    {
+      "id": "rfc-0019",
+      "url": "https://rfc.earendil.com/rfc/0019",
+      "title": "Pi Telemetry",
+      "sha256": "e5561fdb6565fd4b6042520ca1d1c8bf942afaa9c58307c6bc17c5a41643c5d3",
+      "retrieved_at": "2026-11-27T16:35:52+08:00",
+      "reading_scope": "核对标题、开头问题/提案及章节结构；对 0019 检查取代说明。",
+      "finding": "文首已声明由 0038 取代，旧方案不应作为本版遥测要求。"
+    },
+    {
+      "id": "rfc-0015",
+      "url": "https://rfc.earendil.com/rfc/0015",
+      "title": "Pi Licensing",
+      "sha256": "691ba2517b0cecc64ef656af40a2face01cd3fb8b8d1d61f5378b63055973ed1",
+      "retrieved_at": "2026-11-27T16:35:53+08:00",
+      "reading_scope": "核对标题、开头问题/提案及章节结构；对 0019 检查取代说明。",
+      "finding": "讨论项目许可方向；归档内 LICENSE、第三方 notice 及各数据来源仍分别核对。"
+    }
+  ]
+}

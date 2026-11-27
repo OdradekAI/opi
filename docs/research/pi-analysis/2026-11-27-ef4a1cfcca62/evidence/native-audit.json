@@ -1,0 +1,517 @@
+{
+  "schema_version": 1,
+  "revision": "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe",
+  "tree_url": "https://api.github.com/repos/earendil-works/pi/git/trees/ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe?recursive=1",
+  "tree_truncated": false,
+  "scope": "完整固定树的所有 .node；另列已安装而未签入的 node_modules 文件。",
+  "hash_method": "sha256 对原始文件；Git blob SHA-1 的原像为 ASCII blob、空格、十进制长度、NUL 加原始文件字节。",
+  "assets": [
+    {
+      "path": "packages/tui/native/darwin/prebuilds/darwin-arm64/darwin-platform.node",
+      "classification": "upstream-platform-prebuild",
+      "format": "Mach-O 64-bit LE bundle",
+      "arch": "arm64",
+      "header_evidence": {
+        "magic": "cffaedfe",
+        "cputype": "0x100000c",
+        "cpusubtype": "0x0",
+        "filetype": 8
+      },
+      "bytes": 52024,
+      "sha256": "36e909adf35c2734a2a52b3d65b7dbfb83f2278f306d51b7e32c5045516dfb7f",
+      "provenance": {
+        "commit": "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe",
+        "tag_blob_sha1": "3294b6bffd36eaab70d61134e9955992f31f9a8f",
+        "local_git_blob_sha1": "3294b6bffd36eaab70d61134e9955992f31f9a8f",
+        "mode": "100755",
+        "size_matches": true,
+        "git_blob_url": "https://api.github.com/repos/earendil-works/pi/git/blobs/3294b6bffd36eaab70d61134e9955992f31f9a8f",
+        "remote_blob_bytes_compared": true,
+        "napi_registration_name_present_in_bytes": true
+      },
+      "consumer": {
+        "role": "macOS 文本和图像读取、文本写入、修饰键与文件路径读取。",
+        "registration": "packages/tui/native/darwin/src/darwin-platform.m:125–132",
+        "runtime_loader": "packages/tui/src/native-platform.ts:28–65 (验证平台、架构与 getText/getImage，缓存加载结果)",
+        "resolve_order": "packages/tui/src/native-module-path.ts:14–31 (已安装包、模块父目录、模块目录、可执行文件目录；按序去重)",
+        "callers": [
+          "packages/tui/src/native-modifiers.ts:5–13",
+          "packages/coding-agent/src/utils/clipboard.ts:80–100",
+          "packages/coding-agent/src/utils/clipboard.ts:63–77",
+          "packages/coding-agent/src/utils/clipboard-image.ts:194"
+        ],
+        "npm_files": "packages/tui/package.json:10,24–27",
+        "standalone_copy": "scripts/build-binaries.sh:157–161",
+        "source_archive_check": "scripts/create-source-archive.sh:116–144",
+        "nix_install_check": "nix/package.nix:146–160,171–176 (目录存在则逐项 require 宿主架构 .node)"
+      },
+      "rebuild": {
+        "declared_recipe": "clang、macOS SDK、Objective-C ARC；链接 AppKit/CoreGraphics/Foundation，生成 MH_BUNDLE 并以 0755 安装。 编译目标 arm64-apple-macos11.0。",
+        "script": "packages/tui/native/darwin/build.sh:5–30,36–69",
+        "source_entry": "packages/tui/native/darwin/src/darwin-platform.m:125–132"
+      },
+      "limits": "仅静态核查；未执行重编译、动态加载和真实剪贴板操作。当前源重建是否字节一致仍未测。"
+    },
+    {
+      "path": "packages/tui/native/darwin/prebuilds/darwin-x64/darwin-platform.node",
+      "classification": "upstream-platform-prebuild",
+      "format": "Mach-O 64-bit LE bundle",
+      "arch": "x64",
+      "header_evidence": {
+        "magic": "cffaedfe",
+        "cputype": "0x1000007",
+        "cpusubtype": "0x3",
+        "filetype": 8
+      },
+      "bytes": 22784,
+      "sha256": "7ec59a02fff9562f6354274ad070ba35f8e0998b3b111eb27ad3de579ffb6c65",
+      "provenance": {
+        "commit": "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe",
+        "tag_blob_sha1": "014383575508654d9f898ee25631b88db8d9740c",
+        "local_git_blob_sha1": "014383575508654d9f898ee25631b88db8d9740c",
+        "mode": "100755",
+        "size_matches": true,
+        "git_blob_url": "https://api.github.com/repos/earendil-works/pi/git/blobs/014383575508654d9f898ee25631b88db8d9740c",
+        "remote_blob_bytes_compared": true,
+        "napi_registration_name_present_in_bytes": true
+      },
+      "consumer": {
+        "role": "macOS 文本和图像读取、文本写入、修饰键与文件路径读取。",
+        "registration": "packages/tui/native/darwin/src/darwin-platform.m:125–132",
+        "runtime_loader": "packages/tui/src/native-platform.ts:28–65 (验证平台、架构与 getText/getImage，缓存加载结果)",
+        "resolve_order": "packages/tui/src/native-module-path.ts:14–31 (已安装包、模块父目录、模块目录、可执行文件目录；按序去重)",
+        "callers": [
+          "packages/tui/src/native-modifiers.ts:5–13",
+          "packages/coding-agent/src/utils/clipboard.ts:80–100",
+          "packages/coding-agent/src/utils/clipboard.ts:63–77",
+          "packages/coding-agent/src/utils/clipboard-image.ts:194"
+        ],
+        "npm_files": "packages/tui/package.json:10,24–27",
+        "standalone_copy": "scripts/build-binaries.sh:157–161",
+        "source_archive_check": "scripts/create-source-archive.sh:116–144",
+        "nix_install_check": "nix/package.nix:146–160,171–176 (目录存在则逐项 require 宿主架构 .node)"
+      },
+      "rebuild": {
+        "declared_recipe": "clang、macOS SDK、Objective-C ARC；链接 AppKit/CoreGraphics/Foundation，生成 MH_BUNDLE 并以 0755 安装。 编译目标 x86_64-apple-macos10.15。",
+        "script": "packages/tui/native/darwin/build.sh:5–30,36–69",
+        "source_entry": "packages/tui/native/darwin/src/darwin-platform.m:125–132"
+      },
+      "limits": "仅静态核查；未执行重编译、动态加载和真实剪贴板操作。当前源重建是否字节一致仍未测。"
+    },
+    {
+      "path": "packages/tui/native/linux/prebuilds/linux-arm64/linux-platform-x11.node",
+      "classification": "upstream-platform-prebuild",
+      "format": "ELF64 little-endian shared object",
+      "arch": "arm64",
+      "header_evidence": {
+        "magic": "7f454c46",
+        "EI_CLASS": 2,
+        "EI_DATA": 1,
+        "e_type": 3,
+        "e_machine": "0xb7"
+      },
+      "bytes": 67240,
+      "sha256": "63d4545349a25b5c97e352ea6d254cea50ff3c14161212ad3ddb3fc28022ddb5",
+      "provenance": {
+        "commit": "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe",
+        "tag_blob_sha1": "6d3abc4e33fe4fc8f9029cda1201a3a2aee5c050",
+        "local_git_blob_sha1": "6d3abc4e33fe4fc8f9029cda1201a3a2aee5c050",
+        "mode": "100755",
+        "size_matches": true,
+        "git_blob_url": "https://api.github.com/repos/earendil-works/pi/git/blobs/6d3abc4e33fe4fc8f9029cda1201a3a2aee5c050",
+        "remote_blob_bytes_compared": true,
+        "napi_registration_name_present_in_bytes": true
+      },
+      "consumer": {
+        "role": "Linux X11 只读辅助模块，需 DISPLAY；读取文本与图像。",
+        "registration": "packages/tui/native/linux/src/linux-platform-x11.c:270–274",
+        "runtime_loader": "packages/tui/src/native-platform.ts:28–65 (验证平台、架构与 getText/getImage，缓存加载结果)",
+        "resolve_order": "packages/tui/src/native-module-path.ts:14–31 (已安装包、模块父目录、模块目录、可执行文件目录；按序去重)",
+        "callers": [
+          "packages/coding-agent/src/utils/clipboard.ts:63–77",
+          "packages/coding-agent/src/utils/clipboard-image.ts:194"
+        ],
+        "npm_files": "packages/tui/package.json:11,28–31",
+        "standalone_copy": "scripts/build-binaries.sh:157–161",
+        "source_archive_check": "scripts/create-source-archive.sh:116–144",
+        "nix_install_check": "nix/package.nix:146–160,171–176 (目录存在则逐项 require 宿主架构 .node)"
+      },
+      "rebuild": {
+        "declared_recipe": "Linux 本机架构的 CC/cc 编译 C11，链接 libxcb，含 pthread 与 ELF nodelete；以 0755 安装。",
+        "script": "packages/tui/native/linux/build.sh:5–24,33–65",
+        "source_entry": "packages/tui/native/linux/src/linux-platform-x11.c:270–274"
+      },
+      "limits": "仅静态核查；未执行重编译、动态加载和真实剪贴板操作。当前源重建是否字节一致仍未测。"
+    },
+    {
+      "path": "packages/tui/native/linux/prebuilds/linux-x64/linux-platform-x11.node",
+      "classification": "upstream-platform-prebuild",
+      "format": "ELF64 little-endian shared object",
+      "arch": "x64",
+      "header_evidence": {
+        "magic": "7f454c46",
+        "EI_CLASS": 2,
+        "EI_DATA": 1,
+        "e_type": 3,
+        "e_machine": "0x3e"
+      },
+      "bytes": 18008,
+      "sha256": "522d2550f7fa5d0d5bd204f45983f786ce2be9cf80f27f00179640d31d0689d6",
+      "provenance": {
+        "commit": "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe",
+        "tag_blob_sha1": "54fcd629b88533ee6c788a830038aa46cf78c1d7",
+        "local_git_blob_sha1": "54fcd629b88533ee6c788a830038aa46cf78c1d7",
+        "mode": "100755",
+        "size_matches": true,
+        "git_blob_url": "https://api.github.com/repos/earendil-works/pi/git/blobs/54fcd629b88533ee6c788a830038aa46cf78c1d7",
+        "remote_blob_bytes_compared": true,
+        "napi_registration_name_present_in_bytes": true
+      },
+      "consumer": {
+        "role": "Linux X11 只读辅助模块，需 DISPLAY；读取文本与图像。",
+        "registration": "packages/tui/native/linux/src/linux-platform-x11.c:270–274",
+        "runtime_loader": "packages/tui/src/native-platform.ts:28–65 (验证平台、架构与 getText/getImage，缓存加载结果)",
+        "resolve_order": "packages/tui/src/native-module-path.ts:14–31 (已安装包、模块父目录、模块目录、可执行文件目录；按序去重)",
+        "callers": [
+          "packages/coding-agent/src/utils/clipboard.ts:63–77",
+          "packages/coding-agent/src/utils/clipboard-image.ts:194"
+        ],
+        "npm_files": "packages/tui/package.json:11,28–31",
+        "standalone_copy": "scripts/build-binaries.sh:157–161",
+        "source_archive_check": "scripts/create-source-archive.sh:116–144",
+        "nix_install_check": "nix/package.nix:146–160,171–176 (目录存在则逐项 require 宿主架构 .node)"
+      },
+      "rebuild": {
+        "declared_recipe": "Linux 本机架构的 CC/cc 编译 C11，链接 libxcb，含 pthread 与 ELF nodelete；以 0755 安装。",
+        "script": "packages/tui/native/linux/build.sh:5–24,33–65",
+        "source_entry": "packages/tui/native/linux/src/linux-platform-x11.c:270–274"
+      },
+      "limits": "仅静态核查；未执行重编译、动态加载和真实剪贴板操作。当前源重建是否字节一致仍未测。"
+    },
+    {
+      "path": "packages/tui/native/win32/prebuilds/win32-arm64/win32-platform.node",
+      "classification": "upstream-platform-prebuild",
+      "format": "PE32+ DLL (PE/COFF)",
+      "arch": "arm64",
+      "header_evidence": {
+        "dos_magic": "MZ",
+        "PE_offset": 120,
+        "signature": "50450000",
+        "machine": "0xaa64",
+        "characteristics": "0x2022",
+        "optional_magic": "0x20b"
+      },
+      "bytes": 9216,
+      "sha256": "0e5671ab39ef577940483ced58fdf29ecdf5f864f368d90a771eec4aeeae11b8",
+      "provenance": {
+        "commit": "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe",
+        "tag_blob_sha1": "ec330840e70b863b2b0f295437b78378fb8ac84b",
+        "local_git_blob_sha1": "ec330840e70b863b2b0f295437b78378fb8ac84b",
+        "mode": "100755",
+        "size_matches": true,
+        "git_blob_url": "https://api.github.com/repos/earendil-works/pi/git/blobs/ec330840e70b863b2b0f295437b78378fb8ac84b",
+        "remote_blob_bytes_compared": true,
+        "napi_registration_name_present_in_bytes": true
+      },
+      "consumer": {
+        "role": "Windows 文本与图像读取、文本写入、VT 输入和修饰键状态。",
+        "registration": "packages/tui/native/win32/src/win32-platform.c:234–241",
+        "runtime_loader": "packages/tui/src/native-platform.ts:28–65 (验证平台、架构与 getText/getImage，缓存加载结果)",
+        "resolve_order": "packages/tui/src/native-module-path.ts:14–31 (已安装包、模块父目录、模块目录、可执行文件目录；按序去重)",
+        "callers": [
+          "packages/tui/src/terminal.ts:437",
+          "packages/tui/src/native-modifiers.ts:5–13",
+          "packages/coding-agent/src/utils/clipboard.ts:87–102",
+          "packages/coding-agent/src/utils/clipboard.ts:63–77",
+          "packages/coding-agent/src/utils/clipboard-image.ts:194"
+        ],
+        "npm_files": "packages/tui/package.json:12,20–23",
+        "standalone_copy": "scripts/build-binaries.sh:157–161",
+        "source_archive_check": "scripts/create-source-archive.sh:116–144"
+      },
+      "rebuild": {
+        "declared_recipe": "MSVC 或 MinGW，以 kernel32/user32 链接 C 源文件。分别为 x64 与 arm64 构建、复制产物。",
+        "script": "packages/tui/native/win32/build.mjs:7–26,121–166,169–201,216–232",
+        "source_entry": "packages/tui/native/win32/src/win32-platform.c:234–241"
+      },
+      "limits": "仅静态核查；未执行重编译、动态加载和真实剪贴板操作。当前源重建是否字节一致仍未测。"
+    },
+    {
+      "path": "packages/tui/native/win32/prebuilds/win32-x64/win32-platform.node",
+      "classification": "upstream-platform-prebuild",
+      "format": "PE32+ DLL (PE/COFF)",
+      "arch": "x64",
+      "header_evidence": {
+        "dos_magic": "MZ",
+        "PE_offset": 120,
+        "signature": "50450000",
+        "machine": "0x8664",
+        "characteristics": "0x2022",
+        "optional_magic": "0x20b"
+      },
+      "bytes": 8704,
+      "sha256": "51bee02bcb73b165ab92af75ae15b88aba3f5d99f072e63ef60af92ffdc4d565",
+      "provenance": {
+        "commit": "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe",
+        "tag_blob_sha1": "2d0b749b53a17d6049f3e1629c73a847d3851d04",
+        "local_git_blob_sha1": "2d0b749b53a17d6049f3e1629c73a847d3851d04",
+        "mode": "100755",
+        "size_matches": true,
+        "git_blob_url": "https://api.github.com/repos/earendil-works/pi/git/blobs/2d0b749b53a17d6049f3e1629c73a847d3851d04",
+        "remote_blob_bytes_compared": true,
+        "napi_registration_name_present_in_bytes": true
+      },
+      "consumer": {
+        "role": "Windows 文本与图像读取、文本写入、VT 输入和修饰键状态。",
+        "registration": "packages/tui/native/win32/src/win32-platform.c:234–241",
+        "runtime_loader": "packages/tui/src/native-platform.ts:28–65 (验证平台、架构与 getText/getImage，缓存加载结果)",
+        "resolve_order": "packages/tui/src/native-module-path.ts:14–31 (已安装包、模块父目录、模块目录、可执行文件目录；按序去重)",
+        "callers": [
+          "packages/tui/src/terminal.ts:437",
+          "packages/tui/src/native-modifiers.ts:5–13",
+          "packages/coding-agent/src/utils/clipboard.ts:87–102",
+          "packages/coding-agent/src/utils/clipboard.ts:63–77",
+          "packages/coding-agent/src/utils/clipboard-image.ts:194"
+        ],
+        "npm_files": "packages/tui/package.json:12,20–23",
+        "standalone_copy": "scripts/build-binaries.sh:157–161",
+        "source_archive_check": "scripts/create-source-archive.sh:116–144"
+      },
+      "rebuild": {
+        "declared_recipe": "MSVC 或 MinGW，以 kernel32/user32 链接 C 源文件。分别为 x64 与 arm64 构建、复制产物。",
+        "script": "packages/tui/native/win32/build.mjs:7–26,121–166,169–201,216–232",
+        "source_entry": "packages/tui/native/win32/src/win32-platform.c:234–241"
+      },
+      "limits": "仅静态核查；未执行重编译、动态加载和真实剪贴板操作。当前源重建是否字节一致仍未测。"
+    }
+  ],
+  "excluded_installed_files": [
+    {
+      "path": "node_modules/@ata-validator/native-win32-x64/ata.node",
+      "classification": "installed-dependency-excluded",
+      "format": "PE32+ DLL (PE/COFF)",
+      "arch": "x64",
+      "header_evidence": {
+        "dos_magic": "MZ",
+        "PE_offset": 256,
+        "signature": "50450000",
+        "machine": "0x8664",
+        "characteristics": "0x2022",
+        "optional_magic": "0x20b"
+      },
+      "bytes": 2437632,
+      "sha256": "9786cdcafb269762395b4219abebc8c33167bd323572f3e203a3edac451eaf50",
+      "provenance": {
+        "present_in_commit_tree": false,
+        "local_git_blob_sha1": "0c9e00485bccdcb8d2cda7cb8db37cf2dca7e19c",
+        "basis": "完整标签树无此路径，发行脚本 scripts/create-source-archive.sh:151–153 拒绝 node_modules。"
+      }
+    },
+    {
+      "path": "node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64-0.35.5.node",
+      "classification": "installed-dependency-excluded",
+      "format": "PE32+ DLL (PE/COFF)",
+      "arch": "x64",
+      "header_evidence": {
+        "dos_magic": "MZ",
+        "PE_offset": 288,
+        "signature": "50450000",
+        "machine": "0x8664",
+        "characteristics": "0x2022",
+        "optional_magic": "0x20b"
+      },
+      "bytes": 443904,
+      "sha256": "971048779f9c8598df14641dfc03c625885c93f473a788e65ca2deb50d0b083e",
+      "provenance": {
+        "present_in_commit_tree": false,
+        "local_git_blob_sha1": "f2f8ae7a74327ad849649a7fea43c80b66f7a9ff",
+        "basis": "完整标签树无此路径，发行脚本 scripts/create-source-archive.sh:151–153 拒绝 node_modules。"
+      }
+    },
+    {
+      "path": "node_modules/@rolldown/binding-win32-x64-msvc/rolldown-binding.win32-x64-msvc.node",
+      "classification": "installed-dependency-excluded",
+      "format": "PE32+ DLL (PE/COFF)",
+      "arch": "x64",
+      "header_evidence": {
+        "dos_magic": "MZ",
+        "PE_offset": 248,
+        "signature": "50450000",
+        "machine": "0x8664",
+        "characteristics": "0x2022",
+        "optional_magic": "0x20b"
+      },
+      "bytes": 21663232,
+      "sha256": "ec81aebc71d9e87ee649ce2ff1db258e09029e472d8187f233d6dd4974fc5009",
+      "provenance": {
+        "present_in_commit_tree": false,
+        "local_git_blob_sha1": "962db9af1baaffec5581dca0b5b5367ea76ac08b",
+        "basis": "完整标签树无此路径，发行脚本 scripts/create-source-archive.sh:151–153 拒绝 node_modules。"
+      }
+    },
+    {
+      "path": "node_modules/canvas/build/Release/canvas.node",
+      "classification": "installed-dependency-excluded",
+      "format": "PE32+ DLL (PE/COFF)",
+      "arch": "x64",
+      "header_evidence": {
+        "dos_magic": "MZ",
+        "PE_offset": 272,
+        "signature": "50450000",
+        "machine": "0x8664",
+        "characteristics": "0x2022",
+        "optional_magic": "0x20b"
+      },
+      "bytes": 649216,
+      "sha256": "f85e5b19198cc4800be76346bb2868abdd45acbb314968cf2fe41cb18b502bfa",
+      "provenance": {
+        "present_in_commit_tree": false,
+        "local_git_blob_sha1": "d7c33d3f967b08d0a84ab899c6a0140e3375c6d6",
+        "basis": "完整标签树无此路径，发行脚本 scripts/create-source-archive.sh:151–153 拒绝 node_modules。"
+      }
+    },
+    {
+      "path": "node_modules/cpu-features/build/Release/cpufeatures.node",
+      "classification": "installed-dependency-excluded",
+      "format": "PE32+ DLL (PE/COFF)",
+      "arch": "x64",
+      "header_evidence": {
+        "dos_magic": "MZ",
+        "PE_offset": 248,
+        "signature": "50450000",
+        "machine": "0x8664",
+        "characteristics": "0x2022",
+        "optional_magic": "0x20b"
+      },
+      "bytes": 174080,
+      "sha256": "2e7dae374a9a92ab193461da00aa1eceaf70f5add9c9f13adb6608ae699b143c",
+      "provenance": {
+        "present_in_commit_tree": false,
+        "local_git_blob_sha1": "04ecc29bb0c9daf899218334403fd2a6f4d0471c",
+        "basis": "完整标签树无此路径，发行脚本 scripts/create-source-archive.sh:151–153 拒绝 node_modules。"
+      }
+    },
+    {
+      "path": "node_modules/lightningcss-win32-x64-msvc/lightningcss.win32-x64-msvc.node",
+      "classification": "installed-dependency-excluded",
+      "format": "PE32+ DLL (PE/COFF)",
+      "arch": "x64",
+      "header_evidence": {
+        "dos_magic": "MZ",
+        "PE_offset": 248,
+        "signature": "50450000",
+        "machine": "0x8664",
+        "characteristics": "0x2022",
+        "optional_magic": "0x20b"
+      },
+      "bytes": 9484800,
+      "sha256": "d043df0f0675e7fffed4cf8b8c33e28639ec9f21d445c21e7fe4985e4a9b5a91",
+      "provenance": {
+        "present_in_commit_tree": false,
+        "local_git_blob_sha1": "0b160f21ec3d79b38cc229b544f1febfa9cd79a2",
+        "basis": "完整标签树无此路径，发行脚本 scripts/create-source-archive.sh:151–153 拒绝 node_modules。"
+      }
+    },
+    {
+      "path": "node_modules/pnpm/dist/node_modules/@reflink/reflink-darwin-arm64/reflink.darwin-arm64.node",
+      "classification": "installed-dependency-excluded",
+      "format": "Mach-O 64-bit LE dynamic library",
+      "arch": "arm64",
+      "header_evidence": {
+        "magic": "cffaedfe",
+        "cputype": "0x100000c",
+        "cpusubtype": "0x0",
+        "filetype": 6
+      },
+      "bytes": 404184,
+      "sha256": "0cf6caf1b125009161c98e7fb39d996da26548b09e7b17d7688357f9c3b97a02",
+      "provenance": {
+        "present_in_commit_tree": false,
+        "local_git_blob_sha1": "462fa8044669b5d284cf38e63027fc7b9a9f21da",
+        "basis": "完整标签树无此路径，发行脚本 scripts/create-source-archive.sh:151–153 拒绝 node_modules。"
+      }
+    },
+    {
+      "path": "node_modules/pnpm/dist/node_modules/@reflink/reflink-darwin-x64/reflink.darwin-x64.node",
+      "classification": "installed-dependency-excluded",
+      "format": "Mach-O 64-bit LE dynamic library",
+      "arch": "x64",
+      "header_evidence": {
+        "magic": "cffaedfe",
+        "cputype": "0x1000007",
+        "cpusubtype": "0x3",
+        "filetype": 6
+      },
+      "bytes": 417392,
+      "sha256": "e107629c8000ad509954bdc84e4bb8fec38453c210d8a4370a9fadb28aff5b97",
+      "provenance": {
+        "present_in_commit_tree": false,
+        "local_git_blob_sha1": "f573c0be0e88427ffb89d5cce49d3fa1fc2046ea",
+        "basis": "完整标签树无此路径，发行脚本 scripts/create-source-archive.sh:151–153 拒绝 node_modules。"
+      }
+    },
+    {
+      "path": "node_modules/pnpm/dist/node_modules/@reflink/reflink-win32-arm64-msvc/reflink.win32-arm64-msvc.node",
+      "classification": "installed-dependency-excluded",
+      "format": "PE32+ DLL (PE/COFF)",
+      "arch": "arm64",
+      "header_evidence": {
+        "dos_magic": "MZ",
+        "PE_offset": 240,
+        "signature": "50450000",
+        "machine": "0xaa64",
+        "characteristics": "0x2022",
+        "optional_magic": "0x20b"
+      },
+      "bytes": 332800,
+      "sha256": "b7c3fe5620ead8872593acd949fac7bb4d860ec015e320f7e117260fa3b12d96",
+      "provenance": {
+        "present_in_commit_tree": false,
+        "local_git_blob_sha1": "23dba93c916b1dd865b019d82c4c8c9530d46600",
+        "basis": "完整标签树无此路径，发行脚本 scripts/create-source-archive.sh:151–153 拒绝 node_modules。"
+      }
+    },
+    {
+      "path": "node_modules/pnpm/dist/node_modules/@reflink/reflink-win32-x64-msvc/reflink.win32-x64-msvc.node",
+      "classification": "installed-dependency-excluded",
+      "format": "PE32+ DLL (PE/COFF)",
+      "arch": "x64",
+      "header_evidence": {
+        "dos_magic": "MZ",
+        "PE_offset": 248,
+        "signature": "50450000",
+        "machine": "0x8664",
+        "characteristics": "0x2022",
+        "optional_magic": "0x20b"
+      },
+      "bytes": 361472,
+      "sha256": "370cdee825881d1f0c3e87a85df5589ee51f1a7eec3bca3c252255b6521224dc",
+      "provenance": {
+        "present_in_commit_tree": false,
+        "local_git_blob_sha1": "8af86805c9aaaf521eeb77b78b0f50ea88a619b4",
+        "basis": "完整标签树无此路径，发行脚本 scripts/create-source-archive.sh:151–153 拒绝 node_modules。"
+      }
+    },
+    {
+      "path": "node_modules/ssh2/lib/protocol/crypto/build/Release/sshcrypto.node",
+      "classification": "installed-dependency-excluded",
+      "format": "PE32+ DLL (PE/COFF)",
+      "arch": "x64",
+      "header_evidence": {
+        "dos_magic": "MZ",
+        "PE_offset": 264,
+        "signature": "50450000",
+        "machine": "0x8664",
+        "characteristics": "0x2022",
+        "optional_magic": "0x20b"
+      },
+      "bytes": 191488,
+      "sha256": "f19c8bdeacc36093c5868fa0a65d20cb8c3b4a1cd9b629d95027de1d9209eb1c",
+      "provenance": {
+        "present_in_commit_tree": false,
+        "local_git_blob_sha1": "d0c4c9db7ed64203c79fc3a884d9b1a20cf1f0c5",
+        "basis": "完整标签树无此路径，发行脚本 scripts/create-source-archive.sh:151–153 拒绝 node_modules。"
+      }
+    }
+  ]
+}

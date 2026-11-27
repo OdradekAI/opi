@@ -1,0 +1,440 @@
+{
+  "revision": "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe",
+  "upstreamTag": "v1.6.1",
+  "scope": "四份 pi.dev 配置 schema 的来源、使用与字节证据。引用相对固定 Pi 仓库根目录，行号从 1 开始。",
+  "shared": {
+    "classification": "四份 JSON 均由同一生成器生产。TS schema、键表、颜色 token、模型兼容属性和设置默认值为手工维护的实现输入，各自仍需行为审读。",
+    "generator": [
+      {
+        "path": "packages/coding-agent/scripts/generate-schemas.ts",
+        "start": 6,
+        "end": 24,
+        "symbol": "schema imports, schemaBaseUrl, schemaDraft, generatedComment",
+        "role": "按名导入手写对象；产物声明 draft 2020-12、线上 $id 与生成标记。"
+      },
+      {
+        "path": "packages/coding-agent/scripts/generate-schemas.ts",
+        "start": 71,
+        "end": 126,
+        "symbol": "splitAnnotations / addDefinitions",
+        "role": "以剔除注解的 shape 经 JSON.stringify 比较，重复形状替换为本地 $ref，用处仍保留注解；未用到的已选定义会报错。"
+      },
+      {
+        "path": "packages/coding-agent/scripts/generate-schemas.ts",
+        "start": 129,
+        "end": 150,
+        "symbol": "serializeSchema / renderConfigSchemas",
+        "role": "对象添加 $schema、$id、$comment，JSON.stringify 两空格后追加 LF，索引到 schemas/<filename>。"
+      },
+      {
+        "path": "packages/coding-agent/scripts/generate-schemas.ts",
+        "start": 152,
+        "end": 163,
+        "symbol": "generateSchemas",
+        "role": "直接 CLI 调用时按 UTF-8 写入本包 schemas 目录。"
+      },
+      {
+        "path": "packages/coding-agent/package.json",
+        "start": 38,
+        "end": 41,
+        "symbol": "generate:schemas / prepublishOnly",
+        "role": "生成器有独立命令；prepublishOnly 执行 clean 和 build。"
+      },
+      {
+        "path": "packages/coding-agent/package.json",
+        "start": 23,
+        "end": 37,
+        "symbol": "files / build / copy-assets",
+        "role": "发布文件名单含 schemas。copy-assets 复制主题配置等运行资源，所列命令未把 schemas 复制到网站。"
+      },
+      {
+        "path": "packages/coding-agent/test/config-schemas.test.ts",
+        "start": 32,
+        "end": 47,
+        "symbol": "config schemas",
+        "role": "同版测试要求 renderConfigSchemas 的四段字符串与仓库 UTF-8 文件逐字相同；本次仅阅读用例。"
+      },
+      {
+        "path": "packages/coding-agent/CHANGELOG.md",
+        "start": 512,
+        "end": 512,
+        "symbol": "published generated configuration schemas",
+        "role": "上游作者记载四份生成 schema 已发布到 pi.dev/schemas。"
+      }
+    ],
+    "boundaries": [
+      "本次独立读取保存在本机的官网 HTTP 响应实体，与标签文件直接逐字节比对，再按标签完整树的 Git blob 对象名核验固定版本。",
+      "生成器及生成测试仅静态阅读。本次没有运行 Pi 生成器，因此未把当前重新生成与提交产物一致写作执行结果。",
+      "固定仓库没有定位到从 schemas 目录上传到 pi.dev 的部署或复制步骤；相同字节说明内容身份，网站部署作业及其 commit 仍未确认。"
+    ]
+  },
+  "artifacts": [
+    {
+      "name": "models",
+      "artifact": "packages/coding-agent/schemas/models.schema.json",
+      "classification": "生成并签入仓库的 JSON 配置 schema",
+      "generatorSelector": {
+        "path": "packages/coding-agent/scripts/generate-schemas.ts",
+        "start": 32,
+        "end": 43,
+        "symbol": "schemaArtifacts",
+        "role": "输入映射及所选 $defs"
+      },
+      "inputs": [
+        {
+          "path": "packages/coding-agent/src/core/model-config.ts",
+          "start": 25,
+          "end": 135,
+          "symbol": "ModelsConfigSchema / ModelsJsonSchemas",
+          "role": "手写 TypeBox 模型与覆盖项、provider 级对象及根 providers 映射。"
+        },
+        {
+          "path": "packages/coding-agent/src/core/pi-ai-schemas.ts",
+          "start": 6,
+          "end": 40,
+          "symbol": "Type.Unsafe / withoutRequired",
+          "role": "模型共用 Pi AI 的 JSON 形状，类型桥接支持部分价格覆盖。"
+        },
+        {
+          "path": "packages/ai/src/providers/model-schema.ts",
+          "start": 16,
+          "end": 112,
+          "symbol": "ThinkingLevelMapSchema / ModelPromptCacheSchema / ModelCostSchema / ModelInputLimitsSchema",
+          "role": "手写声明，选入本产物的四项 $defs。"
+        },
+        {
+          "path": "packages/ai/src/providers/compat-schema.ts",
+          "start": 707,
+          "end": 711,
+          "symbol": "ProviderCompatSchema",
+          "role": "第五个 $defs 的开放兼容对象。"
+        }
+      ],
+      "consumers": [
+        {
+          "path": "packages/coding-agent/src/core/model-config.ts",
+          "start": 169,
+          "end": 199,
+          "symbol": "ModelConfig.load",
+          "role": "读 models.json，解析 JSON 后以编译自 TypeScript 的根 schema 检查。"
+        },
+        {
+          "path": "packages/coding-agent/docs/models-configuration.md",
+          "start": 5,
+          "end": 9,
+          "symbol": "models.json schema",
+          "role": "编辑器引用公开 JSON。"
+        },
+        {
+          "path": "packages/coding-agent/test/config-schemas.test.ts",
+          "start": 230,
+          "end": 271,
+          "symbol": "config schemas",
+          "role": "运行时模型配置容许自定义 compat、拒绝已知字段的坏值和非字符串 $schema。"
+        }
+      ],
+      "observed": {
+        "url": "https://pi.dev/schemas/models.schema.json",
+        "finalUrl": "https://pi.dev/schemas/models.schema.json",
+        "retrievedAt": "2026-11-27T16:33:41+08:00",
+        "bytes": 47707,
+        "lines": 1240,
+        "sha256": "d1d08c1e50882dc79cda0e4af13656e51fbd20995f796eb1608075ada4151267",
+        "tagGitBlobSha1": "8e4b70e2bb01fb8b8bdaac9d877d4835a0fc973b",
+        "equalDownloadedAndPinnedBytes": true,
+        "otherPathsWithSameBlobInTag": [],
+        "draft": "https://json-schema.org/draft/2020-12/schema",
+        "definitions": [
+          "ModelCost",
+          "ModelInputLimits",
+          "ModelPromptCache",
+          "ProviderCompat",
+          "ThinkingLevelMap"
+        ],
+        "generatedMarkerAt": "packages/coding-agent/schemas/models.schema.json:4",
+        "lastByteHex": "0a"
+      }
+    },
+    {
+      "name": "settings",
+      "artifact": "packages/coding-agent/schemas/settings.schema.json",
+      "classification": "生成并签入仓库的 JSON 配置 schema",
+      "generatorSelector": {
+        "path": "packages/coding-agent/scripts/generate-schemas.ts",
+        "start": 44,
+        "end": 48,
+        "symbol": "schemaArtifacts",
+        "role": "输入映射及所选 $defs"
+      },
+      "inputs": [
+        {
+          "path": "packages/coding-agent/src/core/settings-schema.ts",
+          "start": 233,
+          "end": 253,
+          "symbol": "SettingsSchema",
+          "role": "手写根及 defaultThinkingLevel、按模型的 thinkingLevel。"
+        },
+        {
+          "path": "packages/coding-agent/src/core/settings-schema.ts",
+          "start": 318,
+          "end": 328,
+          "symbol": "enableInstallTelemetry",
+          "role": "根对象属性引用 SETTINGS_DEFAULTS。"
+        },
+        {
+          "path": "packages/coding-agent/src/core/settings-defaults.ts",
+          "start": 4,
+          "end": 32,
+          "symbol": "SETTINGS_DEFAULTS",
+          "role": "安装遥测默认 true。"
+        },
+        {
+          "path": "packages/coding-agent/src/core/pi-ai-schemas.ts",
+          "start": 18,
+          "end": 34,
+          "symbol": "ModelThinkingLevelSchema",
+          "role": "类型桥接使用 Pi AI 共用 schema。"
+        },
+        {
+          "path": "packages/ai/src/providers/model-schema.ts",
+          "start": 16,
+          "end": 25,
+          "symbol": "ModelThinkingLevelSchema",
+          "role": "off 及各 thinking level 构成该产物的一项 $defs。"
+        }
+      ],
+      "consumers": [
+        {
+          "path": "packages/coding-agent/src/core/settings-manager.ts",
+          "start": 367,
+          "end": 400,
+          "symbol": "SettingsManager.loadFromStorage / migrateSettings",
+          "role": "从受信任设置文件读取、去 BOM、JSON.parse、迁移；此路径没有整文件 SettingsSchema.Check。"
+        },
+        {
+          "path": "packages/coding-agent/docs/settings.md",
+          "start": 3,
+          "end": 7,
+          "symbol": "settings.json schema",
+          "role": "编辑器引用公开 JSON。"
+        },
+        {
+          "path": "packages/coding-agent/test/config-schemas.test.ts",
+          "start": 273,
+          "end": 286,
+          "symbol": "config schemas",
+          "role": "保留未知 extensionSetting 和 $schema。"
+        }
+      ],
+      "observed": {
+        "url": "https://pi.dev/schemas/settings.schema.json",
+        "finalUrl": "https://pi.dev/schemas/settings.schema.json",
+        "retrievedAt": "2026-11-27T16:33:38+08:00",
+        "bytes": 21263,
+        "lines": 825,
+        "sha256": "835c0323f641f4f337a166e02e4408a08a5cb8a5cba2dff177a1dfb3c381c21e",
+        "tagGitBlobSha1": "a2c209333ccbb6796b4c045abc07081232365142",
+        "equalDownloadedAndPinnedBytes": true,
+        "otherPathsWithSameBlobInTag": [],
+        "draft": "https://json-schema.org/draft/2020-12/schema",
+        "definitions": [
+          "ModelThinkingLevel"
+        ],
+        "generatedMarkerAt": "packages/coding-agent/schemas/settings.schema.json:4",
+        "lastByteHex": "0a"
+      }
+    },
+    {
+      "name": "keybindings",
+      "artifact": "packages/coding-agent/schemas/keybindings.schema.json",
+      "classification": "生成并签入仓库的 JSON 配置 schema",
+      "generatorSelector": {
+        "path": "packages/coding-agent/scripts/generate-schemas.ts",
+        "start": 49,
+        "end": 53,
+        "symbol": "schemaArtifacts",
+        "role": "输入映射及所选 $defs"
+      },
+      "inputs": [
+        {
+          "path": "packages/coding-agent/src/core/keybindings-schema.ts",
+          "start": 1,
+          "end": 21,
+          "symbol": "KeybindingsSchema",
+          "role": "手写构造器按当前 KEYBINDINGS 键及 description 声明可选项，附加键按 KeybindingValueSchema 检查。"
+        },
+        {
+          "path": "packages/coding-agent/src/core/keybindings.ts",
+          "start": 180,
+          "end": 199,
+          "symbol": "KEYBINDINGS",
+          "role": "TUI 与应用键合并并覆盖部分默认键。生成器只读键名与 description。"
+        },
+        {
+          "path": "packages/tui/src/keybindings.ts",
+          "start": 71,
+          "end": 76,
+          "symbol": "TUI_KEYBINDINGS",
+          "role": "手写基础动作及说明。"
+        },
+        {
+          "path": "packages/coding-agent/src/core/key-id-schema.ts",
+          "start": 1,
+          "end": 21,
+          "symbol": "KeyIdSchema / keybindingValueSchema / KeybindingValueSchema",
+          "role": "键名来自 Key，修饰符去重并允许标量或数组。"
+        },
+        {
+          "path": "packages/tui/src/keys.ts",
+          "start": 163,
+          "end": 183,
+          "symbol": "Key",
+          "role": "运行时命名键表进入正则。"
+        }
+      ],
+      "consumers": [
+        {
+          "path": "packages/coding-agent/src/core/keybindings.ts",
+          "start": 267,
+          "end": 275,
+          "symbol": "toKeybindingsConfig",
+          "role": "跳过 $schema，仅保留合法值。"
+        },
+        {
+          "path": "packages/coding-agent/src/core/keybindings.ts",
+          "start": 352,
+          "end": 356,
+          "symbol": "KeybindingsManager.loadFromFile",
+          "role": "先读原文迁移再逐项过滤。"
+        },
+        {
+          "path": "packages/coding-agent/docs/keybindings.md",
+          "start": 12,
+          "end": 19,
+          "symbol": "keybindings.json schema",
+          "role": "编辑器引用公开 JSON。"
+        },
+        {
+          "path": "packages/coding-agent/test/config-schemas.test.ts",
+          "start": 288,
+          "end": 302,
+          "symbol": "config schemas",
+          "role": "$schema 及非法扩展绑定不会成为动作。"
+        }
+      ],
+      "observed": {
+        "url": "https://pi.dev/schemas/keybindings.schema.json",
+        "finalUrl": "https://pi.dev/schemas/keybindings.schema.json",
+        "retrievedAt": "2026-11-27T16:33:38+08:00",
+        "bytes": 12839,
+        "lines": 393,
+        "sha256": "46d494b2493cd9fcf957d352aac653fe6f04121254f34033a5664e7c8f9928aa",
+        "tagGitBlobSha1": "aa3b3e9be501475ce465855ee676abe32b8b9c2e",
+        "equalDownloadedAndPinnedBytes": true,
+        "otherPathsWithSameBlobInTag": [],
+        "draft": "https://json-schema.org/draft/2020-12/schema",
+        "definitions": [
+          "KeybindingValue"
+        ],
+        "generatedMarkerAt": "packages/coding-agent/schemas/keybindings.schema.json:4",
+        "lastByteHex": "0a"
+      }
+    },
+    {
+      "name": "theme",
+      "artifact": "packages/coding-agent/schemas/theme.schema.json",
+      "classification": "生成并签入仓库的 JSON 配置 schema",
+      "generatorSelector": {
+        "path": "packages/coding-agent/scripts/generate-schemas.ts",
+        "start": 54,
+        "end": 58,
+        "symbol": "schemaArtifacts",
+        "role": "输入映射及所选 $defs"
+      },
+      "inputs": [
+        {
+          "path": "packages/coding-agent/src/modes/interactive/theme/theme-schema.ts",
+          "start": 14,
+          "end": 52,
+          "symbol": "ColorValueSchema / themeTokenProperties / ThemeJsonSchema",
+          "role": "手写颜色值、按 descriptor.fallback 选择是否必需。"
+        },
+        {
+          "path": "packages/coding-agent/src/modes/interactive/theme/theme-schema.ts",
+          "start": 52,
+          "end": 92,
+          "symbol": "ThemeJsonSchema / compiledThemeSchema",
+          "role": "手写主题文档形状、名称约束与扩展字段约束。"
+        },
+        {
+          "path": "packages/coding-agent/src/modes/interactive/theme/theme-tokens.ts",
+          "start": 24,
+          "end": 37,
+          "symbol": "THEME_TOKENS",
+          "role": "手写含描述和回退的颜色角色表。"
+        }
+      ],
+      "consumers": [
+        {
+          "path": "packages/coding-agent/src/main.ts",
+          "start": 605,
+          "end": 610,
+          "symbol": "setThemeJsonValidator",
+          "role": "CLI 资源加载前安装校验器。"
+        },
+        {
+          "path": "packages/coding-agent/src/modes/interactive/theme/theme.ts",
+          "start": 468,
+          "end": 475,
+          "symbol": "parseThemeJson",
+          "role": "注入后将 JSON 转给 themeJsonValidator。"
+        },
+        {
+          "path": "packages/coding-agent/src/modes/interactive/theme/theme-schema.ts",
+          "start": 92,
+          "end": 114,
+          "symbol": "validateThemeJson",
+          "role": "以名称规则和编译出的 TS schema 检查。"
+        },
+        {
+          "path": "packages/coding-agent/docs/themes.md",
+          "start": 59,
+          "end": 63,
+          "symbol": "theme JSON schema",
+          "role": "主题编辑引用公开 JSON。"
+        },
+        {
+          "path": "packages/coding-agent/src/modes/interactive/theme/dark.json",
+          "start": 1,
+          "end": 4,
+          "symbol": "$schema",
+          "role": "内置主题引用公开 URL。"
+        },
+        {
+          "path": "packages/coding-agent/test/config-schemas.test.ts",
+          "start": 304,
+          "end": 325,
+          "symbol": "config schemas",
+          "role": "验证缺失颜色、非法名称及其他属性。"
+        }
+      ],
+      "observed": {
+        "url": "https://pi.dev/schemas/theme.schema.json",
+        "finalUrl": "https://pi.dev/schemas/theme.schema.json",
+        "retrievedAt": "2026-11-27T16:32:12+08:00",
+        "bytes": 11378,
+        "lines": 365,
+        "sha256": "f526a690b63c6303296f683c9df6077ddc290ee9acb1bc27eedef169c0caad59",
+        "tagGitBlobSha1": "95350a58db931d116d982d3212dbfd2c5c946760",
+        "equalDownloadedAndPinnedBytes": true,
+        "otherPathsWithSameBlobInTag": [],
+        "draft": "https://json-schema.org/draft/2020-12/schema",
+        "definitions": [
+          "ColorValue"
+        ],
+        "generatedMarkerAt": "packages/coding-agent/schemas/theme.schema.json:4",
+        "lastByteHex": "0a"
+      }
+    }
+  ]
+}

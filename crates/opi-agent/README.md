@@ -158,8 +158,9 @@ surfaced through `AgentEvent`.
 
 ## Hook Semantics
 
-`AgentHooks` customizes the loop. The six methods run in this order and have
-these effects:
+An `AgentHooks` implementation must provide `convert_to_llm`. The other
+methods have defaults. The table follows a turn through message conversion,
+tool execution, the stop decision and preparation for another turn.
 
 | Hook | Order / effect |
 |------|----------------|
@@ -186,9 +187,6 @@ Extension composition: `ExtensionRegistry::wrap_hooks` runs the base
 `Block` from an extension's `on_before_tool_call` stops the chain at the first
 block; later extensions are not consulted. Extension `on_after_tool_call`
 observers cannot modify the result; only the base hook can `Replace`.
-
-When an adapter or extension implements only a subset of hooks, the remaining
-hook methods default to no-op.
 
 ## Tool Scheduling
 
@@ -449,7 +447,7 @@ versions and pin exact crate versions when needed.
 | `Agent` | supported 0.x | Stateful loop wrapper; contract-tested. |
 | `agent_loop` | supported 0.x | Core async entry point; runtime event-order contract tested. |
 | `AgentRunResult`, `AgentLoopResult`, `AgentRunLifecyclePhase`, `PendingCompaction` | supported 0.x | Must-use typed execution/lifecycle results; callers inspect actual outcome and evidence health before explicit conversion or finalization. |
-| `AgentHooks` | supported 0.x | Six lifecycle hooks; hook-order and failure contract tested. |
+| `AgentHooks` | supported 0.x | Message conversion, tool hooks, turn control and preparation transactions. |
 | `AgentLoopConfig`, `AgentLoopContext`, `AgentError`, `AgentMessage` | supported 0.x | Required by the supported low-level `agent_loop` entry point. |
 | `Tool`, `ToolDef`, `ToolResult`, `ToolError`, `ExecutionMode` | supported 0.x | JSON-Schema tool contract plus result/error/scheduling types used by embedders. |
 | `RegisteredTool`, `ToolRegistry`, `ToolAuthorizer`, `CapabilityIdentity` | supported 0.x | Product-neutral trusted registration, validated opaque capability identity, provider-visible projection, and fail-closed per-invocation authorization. Product policy and built-in capability constants are supplied by the product/embedder, not Agent Core. |
