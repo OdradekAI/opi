@@ -903,7 +903,7 @@ fn new_fork_session_target(
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(SessionCliError::Io(error)),
         }
-        let header = opi_agent::session::SessionHeader::new_with_runtime_input_binding(
+        let header = opi_agent::session::SessionHeader::new(
             id,
             now_iso(),
             source.cwd.clone(),

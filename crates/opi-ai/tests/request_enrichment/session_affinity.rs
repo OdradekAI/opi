@@ -207,7 +207,7 @@ async fn session_affinity_wire_mappings() {
         opi_ai::test_support::resolved_bearer_auth(),
     ))
     .await;
-    let direct_with_session_header =
+    let direct_without_session_header =
         opi_ai::providers::openai_responses::OpenAiResponsesProvider::new_with_config(
             Some(responses_server.uri()),
             opi_ai::providers::openai_responses::ResponsesConfig {
@@ -215,7 +215,7 @@ async fn session_affinity_wire_mappings() {
                 ..Default::default()
             },
         );
-    drain(direct_with_session_header.stream_prepared(
+    drain(direct_without_session_header.stream_prepared(
         make_openai_responses_request("openai-responses:model", "session-direct-header"),
         opi_ai::test_support::resolved_bearer_auth(),
     ))
@@ -233,7 +233,7 @@ async fn session_affinity_wire_mappings() {
         Some(responses_server.uri()),
         "custom-responses".into(),
         opi_ai::api::shared::headers::ProviderHeaders::default(),
-        vec![custom_model.clone()],
+        vec![custom_model],
         Arc::new(HttpClient::new()),
     );
     drain(custom_default.stream_prepared(
@@ -241,23 +241,16 @@ async fn session_affinity_wire_mappings() {
         opi_ai::test_support::resolved_bearer_auth(),
     ))
     .await;
-    let custom_opt_in_model = custom_model
-        .with_compat(opi_ai::WireCompat::OpenAiResponses(
-            opi_ai::model_info::OpenAiResponsesCompat {
-                send_session_id_header: true,
-                ..Default::default()
-            },
-        ))
-        .unwrap();
-    let custom_opt_in = opi_ai::providers::openai_responses::OpenAiResponsesProvider::for_route(
-        Some(responses_server.uri()),
-        "custom-responses".into(),
-        opi_ai::api::shared::headers::ProviderHeaders::default(),
-        vec![custom_opt_in_model],
-        Arc::new(HttpClient::new()),
-    );
-    drain(custom_opt_in.stream_prepared(
-        make_openai_responses_request("custom-responses:model", "session-custom-opt-in"),
+    let custom_config =
+        opi_ai::providers::openai_responses::OpenAiResponsesProvider::with_auth_extra(
+            Some(responses_server.uri()),
+            Default::default(),
+            "custom-responses".into(),
+            vec![],
+            Arc::new(HttpClient::new()),
+        );
+    drain(custom_config.stream_prepared(
+        make_openai_responses_request("custom-responses:model", "session-custom-config"),
         opi_ai::test_support::resolved_bearer_auth(),
     ))
     .await;
@@ -273,7 +266,7 @@ async fn session_affinity_wire_mappings() {
         Some("session-standard")
     );
     assert_eq!(
-        header_value(&response_requests[0], "session_id"),
+        header_value(&response_requests[0], "session-id"),
         Some("session-standard")
     );
 
@@ -285,26 +278,28 @@ async fn session_affinity_wire_mappings() {
         header_value(&response_requests[1], "x-client-request-id"),
         Some("session-direct-header")
     );
-    assert_eq!(header_value(&response_requests[1], "session_id"), None);
+    assert_eq!(header_value(&response_requests[1], "session-id"), None);
 
-    for request in &response_requests[2..4] {
-        assert!(request_body_json(request).get("prompt_cache_key").is_none());
-        for name in ["session_id", "session-id", "x-client-request-id"] {
-            assert_eq!(header_value(request, name), None);
-        }
+    let disabled = &response_requests[2];
+    assert!(
+        request_body_json(disabled)
+            .get("prompt_cache_key")
+            .is_none()
+    );
+    for name in ["session-id", "x-client-request-id"] {
+        assert_eq!(header_value(disabled, name), None);
     }
-    assert_eq!(
-        request_body_json(&response_requests[4])["prompt_cache_key"],
-        "session-custom-opt-in"
-    );
-    assert_eq!(
-        header_value(&response_requests[4], "session_id"),
-        Some("session-custom-opt-in")
-    );
-    assert_eq!(
-        header_value(&response_requests[4], "x-client-request-id"),
-        Some("session-custom-opt-in")
-    );
+    for (request, session) in response_requests[3..]
+        .iter()
+        .zip(["session-custom-default", "session-custom-config"])
+    {
+        assert_eq!(request_body_json(request)["prompt_cache_key"], session);
+        assert_eq!(header_value(request, "session-id"), Some(session));
+        assert_eq!(header_value(request, "x-client-request-id"), Some(session));
+    }
+    for request in &response_requests {
+        assert_eq!(header_value(request, "session_id"), None);
+    }
 
     let anthropic_server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -414,10 +409,11 @@ mod responses_generated_affinity {
             key
         );
         assert_eq!(
-            header_value(request, "session_id"),
+            header_value(request, "session-id"),
             session,
-            "literal session_id"
+            "OpenAI session-id"
         );
+        assert_eq!(header_value(request, "session_id"), None);
         assert_eq!(
             header_value(request, "x-client-request-id"),
             client,
@@ -640,7 +636,7 @@ mod responses_generated_affinity {
     }
 
     #[tokio::test]
-    async fn absent_and_empty_session_emit_no_generated_affinity() {
+    async fn empty_session_preserves_cache_key_without_generating_headers() {
         for session in [None, Some("")] {
             let sent = capture(
                 ResponsesAffinityPolicy::Direct,
@@ -652,7 +648,7 @@ mod responses_generated_affinity {
                 vec![],
             )
             .await;
-            assert_affinity(&sent, None, None, None, None);
+            assert_affinity(&sent, session, None, None, None);
         }
     }
 

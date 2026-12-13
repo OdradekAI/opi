@@ -20,6 +20,7 @@
 //! | `Hook "after_tool_call"` | `Extension::on_after_tool_call()` |
 //! | `Hook "transform_context"` | `Extension::transform_context()` |
 //! | `Hook "prepare_next_turn"` | `Extension::prepare_next_turn()` |
+//! | `Hook "session_shutdown"` | `Extension::on_session_shutdown()` |
 //! | Hook `"event"` | `Extension::on_event()` |
 //! | `StateSerialize`/`StateRestore` | `Extension::serialize_state_async()`/`restore_state_async()` |
 //! | Tool call cancellation | `Tool::execute()` → `tokio::select!` with cancel signal |
@@ -54,6 +55,7 @@ use opi_agent::Diagnostic;
 use opi_agent::event::AgentEvent;
 use opi_agent::extension::{
     Extension, ExtensionCommand, ExtensionError, ExtensionHookResult, ExtensionRegistry,
+    SessionShutdownEvent,
 };
 use opi_agent::hooks::PrepareNextTurnContext;
 use opi_agent::loop_types::{AgentError, NextTurnState};
@@ -536,6 +538,36 @@ impl Extension for ProcessAdapter {
                 host.send_event(event_json).await;
             });
         });
+    }
+
+    fn on_session_shutdown(
+        &self,
+        event: &SessionShutdownEvent,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ExtensionError>> + Send + '_>>
+    {
+        if !self.hooks.contains("session_shutdown") {
+            return Box::pin(async { Ok(()) });
+        }
+
+        let payload = serde_json::to_value(event);
+        Box::pin(async move {
+            let payload = payload.map_err(|_| ExtensionError::HookError {
+                name: self.name.clone(),
+                reason: "session shutdown payload could not be encoded".to_owned(),
+            })?;
+            let request = AdapterHostMessage::Hook {
+                id: self.host.next_id(),
+                hook: "session_shutdown".to_owned(),
+                payload,
+            };
+            match self.host.send_request(request, REQUEST_TIMEOUT).await {
+                Ok(AdapterProcessMessage::HookResult { .. }) => Ok(()),
+                _ => Err(ExtensionError::HookError {
+                    name: self.name.clone(),
+                    reason: "adapter did not acknowledge session shutdown".to_owned(),
+                }),
+            }
+        })
     }
 
     fn on_command(

@@ -102,6 +102,49 @@ fn validated_registration_rejects_whitespace_only_provider_id() {
 }
 
 #[test]
+fn startup_chat_catalog_updates_lookup_and_listing_with_stable_borrowed_records() {
+    use std::collections::HashMap;
+
+    let mut registry = ProviderRegistry::new();
+    registry
+        .register_provider(Box::new(StubProvider::new("p")))
+        .unwrap();
+    let mut local = StubProvider::new("p").models.remove(0);
+    local.id = "extension-model".into();
+    local.display_name = "Local override".into();
+    registry.register_model("p", local.clone()).unwrap();
+    let mut models = opi_ai::Models::from_registry(registry);
+    let (_, captured) = models.resolve("p:p-model-1").unwrap();
+    let mut refreshed = captured.clone();
+    refreshed.display_name = "Distribution model".into();
+    let mut added = refreshed.clone();
+    added.id = "refresh-only".into();
+    let mut shadowed = local.clone();
+    shadowed.display_name = "Distribution override".into();
+    assert!(
+        !models.publish_startup_chat_catalogs(HashMap::from([(
+            "unknown".into(),
+            vec![added.clone()]
+        )]))
+    );
+    assert!(models.publish_startup_chat_catalogs(HashMap::from([(
+        "p".into(),
+        vec![refreshed.clone(), added.clone(), shadowed]
+    )])));
+    assert_eq!(models.get_model("p", "refresh-only"), Some(added.clone()));
+    assert_eq!(models.get_model("p", "p-model-1"), Some(refreshed.clone()));
+    assert_eq!(
+        models.get_model("p", "extension-model"),
+        Some(local.clone())
+    );
+    assert_eq!(captured.display_name, "p Model 1");
+    assert_eq!(models.get_models(Some("p")), [refreshed, added, local]);
+    assert!(!models.publish_startup_chat_catalogs(HashMap::from([("p".into(), Vec::new())])));
+    assert!(models.delete_provider("p"));
+    assert!(models.get_models(Some("p")).is_empty());
+}
+
+#[test]
 fn validated_provider_replacement_clears_dynamic_catalog() {
     let mut reg = ProviderRegistry::new();
     reg.register_provider(Box::new(StubProvider::new("p")))

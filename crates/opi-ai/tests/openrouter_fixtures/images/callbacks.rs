@@ -86,6 +86,46 @@ async fn images_payload_and_response_callbacks_fire_in_order() {
 }
 
 #[tokio::test]
+async fn images_observe_acquired_empty_body_before_error() {
+    for status in [200, 204] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(status).insert_header("content-type", "application/json"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let record = image_record(server.uri(), vec![ImageOutputModality::Image]);
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let on_response = events.clone();
+        let callbacks = opi_ai::callbacks::RequestCallbacks::new().with_on_response(
+            std::sync::Arc::new(move |status, _| {
+                on_response.lock().unwrap().push(status);
+                Ok(())
+            }),
+        );
+        let result = image_models(&record)
+            .generate_images(
+                record,
+                ImagesContext::default(),
+                ImagesCall {
+                    callbacks,
+                    ..images_call()
+                },
+            )
+            .await;
+        assert_eq!(*events.lock().unwrap(), [status]);
+        assert_eq!(result.stop_reason, ImagesStopReason::Error);
+        assert!(matches!(result.error, Some(ProviderError::StreamError(_))));
+        assert!(result.response_id.is_none());
+        assert!(result.output.is_empty());
+        assert!(result.usage.is_none());
+    }
+}
+
+#[tokio::test]
 async fn images_telemetry_context_passes_through() {
     let recorder = Recorder::default();
     let server = wiremock::MockServer::start().await;

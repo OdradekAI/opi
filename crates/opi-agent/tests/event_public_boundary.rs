@@ -20,6 +20,7 @@ const JWT_CANARY: &str =
 
 fn user_text_event(text: &str) -> AgentEvent {
     AgentEvent::AgentEnd {
+        new_messages: vec![],
         messages: vec![AgentMessage::Llm(Message::User(UserMessage {
             content: vec![InputContent::Text {
                 text: text.to_owned(),
@@ -124,6 +125,7 @@ fn ordinary_conversation_content_passes_through_unchanged() {
     );
 
     let image_event = AgentEvent::AgentEnd {
+        new_messages: vec![],
         messages: vec![AgentMessage::Llm(Message::User(UserMessage {
             content: vec![
                 InputContent::Text {

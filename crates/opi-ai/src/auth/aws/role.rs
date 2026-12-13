@@ -267,7 +267,10 @@ pub(crate) async fn send_sts_form(
         body: Some(body.into_bytes()),
         timeout: None,
     };
-    let response = transport.send(request).await.map_err(map_transport)?;
+    let response = transport
+        .send_service(request)
+        .await
+        .map_err(map_transport)?;
     classify_sts_response(response)
 }
 
@@ -461,7 +464,7 @@ pub(crate) fn parse_sts_response(text: &str) -> Option<StsExchange> {
             .and_then(|user| user.child("AssumedRoleId"))
             .map(|id| id.text.trim().to_owned()),
         subject: result
-            .child("Subject")
+            .child("SubjectFromWebIdentityToken")
             .map(|subject| subject.text.trim().to_owned()),
         audience: result
             .child("Audience")

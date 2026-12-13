@@ -1,0 +1,14 @@
+{
+  "id": "controlled-model",
+  "name": "Controlled Model",
+  "api": "openai-responses",
+  "provider": "fixture",
+  "baseUrl": "https://example.invalid/v1",
+  "reasoning": true,
+  "input": ["text"],
+  "contextWindow": 8192,
+  "maxTokens": 512,
+  "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+  "thinkingLevelMap": {"low": "low", "high": "high"},
+  "headers": {"x-model-fixture": "preserved"}
+}

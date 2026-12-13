@@ -1,4 +1,4 @@
-//! NVIDIA's fixed Pi 1.5 catalog and OpenAI Completions behavior.
+//! NVIDIA's fixed Pi 1.6.1 catalog and OpenAI Completions behavior.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -17,25 +17,15 @@ use wiremock::{
 
 const PROVIDER: &str = "nvidia";
 const FIXTURE_KEY: &str = "fixture-nvidia-key";
-const PUBLISHED_IDS: [&str; 21] = [
-    "deepseek-ai/deepseek-v4.1-flash",
-    "google/diffusiongemma-26b-a4b-it",
+const PUBLISHED_IDS: [&str; 11] = [
     "google/gemma-3-12b-it",
     "google/gemma-3-4b-it",
-    "meta/llama-3.2-11b-vision-instruct",
-    "meta/llama-3.2-90b-vision-instruct",
-    "meta/muse-glimmer-30b",
     "minimaxai/minimax-m3.1-flash",
-    "mistralai/mistral-7b-instruct-v0.3",
-    "moonshotai/kimi-k2.6",
     "nvidia/cosmos-reason2-8b",
-    "nvidia/llama-3.1-nemotron-70b-instruct",
-    "nvidia/llama-3.1-nemotron-ultra-253b-v1",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    "openai/gpt-oss-20b",
     "poolside/laguna-xs-2.1",
     "stepfun-ai/step-5-preview",
     "z-ai/glm-5.3-flash",
@@ -147,7 +137,7 @@ async fn builtin_nvidia_sends_bearer_requests_and_catalog_reasoning_parameters()
         .insert(PROVIDER.into(), format!("{}/v1", server.uri()));
     let models = builtin_models(&overrides);
     for id in [
-        "deepseek-ai/deepseek-v4.1-flash",
+        "minimaxai/minimax-m3.1-flash",
         "nvidia/nemotron-3.5-super-vl-120b-a12b",
     ] {
         let info = models.get_model(PROVIDER, id).unwrap();
@@ -174,7 +164,7 @@ async fn builtin_nvidia_sends_bearer_requests_and_catalog_reasoning_parameters()
     let sent = server.received_requests().await.unwrap();
     assert_eq!(sent.len(), 2);
     for (request, id) in sent.iter().zip([
-        "deepseek-ai/deepseek-v4.1-flash",
+        "minimaxai/minimax-m3.1-flash",
         "nvidia/nemotron-3.5-super-vl-120b-a12b",
     ]) {
         assert_eq!(request.url.path(), "/v1/chat/completions");
@@ -188,11 +178,7 @@ async fn builtin_nvidia_sends_bearer_requests_and_catalog_reasoning_parameters()
         assert_eq!(body["max_tokens"], 8_192);
         assert!(body.get("reasoning_effort").is_none());
         assert!(body.get("max_completion_tokens").is_none());
-        if id == "deepseek-ai/deepseek-v4.1-flash" {
-            assert_eq!(body["thinking"]["type"], "enabled");
-        } else {
-            assert!(body.get("thinking").is_none());
-        }
+        assert!(body.get("thinking").is_none());
     }
 }
 

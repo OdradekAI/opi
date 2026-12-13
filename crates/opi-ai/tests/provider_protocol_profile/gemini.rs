@@ -7,7 +7,7 @@ fn provider_gemini_protocol_source_is_constructible() {
     let direct = GeminiProvider::new(None);
     let google = google_provider(None, std::sync::Arc::new(opi_ai::http::HttpClient::new()));
     let catalog = model_catalog();
-    assert_eq!(catalog.len(), 23);
+    assert_eq!(catalog.len(), 24);
     assert_eq!(direct.models(), catalog);
     assert_eq!(google.models(), catalog);
     assert_eq!(google.id(), "google");

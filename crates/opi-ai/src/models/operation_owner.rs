@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use super::auth_owner::BuiltinAuthCache;
 use super::registration::{
     ChatApiRegistration, ClassifierApiRegistration, DeferredApiRegistration, ImageApiRegistration,
     no_classifier_api_result, no_image_api_result,
@@ -15,7 +16,7 @@ use crate::types::ApiId;
 /// registration and capture rules, so their maps move together behind one
 /// private owner.
 pub(crate) struct OperationOwner {
-    pub(crate) chat_apis: BTreeMap<ApiId, ChatApiRegistration>,
+    pub(crate) chat_apis: BTreeMap<String, BTreeMap<ApiId, ChatApiRegistration>>,
     pub(crate) image_apis: BTreeMap<(String, ApiId), ImageApiRegistration>,
     pub(crate) classifier_apis: BTreeMap<(String, ApiId), ClassifierApiRegistration>,
     pub(crate) deferred_apis: BTreeMap<ApiId, DeferredApiRegistration>,
@@ -158,7 +159,7 @@ impl Models {
 
     async fn dispatch_classifier(
         registration: &ClassifierApiRegistration,
-        record: crate::classifier::ClassifierModelRecord,
+        mut record: crate::classifier::ClassifierModelRecord,
         context: crate::classifier::ClassifierContext,
         options: Box<dyn std::any::Any + Send>,
         call: crate::classifier::ClassifierCall,
@@ -207,6 +208,12 @@ impl Models {
                 );
             }
         };
+        // Copilot serves classifier APIs under /v1 on the account's model
+        // endpoint. Keep the published base unchanged on catalog reads.
+        if registration.copilot_v1 {
+            let base = auth.base_url.as_deref().unwrap_or(&record.base_url);
+            record.base_url = format!("{}/v1", base.trim_end_matches('/'));
+        }
         registration
             .dispatch
             .classify_erased(record, context, options, auth, call)
@@ -215,12 +222,22 @@ impl Models {
 
     /// List classifier records whose selected source is configured, without
     /// refreshing credentials or performing network work.
+    /// Copilot's stored classifier list further restricts the available
+    /// records when present. Static lookup and explicit calls are independent.
     pub async fn get_available_classifiers(
         &self,
         provider: Option<&str>,
     ) -> Result<Vec<crate::classifier::ClassifierModelRecord>, ModelsError> {
+        self.available_classifiers(provider, &mut BuiltinAuthCache::new())
+            .await
+    }
+
+    pub(super) async fn available_classifiers(
+        &self,
+        provider: Option<&str>,
+        cache: &mut BuiltinAuthCache,
+    ) -> Result<Vec<crate::classifier::ClassifierModelRecord>, ModelsError> {
         let mut records = Vec::new();
-        let mut allowed = HashMap::new();
         for ((_, api_id), registration) in &self.operation_owner.classifier_apis {
             let id = &registration.provider_id;
             if provider.is_some_and(|wanted| wanted != id) {
@@ -230,42 +247,45 @@ impl Models {
                 .builtin_auth
                 .then(|| self.auth_owner.builtin_auth_checks.get(id))
                 .flatten();
-            let available = if let Some(check) = builtin_check {
-                if let Some(value) = allowed.get(id) {
-                    *value
-                } else {
-                    let value = check()
-                        .await
-                        .map_err(|error| ModelsError::AuthResolution {
-                            provider: id.clone(),
-                            error: Box::new(error),
-                        })?
-                        .is_some_and(|status| status.classifiers_allowed);
-                    allowed.insert(id.clone(), value);
-                    value
-                }
+            let allowed_ids = if let Some(check) = builtin_check {
+                let Some(status) = AuthOwner::check_builtin_cached(cache, id, check)
+                    .await?
+                    .filter(|status| status.classifiers_allowed)
+                else {
+                    continue;
+                };
+                status.available_classifier_model_ids.as_deref()
             } else {
-                match registration.resolver.check_configuration() {
-                    Some(check) => check.await.map_err(|error| ModelsError::AuthResolution {
+                if let Some(check) = registration.resolver.check_configuration()
+                    && !check.await.map_err(|error| ModelsError::AuthResolution {
                         provider: id.clone(),
                         error: Box::new(error),
-                    })?,
-                    None => true,
+                    })?
+                {
+                    continue;
                 }
+                None
             };
-            if available {
-                if let Some(entry) = self.catalog_owner.dynamic_catalogs.get(id) {
-                    records.extend(entry.models.iter().filter_map(|model| match model {
-                        crate::catalog::CatalogRecord::Classifier(record)
-                            if &record.api == api_id =>
-                        {
-                            Some(record.clone())
-                        }
-                        _ => None,
-                    }));
-                } else {
-                    records.extend(registration.records.iter().cloned());
-                }
+            let allowed = |record: &crate::classifier::ClassifierModelRecord| {
+                allowed_ids.is_none_or(|ids| ids.contains(&record.id))
+            };
+            if let Some(entry) = self.catalog_owner.dynamic_catalogs.get(id) {
+                records.extend(entry.models.iter().filter_map(|model| match model {
+                    crate::catalog::CatalogRecord::Classifier(record)
+                        if &record.api == api_id && allowed(record) =>
+                    {
+                        Some(record.clone())
+                    }
+                    _ => None,
+                }));
+            } else {
+                records.extend(
+                    registration
+                        .records
+                        .iter()
+                        .filter(|record| allowed(record))
+                        .cloned(),
+                );
             }
         }
         Ok(records)

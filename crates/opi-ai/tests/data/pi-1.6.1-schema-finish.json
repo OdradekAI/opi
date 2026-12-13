@@ -1,0 +1,204 @@
+{
+  "references": [
+    {
+      "id": "invalid-base-keeps-absolute-spelling",
+      "schema": {"$id":"https://[bad-address","allOf":[{"$ref":"HTTP://EXAMPLE.invalid:80/target"}]},
+      "schemas": {"http://example.invalid/target":{"const":7}},
+      "expected": "unresolved"
+    },
+    {
+      "id": "invalid-base-can-find-canonical-id",
+      "schema": {"$id":"https://[bad-address","allOf":[{"$ref":"http://example.invalid/target"}]},
+      "schemas": {"http://example.invalid/target":{"const":7}},
+      "inputs": [7,8],
+      "expected": [true,false]
+    },
+    {
+      "id": "invalid-base-can-find-a-local-pointer",
+      "schema": {"$id":"https://[bad-address","allOf":[{"$ref":"#/definitions/leaf"}],"definitions":{"leaf":{"const":7}}},
+      "inputs": [7,8],
+      "expected": [true,false]
+    },
+    {
+      "id": "file-drive-with-a-pipe-and-percent-dot-segment",
+      "schema": {"$id":"file:///C|/demo/sub/","allOf":[{"$ref":"../%2e/target.json"}]},
+      "schemas": {"file:///C:/demo/target.json":{"const":"windows"}},
+      "inputs": ["windows","network"],
+      "expected": [true,false]
+    },
+    {
+      "id": "opaque-trailing-space-before-removing-fragment",
+      "schema": {"$id":"x:hello   #resource","allOf":[{"$ref":"#/definitions/leaf"}],"definitions":{"leaf":{"const":7}}},
+      "inputs": [7,8],
+      "expected": [true,false]
+    },
+    {
+      "id": "file-drive-keeps-an-explicit-authority",
+      "schema": {"$ref":"file://SERVER/C|/../target.json"},
+      "schemas": {
+        "file://server/C:/target.json":{"const":"server"},
+        "file:///C:/target.json":{"const":"local"}
+      },
+      "inputs": ["server","local"],
+      "expected": [true,false]
+    },
+    {
+      "id": "relative-file-drive-reference-inherits-authority",
+      "schema": {"$id":"file://SERVER/C:/folder/doc.json","allOf":[{"$ref":"../target.json"}]},
+      "schemas": {
+        "file://server/C:/target.json":{"const":"server"},
+        "file:///C:/target.json":{"const":"local"}
+      },
+      "inputs": ["server","local"],
+      "expected": [true,false]
+    },
+    {
+      "id": "opaque-trailing-space-in-registry-key",
+      "schema": {"$ref":"x:resource %20?q=1"},
+      "schemas": {"x:resource  ?q=1":{"const":7}},
+      "inputs": [7,8],
+      "expected": [true,false]
+    },
+    {
+      "id": "registry-alias-preserves-target-base",
+      "schema": {"$ref":"https://offline.invalid/alias?source=1#/definitions/item"},
+      "schemas": {
+        "https://offline.invalid/alias?source=1":{"$id":"https://offline.invalid/canonical/","definitions":{"item":{"$ref":"child"}}},
+        "https://offline.invalid/canonical/child":{"const":"canonical"},
+        "https://offline.invalid/child":{"const":"alias"}
+      },
+      "inputs": ["canonical","alias"],
+      "expected": [true,false]
+    },
+    {
+      "id": "host-case-idna-default-port-and-relative-network-path",
+      "schema": {"$id":"http://BÜCHER.invalid:80/demo/root","allOf":[{"$ref":"//xn--bcher-kva.invalid/demo/雪"}]},
+      "schemas": {"http://bücher.invalid:80/demo/%E9%9B%AA":{"const":7}},
+      "inputs": [7,8],
+      "expected": [true,false]
+    },
+    {
+      "id": "fragment-is-decoded-once",
+      "schema": {"$ref":"#/definitions/%252F","definitions":{"%2F":{"const":7},"/":{"const":8}}},
+      "inputs": [7,8],
+      "expected": [true,false]
+    },
+    {"id":"broken-percent-escape","schema":{"$ref":"#/%GG"},"expected":"uri"},
+    {"id":"broken-percent-utf8","schema":{"$ref":"#/%E9"},"expected":"uri"},
+    {
+      "id": "reject-mode-keeps-the-malformed-reference-local",
+      "schema": {"properties":{"optional":{"$ref":"#/%GG"}}},
+      "reject": true,
+      "inputs": [{},{"optional":7}],
+      "expected": [true,false]
+    }
+  ],
+  "diagnostics": [
+    {
+      "id": "structured-const-in-js-key-order",
+      "schema": {"const":{"z":[1.0,10.0,0.000001,0.0000001],"11":true,"2":{"quote":"\n雪"}}},
+      "input": {"private":"DO_NOT_ECHO_INSTANCE"},
+      "expected": [["","const","expected {\"2\":{\"quote\":\"\\n雪\"},\"11\":true,\"z\":[1,10,0.000001,1e-7]}"]]
+    },
+    {
+      "id": "structured-enum-and-number-rendering",
+      "schema": {"enum":[["雪",1.0],{"a":false},null,-2.0]},
+      "input": {"private":"DO_NOT_ECHO_INSTANCE"},
+      "expected": [["","enum","expected one of [[\"雪\",1],{\"a\":false},null,-2]"]]
+    },
+    {
+      "id": "small-number-bound",
+      "schema": {"minimum":0.000001},
+      "input": 0,
+      "expected": [["","minimum","expected >= 0.000001"]]
+    },
+    {
+      "id": "only-the-actual-type-members-match",
+      "schema": {"type":["future-name","integer"]},
+      "input": "2",
+      "expected": [["","type","expected future-name or integer, got string"]]
+    }
+  ],
+  "coercions": [
+    {
+      "id": "a-real-type-converts-after-an-unrecognized-name",
+      "schema": {"type":["future-name","integer"]},
+      "input": "7", "normalized": 7, "valid": true
+    },
+    {
+      "id": "a-legacy-tuple-converts-only-its-prefix",
+      "drafts": ["7"],
+      "schema": {"type":"array","items":[{"type":"integer"}],"additionalItems":{"type":"string"}},
+      "input": ["2",3], "normalized": [2,3], "valid": false
+    },
+    {
+      "id": "ref-coercion-probes-an-inactive-sibling-in-the-root-document",
+      "drafts": ["7"],
+      "schema": {
+        "$ref":"#/$defs/root", "type":"object",
+        "$defs":{"root":{"type":"object"},"nullable":{"type":"null"},"number":{"type":"number"}},
+        "properties":{
+          "kept":{"anyOf":[{"$ref":"#/$defs/nullable"},{"type":"boolean"}]},
+          "removed":{"anyOf":[{"$ref":"#/$defs/number"},{"type":"boolean"}]},
+          "missing":{"anyOf":[{"$ref":"#/$defs/missing"},{"type":"boolean"}]}
+        }
+      },
+      "input": {"kept":null,"removed":null,"missing":null},
+      "normalized": {"kept":null,"missing":false},
+      "valid": true
+    },
+    {
+      "id": "optional-null-stays-when-a-reference-probe-fails",
+      "drafts": ["7"],
+      "schema": {
+        "$ref":"#/$defs/root", "$defs":{"root":{"type":"object"}},
+        "properties":{"missing":{"anyOf":[{"$ref":"#/$defs/missing"},{"type":"boolean"}]}}
+      },
+      "input": {"missing":null},
+      "normalized": {"missing":null},
+      "valid": true
+    },
+    {
+      "id": "ref-coercion-uses-the-relative-id-of-the-probed-child",
+      "drafts": ["7"],
+      "schema": {
+        "$ref":"#/definitions/root", "definitions":{"root":{"type":"object"}},
+        "properties":{"kept":{"$id":"probe/","anyOf":[{"$ref":"nullable"},{"type":"boolean"}]}}
+      },
+      "schemas": {"https://json-schema.invalid/probe/nullable":{"type":"null"}},
+      "input": {"kept":null}, "normalized": {"kept":null}, "valid": true
+    },
+    {
+      "id": "ref-coercion-visits-an-inactive-sibling-pattern",
+      "drafts": ["7"],
+      "schema": {
+        "$ref":"#/$defs/root", "type":"object", "$defs":{"root":{"type":"object"}},
+        "patternProperties":{"^n":{"type":["integer","null"]}}
+      },
+      "input": {"n":"7"}, "normalized": {"n":7}, "valid": true
+    },
+    {
+      "id": "ref-coercion-resolves-a-relative-target-before-converting",
+      "schema": {"$id":"https://example.invalid/doc","allOf":[{"$ref":"other"}]},
+      "schemas": {"https://example.invalid/other":{"type":"integer"}},
+      "input": "2.5", "normalized": 2, "valid": true
+    },
+    {
+      "id": "number-conversion-uses-the-ecmascript-input-grammar",
+      "schema": {"type":"array","items":{"type":"integer"}},
+      "input": ["12n","+12n","-0n","12n\n","9007199254740991n","9007199254740992n","  ","0xFF","42.9",".0","-0.9","true"," TRUE ","false","3,14",true,null],
+      "normalized": [12,"+12n",0,"12n\n",9007199254740991,"9007199254740992n",0,255,42,0,0,1," TRUE ",0,"3,14",1,0],
+      "valid": false
+    }
+  ],
+  "recursive": {
+    "schema": {
+      "type":"object", "properties":{"s":{"$ref":"#/$defs/S"}},
+      "$defs":{"S":{"anyOf":[
+        {"type":"object","additionalProperties":{"$ref":"#/$defs/S"},"required":["a"]},
+        {"type":"object","additionalProperties":{"$ref":"#/$defs/S"},"required":["b"]}
+      ]}}
+    },
+    "depth": 40
+  }
+}

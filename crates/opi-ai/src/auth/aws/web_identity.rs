@@ -88,7 +88,7 @@ pub(crate) async fn assume_role_with_web_identity(
         timeout: None,
     };
     let response = transport
-        .send(request)
+        .send_service(request)
         .await
         .map_err(|_| WebIdentityError::StsTransport)?;
     let outcome: StsResult = crate::auth::aws::role::classify_sts_response(response);

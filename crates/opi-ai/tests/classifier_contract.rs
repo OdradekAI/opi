@@ -18,5 +18,7 @@ mod models_contract;
 mod openai_decisions;
 #[path = "support/pending_auth.rs"]
 mod pending_auth;
+#[path = "classifier_contract/pi_decision.rs"]
+mod pi_decision;
 #[path = "classifier_contract/typesafe_system_one.rs"]
 mod typesafe_system_one;

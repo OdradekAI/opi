@@ -96,6 +96,7 @@ pub enum AuthDescriptor {
 pub(crate) struct BuiltinAuthStatus {
     pub check: AuthCheck,
     pub available_model_ids: Option<Vec<String>>,
+    pub available_classifier_model_ids: Option<Arc<Vec<String>>>,
     pub responses_only: bool,
     pub classifiers_allowed: bool,
 }
@@ -111,6 +112,7 @@ pub(crate) type BuiltinAuthCheck = Arc<
 pub(crate) struct BuiltinAuthBindings {
     pub chat: Arc<dyn AuthResolver>,
     pub classifier: Arc<dyn AuthResolver>,
+    pub catalog: Option<Arc<dyn AuthResolver>>,
     pub check: BuiltinAuthCheck,
 }
 
@@ -387,7 +389,7 @@ pub enum RefreshOutcome {
     /// The entry failed; its prior data (if any) is retained. The error is
     /// redacted by construction.
     Failed(ProviderError),
-    /// The entry was restored from the persisted store during the
+    /// The entry was restored from the attached store during the
     /// restore-before-network step.
     Restored {
         /// Number of models in the restored snapshot.
@@ -414,7 +416,9 @@ pub enum RefreshStatus {
     /// A newer revision landed first; this round was dropped without
     /// publishing.
     Superseded,
-    /// The refresh was cancelled; nothing was persisted or published.
+    /// The refresh stopped waiting on cancellation. Acknowledged independent
+    /// catalogs remain available. A started OAuth rotation can still persist
+    /// its credential.
     Cancelled,
 }
 
@@ -440,7 +444,8 @@ impl RefreshReport {
         self.status
     }
 
-    /// Every provider/source outcome, in evaluation order.
+    /// Every provider/source outcome. Restorations and provider results are
+    /// grouped in provider ID order, followed by registered source results.
     pub fn entries(&self) -> &[RefreshReportEntry] {
         &self.entries
     }

@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use opi_ai::AuthProvenanceSource;
 use opi_ai::api::ClassifierApi;
@@ -20,6 +21,9 @@ use opi_ai::provider::ProviderError;
 use opi_ai::stream::Pricing;
 use opi_ai::types::ApiId;
 use secrecy::SecretString;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -564,6 +568,160 @@ async fn decisions_still_retries_other_server_errors_with_frozen_payload() {
     // The payload is frozen before the retry loop: both attempts are
     // byte-for-byte identical.
     assert_eq!(sent[0].body, sent[1].body);
+}
+
+async fn send_decisions_attempt(
+    listener: &TcpListener,
+    observed: &mut mpsc::UnboundedReceiver<u16>,
+    status: &str,
+    body: &str,
+    advertised_len: usize,
+) {
+    let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+    let mut line = String::new();
+    socket.read_line(&mut line).await.unwrap();
+    assert!(line.starts_with("POST /v1/decisions "));
+    let mut length = None;
+    loop {
+        line.clear();
+        assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = Some(value.trim().parse::<usize>().unwrap());
+        }
+    }
+    socket
+        .read_exact(&mut vec![0; length.unwrap()])
+        .await
+        .unwrap();
+    let socket = socket.get_mut();
+    socket.write_all(format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {advertised_len}\r\nRetry-After-Ms: 0\r\nConnection: close\r\n\r\n"
+    ).as_bytes()).await.unwrap();
+    let expected = status.split_whitespace().next().unwrap().parse().unwrap();
+    assert_eq!(observed.recv().await, Some(expected));
+    socket.write_all(body.as_bytes()).await.unwrap();
+    socket.shutdown().await.unwrap();
+}
+
+fn observe_decision_headers(callback: mpsc::UnboundedSender<u16>) -> ClassifierCall {
+    ClassifierCall {
+        callbacks: opi_ai::callbacks::RequestCallbacks::new().with_on_response(Arc::new(
+            move |status, _| {
+                callback.send(status).unwrap();
+                Ok(())
+            },
+        )),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn decisions_observes_each_retry_header_before_the_body_and_splits_cache_usage() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let record = decisions_record(&format!("http://{}", listener.local_addr().unwrap()));
+    let (models, _handle) = decisions_models(&record, "synthetic-key");
+    let (callback, mut observed) = mpsc::unbounded_channel();
+    let call = observe_decision_headers(callback);
+    let valid = serde_json::json!({
+        "answers": decisions_wire_answers(),
+        "usage": {
+            "input_tokens": 2000,
+            "output_tokens": 20,
+            "input_tokens_details": {"cached_tokens": 1600, "cache_write_tokens": 100}
+        }
+    })
+    .to_string();
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(models.classify(record, decisions_context(), call), async {
+            send_decisions_attempt(&listener, &mut observed, "503 Service Unavailable", "{}", 2)
+                .await;
+            send_decisions_attempt(&listener, &mut observed, "200 OK", &valid, valid.len()).await;
+        })
+    })
+    .await
+    .expect("each body is gated on its response callback");
+    assert_eq!(result.stop_reason, ClassifierStopReason::Stop);
+    let usage = result.usage.unwrap();
+    assert_eq!(usage.input_tokens, 300);
+    assert_eq!(usage.cache_read_tokens, 1600);
+    assert_eq!(usage.cache_write_tokens, 100);
+    assert_eq!(usage.total_tokens, Some(2020));
+    assert!(observed.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn decisions_observes_headers_before_an_incomplete_body_failure() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let record = decisions_record(&format!("http://{}", listener.local_addr().unwrap()));
+    let adapter = OpenAiDecisionsApi::new(HttpClient::new(), record.clone());
+    let (callback, mut observed) = mpsc::unbounded_channel();
+    let result = adapter.classify_prepared(
+        record,
+        decisions_context(),
+        OpenAiDecisionsOptions {
+            max_retries: 0,
+            ..Default::default()
+        },
+        ResolvedAuth {
+            scheme: AuthScheme::Bearer,
+            secret: SecretString::from("synthetic-key"),
+            env: Default::default(),
+            base_url: None,
+            account_id: None,
+            provenance: Default::default(),
+        },
+        observe_decision_headers(callback),
+    );
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            result,
+            send_decisions_attempt(&listener, &mut observed, "200 OK", "{", 100)
+        )
+    })
+    .await
+    .expect("the peer must see the callback before it truncates the body");
+    assert_eq!(result.stop_reason, ClassifierStopReason::Error);
+    assert!(matches!(result.error, Some(ProviderError::Network(_))));
+    assert!(observed.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn decisions_settles_response_observer_before_reporting_attempt_timeout() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(decisions_ok(serde_json::json!(decisions_wire_answers())))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let settled = Arc::new(AtomicU32::new(0));
+    let result = super::failure_fixture::classify(
+        server.uri(),
+        "decisions",
+        Some(0),
+        ClassifierCall {
+            timeout: Some(Duration::from_millis(300)),
+            callbacks: opi_ai::callbacks::RequestCallbacks::new().with_async_on_response({
+                let settled = settled.clone();
+                move |status, _| {
+                    let settled = settled.clone();
+                    async move {
+                        assert_eq!(status, 200);
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        settled.fetch_add(1, AtomicOrdering::SeqCst);
+                        Ok(())
+                    }
+                }
+            }),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(settled.load(AtomicOrdering::SeqCst), 1);
+    assert_eq!(result.stop_reason, ClassifierStopReason::Error);
+    assert!(matches!(result.error, Some(ProviderError::Timeout)));
 }
 
 #[tokio::test]

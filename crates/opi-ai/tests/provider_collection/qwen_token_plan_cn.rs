@@ -1,4 +1,4 @@
-//! Qwen Token Plan CN's fixed Pi 1.5 catalog and OpenAI Completions behavior.
+//! Qwen Token Plan CN's fixed Pi 1.6.1 catalog and OpenAI Completions behavior.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -16,8 +16,6 @@ const PROVIDER: &str = "qwen-token-plan-cn";
 const FIXTURE_KEY: &str = "fixture-qwen-token-plan-cn-key";
 const PUBLISHED_IDS: [&str; 21] = [
     "MiniMax-M2.5",
-    "deepseek-v3.2",
-    "deepseek-v4-flash",
     "deepseek-v4-flash-0731",
     "deepseek-v4-pro",
     "deepseek-v4-pro-0813",
@@ -36,6 +34,8 @@ const PUBLISHED_IDS: [&str; 21] = [
     "qwen3.7-plus",
     "qwen3.8-flash",
     "qwen3.8-max",
+    "qwen4-max",
+    "qwen4-max-preview",
 ];
 
 fn builtin_models(overrides: &BuiltinOverrides) -> Models {
@@ -178,6 +178,75 @@ async fn builtin_qwen_token_plan_cn_sends_bearer_high_reasoning_to_chat_completi
         assert!(body.get("max_tokens").is_none());
         assert_eq!(body["enable_thinking"], true);
         assert_eq!(body["reasoning_effort"], "high");
+    }
+}
+
+#[tokio::test]
+async fn qwen_individual_cn_uses_its_own_key_before_the_regional_fallback() {
+    const PROVIDER: &str = "qwen-token-plan-individual-cn";
+    const ID: &str = "qwen4-max-preview";
+    let server = MockServer::start().await;
+    let mut overrides = BuiltinOverrides::default();
+    overrides.base_urls.insert(
+        PROVIDER.into(),
+        format!("{}/compatible-mode/v1", server.uri()),
+    );
+    for (env, token) in [
+        (
+            vec![
+                ("QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "individual"),
+                ("QWEN_TOKEN_PLAN_CN_API_KEY", "regional"),
+            ],
+            "individual",
+        ),
+        (vec![("QWEN_TOKEN_PLAN_CN_API_KEY", "regional")], "regional"),
+    ] {
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path(
+                "/compatible-mode/v1/chat/completions",
+            ))
+            .and(wiremock::matchers::header(
+                "authorization",
+                format!("Bearer {token}"),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(super::node5_reply(WireApi::OpenAiCompletions)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut models = Models::new();
+        register_builtin(
+            &mut models,
+            map_context(&env),
+            Arc::new(opi_ai::http::HttpClient::new()),
+            &overrides,
+        )
+        .unwrap();
+        let info = models.get_model(PROVIDER, ID).unwrap();
+        let mut request = super::minimal_request(ID);
+        request.context = opi_ai::transcript::normalize_context(opi_ai::transcript::Context {
+            system_prompt: Some("fixture instructions".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let result = models
+            .complete_simple(
+                ChatModelRecord::new(PROVIDER, info),
+                request,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.model, ID);
+    }
+    server.verify().await;
+    for request in server.received_requests().await.unwrap() {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][0]["content"], "fixture instructions");
     }
 }
 

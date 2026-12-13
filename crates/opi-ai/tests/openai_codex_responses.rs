@@ -47,6 +47,33 @@ fn model(base_url: Option<String>) -> ModelInfo {
     model
 }
 
+#[test]
+fn catalog_replacement_requires_codex_records_and_keeps_previous_models_on_failure() {
+    let original = model(None);
+    let mut provider = OpenAiCodexResponsesProvider::new(
+        None,
+        vec![original.clone()],
+        Arc::new(HttpClient::new()),
+    );
+    let mut replacement = original.clone();
+    replacement.id = "fresh-codex".into();
+    let incompatible = ModelInfo::new(
+        "ordinary",
+        "Ordinary Responses model",
+        WireApi::OpenAiResponses,
+        original.capabilities,
+    );
+    assert!(matches!(
+        provider.replace_model_catalog(vec![replacement.clone(), incompatible]),
+        Err(ProviderError::Config(_)),
+    ));
+    assert_eq!(provider.models(), &[original]);
+    provider
+        .replace_model_catalog(vec![replacement.clone()])
+        .unwrap();
+    assert_eq!(provider.models(), &[replacement]);
+}
+
 fn request() -> Request {
     Request {
         projection: Default::default(),
@@ -241,3 +268,9 @@ mod websocket_idle_timeout;
 
 #[path = "openai_codex_responses/session_fallback_cleanup.rs"]
 mod session_fallback_cleanup;
+
+#[path = "openai_codex_responses/session_retention.rs"]
+mod session_retention;
+
+#[path = "openai_codex_responses/paired.rs"]
+mod paired;

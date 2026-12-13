@@ -542,6 +542,34 @@ async fn imds_v1_disable_and_token_400_branches() {
 }
 
 #[tokio::test]
+async fn imds_nonempty_v1_disable_allows_token_attempt_and_blocks_fallback() {
+    let ambient = MapAuthContext(std::collections::HashMap::from([(
+        "AWS_EC2_METADATA_V1_DISABLED",
+        "1",
+    )]));
+    let runner = ScriptedProcessRunner {
+        calls: std::sync::Mutex::new(Vec::new()),
+        result: Ok(process_output("PROCESS_ACCESS", "PROCESS_SECRET")),
+    };
+    let transport = FakeSourceTransport::new(vec![source_response(404, "")]);
+    let input = chain_input(
+        &ambient,
+        None,
+        None,
+        &runner,
+        AwsAuthSelection::Auto,
+        ScopedAwsEnv::empty(),
+    )
+    .with_source_transport(&transport);
+    assert!(matches!(
+        resolve_local_aws_auth(&input).await,
+        Err(CredentialResolutionError::Exhausted)
+    ));
+    assert_eq!(transport.send_count(), 1);
+    assert_eq!(recorded_send(&transport, 0).method, SourceHttpMethod::Put);
+}
+
+#[tokio::test]
 async fn imds_v1_role_401_clears_token_state_and_refetches() {
     let ambient = MapAuthContext(std::collections::HashMap::new());
     let runner = ScriptedProcessRunner {

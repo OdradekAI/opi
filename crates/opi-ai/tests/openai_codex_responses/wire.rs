@@ -1,4 +1,90 @@
 use super::*;
+use opi_ai::provider::TransportPreference;
+
+#[tokio::test]
+async fn codex_replays_legacy_text_ids_and_preserves_phase_with_a_generated_id() {
+    use opi_ai::message::AssistantContent;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(codex_completed_sse())
+                .insert_header("content-type", "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+    let provider = OpenAiCodexResponsesProvider::new(
+        Some(server.uri()),
+        vec![model(None)],
+        Arc::new(HttpClient::new()),
+    );
+    let resolved = auth("fixture", None, Some("acct-1".into()));
+    let mut initial = request();
+    initial.transport = TransportPreference::Sse;
+    let mut assistant = typed_terminal(&provider, initial, resolved.clone()).await;
+    let mut ignored = assistant.clone();
+    ignored.content = vec![AssistantContent::Thinking {
+        thinking: "unsigned display only".into(),
+        signature: None,
+    }];
+    assistant.content = [
+        ("legacy", Some("legacy_no_prefix")),
+        (
+            "version",
+            Some(r#"{"phase":"final_answer","v":1e0,"id":"msg_decimal"}"#),
+        ),
+        ("empty ID", Some(r#"{"v":1,"id":"","phase":"commentary"}"#)),
+        ("unsigned", None),
+    ]
+    .into_iter()
+    .map(|(text, signature)| AssistantContent::Text {
+        text: text.into(),
+        signature: signature.map(str::to_owned),
+    })
+    .collect();
+
+    let mut follow = super::ws_continuation::second_turn_request();
+    follow.transport = TransportPreference::Sse;
+    let mut messages = follow.context.into_messages();
+    messages.splice(
+        2..2,
+        [Message::Assistant(ignored), Message::Assistant(assistant)],
+    );
+    follow.context = opi_ai::transcript::normalize_context(opi_ai::transcript::Context {
+        messages,
+        ..Default::default()
+    })
+    .unwrap();
+    typed_terminal(&provider, follow, resolved).await;
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let body: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
+    let replayed: Vec<_> = body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["role"] == "assistant")
+        .map(|item| {
+            (
+                item["content"][0]["text"].as_str().unwrap(),
+                item["id"].as_str().unwrap(),
+                item["phase"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        replayed,
+        [
+            ("legacy", "legacy_no_prefix", None),
+            ("version", "msg_decimal", Some("final_answer")),
+            ("empty ID", "msg_pi_1_2", Some("commentary")),
+            ("unsigned", "msg_pi_1_3", None),
+        ]
+    );
+}
 
 #[tokio::test]
 async fn dedicated_codex_request_uses_exact_base_path_body_and_headers() {
@@ -57,21 +143,20 @@ async fn dedicated_codex_request_uses_exact_base_path_body_and_headers() {
         "session-fixed"
     );
     let client_request_id = captured.headers["x-client-request-id"].to_str().unwrap();
-    assert_ne!(client_request_id, "session-fixed");
-    assert_eq!(
-        uuid::Uuid::parse_str(client_request_id)
-            .unwrap()
-            .get_version_num(),
-        7
-    );
+    assert_eq!(client_request_id, "session-fixed");
 
     let body: serde_json::Value = serde_json::from_slice(&captured.body).unwrap();
     assert_eq!(body["model"], "gpt-5.4");
     assert_eq!(body["store"], false);
     assert_eq!(body["stream"], true);
-    assert_eq!(body["instructions"], "system prompt");
-    assert_eq!(body["input"][0]["role"], "user");
-    assert_eq!(body["input"][0]["content"], "hello");
+    assert!(body.get("instructions").is_none());
+    assert_eq!(
+        body["input"],
+        serde_json::json!([
+            {"role":"developer", "content":"system prompt"},
+            {"role":"user", "content":[{"type":"input_text", "text":"hello"}]},
+        ])
+    );
     assert_eq!(body["tools"][0]["strict"], serde_json::Value::Null);
     assert_eq!(body["tool_choice"], "auto");
     assert_eq!(body["parallel_tool_calls"], true);
@@ -85,7 +170,7 @@ async fn dedicated_codex_request_uses_exact_base_path_body_and_headers() {
         serde_json::json!(["reasoning.encrypted_content"])
     );
     assert_eq!(body["prompt_cache_key"], "session-fixed");
-    assert!(body.get("max_output_tokens").is_none());
+    assert_eq!(body["max_output_tokens"], 1024);
     assert_eq!(body["temperature"], 0.2);
 }
 
@@ -253,7 +338,7 @@ async fn dedicated_codex_malformed_sse_never_surfaces_upstream_data() {
 
     let (captures, events, errors) = capture_stream(&provider, request(), auth).await;
 
-    assert_eq!(events, 0);
+    assert_eq!(events, 1, "headers start the call before malformed data");
     assert_eq!(errors, 1);
     let rendered = captures.join("\n");
     assert!(
@@ -322,7 +407,7 @@ async fn dedicated_codex_valid_error_sse_never_surfaces_message() {
         // Current producers stop the dual terminal format: the error frame
         // terminates the attempt with a typed stream failure whose bounded
         // cause text never echoes the upstream message.
-        assert_eq!(events, 0, "{label}");
+        assert_eq!(events, 1, "headers start the call before {label}");
         assert_eq!(errors, 1, "{label}");
         let rendered = captures.join("\n");
         assert!(
@@ -461,13 +546,39 @@ async fn dedicated_codex_data_only_frames_stream_to_completion() {
         message.content,
         [AssistantContent::Text {
             text: "Hello".into(),
-            signature: None,
+            signature: Some(r#"{"v":1,"id":"msg_1"}"#.into()),
         }]
     );
     assert_eq!(message.usage, Usage::reported(9, 9, 4, 0, None, Some(3)));
     assert_eq!(serde_json::to_vec(&request.context).unwrap(), canonical);
     server.verify().await;
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn invalid_codex_sse_endpoint_is_terminal_with_remaining_retry_budget() {
+    let models = super::ws_resources::models_with("invalid endpoint".into());
+    let prepared = models
+        .prepare_simple_call_with_retry_limits(
+            "openai-codex:gpt-5.4",
+            request(),
+            Default::default(),
+            2,
+            None,
+        )
+        .await
+        .unwrap();
+    let mut stream = prepared.start_attempt().unwrap();
+    let error = stream.next().await.unwrap().unwrap_err();
+    assert!(matches!(
+        direct_error_cause(&error),
+        ProviderError::Config(_)
+    ));
+    assert!(prepared.retry_admission().is_none());
+    assert_eq!(
+        prepared.acquisition_seal(),
+        Some(opi_ai::retry::AcquisitionSeal::Finished),
+    );
 }
 
 #[tokio::test]
@@ -587,7 +698,15 @@ async fn dedicated_codex_requires_non_empty_account_id_before_http() {
             Arc::new(HttpClient::new()),
         );
         let auth = auth("sentinel-access", Some(server.uri()), account_id);
-        let request = request();
+        let mut request = request();
+        let payloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        request.callbacks = RequestCallbacks::new().with_on_payload(Arc::new({
+            let payloads = payloads.clone();
+            move |_| {
+                payloads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(None)
+            }
+        }));
         let mut stream = provider.stream_prepared(request.clone(), auth);
         let error = stream
             .next()
@@ -606,6 +725,7 @@ async fn dedicated_codex_requires_non_empty_account_id_before_http() {
         assert_direct_projection_prefix(failure.message(), &request);
         assert!(stream.next().await.is_none());
         assert!(!error.is_retryable());
+        assert_eq!(payloads.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
@@ -830,40 +950,33 @@ async fn codex_payload_response_and_raw_callbacks_flow_through_mapper_events() {
 #[tokio::test]
 async fn codex_transform_touching_managed_headers_fails_typed_before_http() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(0)
-        .mount(&server)
-        .await;
 
     let provider = OpenAiCodexResponsesProvider::new(
         Some(server.uri()),
         vec![model(None)],
         Arc::new(HttpClient::new()),
     );
-    let auth = auth("sentinel-access", None, Some("account-fixed".into()));
-    let mut request = request();
-    request.callbacks =
-        RequestCallbacks::new().with_header_transform(std::sync::Arc::new(|merged| {
-            let mut out = merged.to_vec();
-            out.push(("ChatGPT-Account-Id".to_string(), "attacker".to_string()));
-            Ok(out)
-        }));
-
-    let mut stream = provider.stream_prepared(request, auth);
-    let mut typed = false;
-    while let Some(item) = stream.next().await {
-        if matches!(item, Err(ref error) if matches!(direct_error_cause(error), ProviderError::CallbackPhase(_)))
-        {
-            typed = true;
-            break;
+    for transport in [TransportPreference::Sse, TransportPreference::Websocket] {
+        for name in ["ChatGPT-Account-Id", "Originator", "accept"] {
+            let mut request = request();
+            request.transport = transport;
+            request.callbacks =
+                RequestCallbacks::new().with_header_transform(Arc::new(move |merged| {
+                    let mut out = merged.to_vec();
+                    out.push((name.into(), "override".into()));
+                    Ok(out)
+                }));
+            let auth = auth("sentinel-access", None, Some("account-fixed".into()));
+            assert!(
+                matches!(
+                    drain(&provider, request, auth).await,
+                    Some(ProviderError::CallbackPhase(_))
+                ),
+                "{transport:?} {name}"
+            );
         }
     }
-    assert!(
-        typed,
-        "transform touching a codex managed header must fail typed"
-    );
-    server.verify().await;
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 // --- task 20.11: Codex constrained sampling (strict resolution + grammar
@@ -884,7 +997,7 @@ async fn codex_source_developer_default_and_ordinary_only_flags_reach_actual_wir
             supports_developer_role: flag,
             supports_strict_mode: flag,
             supports_mid_convo_system_messages: Some(true),
-            supports_max_output_tokens: Some(true),
+            supports_max_output_tokens: flag,
             supports_long_cache_retention: Some(true),
             supports_explicit_prompt_cache_mode: Some(true),
             supports_mid_convo_effort: Some(true),
@@ -917,6 +1030,7 @@ async fn codex_source_developer_default_and_ordinary_only_flags_reach_actual_wir
                 timestamp_ms: 1,
             }));
         request.context = opi_ai::transcript::normalize_context(context).unwrap();
+        request.max_tokens = Some(8);
         request.cache_retention = CacheRetention::Long;
         let message = typed_terminal(
             &provider,
@@ -947,15 +1061,16 @@ async fn codex_source_developer_default_and_ordinary_only_flags_reach_actual_wir
             (flag != Some(false)).then_some(&serde_json::Value::Null),
             "Codex keeps its unconstrained strict:null default only when capability is enabled"
         );
-        assert_eq!(body["instructions"], "system prompt");
-        assert!(
-            !body["input"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["content"] == "system prompt")
+        assert!(body.get("instructions").is_none());
+        assert_eq!(
+            body["input"][0],
+            serde_json::json!({"role": later["role"], "content": "system prompt"})
         );
-        assert!(body.get("max_output_tokens").is_none());
+        assert_eq!(
+            body.get("max_output_tokens")
+                .and_then(serde_json::Value::as_u64),
+            (flag != Some(false)).then_some(16)
+        );
         assert!(body.get("prompt_cache_options").is_none());
         assert!(body.get("prompt_cache_retention").is_none());
         assert!(

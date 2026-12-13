@@ -64,9 +64,8 @@ pub(crate) fn is_js_integer(value: &Value) -> bool {
         .is_some_and(|n| n.is_finite() && n.fract() == 0.0)
 }
 
-/// Checks one `type` keyword name against an instance. Unknown names are
-/// always-`true` leaves in the upstream engine; names that can never describe
-/// a JSON value (`bigint`, `function`, ...) are always false for JSON input.
+/// Checks one `type` name against an instance. Pi's type mask only includes
+/// recognized names, and host types such as `bigint` cannot match a JSON value.
 pub(crate) fn type_matches(name: &str, value: &Value) -> bool {
     match name {
         "object" => value.is_object(),
@@ -76,12 +75,7 @@ pub(crate) fn type_matches(name: &str, value: &Value) -> bool {
         "number" => value.is_number(),
         "null" => value.is_null(),
         "string" => value.is_string(),
-        // xschema names and unknown names: the upstream `CheckTypeName`
-        // returns `true` for unrecognized names; JSON instances can never be
-        // bigint/constructor/function/symbol/undefined/void, so those names
-        // are always false here.
-        "bigint" | "constructor" | "function" | "symbol" | "undefined" | "void" => false,
-        _ => true,
+        _ => false,
     }
 }
 
@@ -123,21 +117,92 @@ pub(crate) fn number_cmp(left: &Number, right: &Number) -> Option<Ordering> {
 /// distinct from neighboring integers and rounded floats. `-0.0` equals `0.0`
 /// (`===` semantics, not `Object.is`).
 pub(crate) fn js_deep_equal(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Number(a), Value::Number(b)) => number_cmp(a, b) == Some(Ordering::Equal),
-        (Value::String(a), Value::String(b)) => a == b,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Null, Value::Null) => true,
-        (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| js_deep_equal(x, y))
+    let mut pending = Vec::new();
+    let mut pair = (left, right);
+    loop {
+        match pair {
+            (Value::Number(a), Value::Number(b)) if number_cmp(a, b) == Some(Ordering::Equal) => {}
+            (Value::String(a), Value::String(b)) if a == b => {}
+            (Value::Bool(a), Value::Bool(b)) if a == b => {}
+            (Value::Null, Value::Null) => {}
+            (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+                pending.extend(a.iter().zip(b).rev());
+            }
+            (Value::Object(a), Value::Object(b)) if a.len() == b.len() => {
+                for (key, value) in a.iter().rev() {
+                    let Some(other) = b.get(key) else {
+                        return false;
+                    };
+                    pending.push((value, other));
+                }
+            }
+            _ => return false,
         }
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(key, x)| b.get(key).is_some_and(|y| js_deep_equal(x, y)))
-        }
-        _ => false,
+        let Some(next) = pending.pop() else {
+            return true;
+        };
+        pair = next;
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum JsonRendering {
+    SchemaLiteral,
+    CoercionKey,
+}
+
+/// Render nested values without using the call stack. A literal uses JS
+/// key order and float spelling. A coercion key preserves the native order
+/// and number representation so a memo hit can reuse the actual result.
+pub(crate) fn render_json(value: &Value, rendering: JsonRendering) -> String {
+    enum Token<'a> {
+        Value(&'a Value),
+        Key(&'a str),
+        Punctuation(char),
+    }
+
+    let mut output = String::new();
+    let mut work = vec![Token::Value(value)];
+    while let Some(token) = work.pop() {
+        match token {
+            Token::Value(Value::Array(items)) => {
+                output.push('[');
+                work.push(Token::Punctuation(']'));
+                for (index, item) in items.iter().enumerate().rev() {
+                    work.push(Token::Value(item));
+                    if index != 0 {
+                        work.push(Token::Punctuation(','));
+                    }
+                }
+            }
+            Token::Value(Value::Object(fields)) => {
+                output.push('{');
+                work.push(Token::Punctuation('}'));
+                let keys = match rendering {
+                    JsonRendering::SchemaLiteral => js_keys(fields),
+                    JsonRendering::CoercionKey => fields.keys().map(String::as_str).collect(),
+                };
+                for (index, key) in keys.into_iter().enumerate().rev() {
+                    work.push(Token::Value(&fields[key]));
+                    work.push(Token::Punctuation(':'));
+                    work.push(Token::Key(key));
+                    if index != 0 {
+                        work.push(Token::Punctuation(','));
+                    }
+                }
+            }
+            Token::Value(Value::Number(number)) => match rendering {
+                JsonRendering::SchemaLiteral => {
+                    output.push_str(&super::ecma_number::json_number_to_string(number));
+                }
+                JsonRendering::CoercionKey => output.push_str(&number.to_string()),
+            },
+            Token::Value(value) => output.push_str(&value.to_string()),
+            Token::Key(key) => output.push_str(&serde_json::to_string(key).expect("JSON key")),
+            Token::Punctuation(ch) => output.push(ch),
+        }
+    }
+    output
 }
 
 #[cfg(test)]
@@ -228,8 +293,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_type_names_are_true_leaves() {
-        assert!(type_matches("anything", &json!(1)));
+    fn unknown_type_names_match_no_json_value() {
+        assert!(!type_matches("anything", &json!(1)));
         assert!(!type_matches("bigint", &json!(1)));
     }
 }

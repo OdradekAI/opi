@@ -152,7 +152,7 @@ fn event_view(event: &AssistantStreamEvent) -> Value {
             Some(*content_index),
             Some(delta),
             None,
-            partial,
+            partial.as_ref(),
         ),
         ToolCallEnd {
             content_index,

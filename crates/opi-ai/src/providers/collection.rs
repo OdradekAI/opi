@@ -3,7 +3,7 @@
 //! Turns the [`crate::providers`] profile table plus the bundled
 //! [`Catalog`] into registered providers on an existing [`Models`]
 //! collection. Mapped profiles assemble multiple per-wire routes. Radius
-//! installs its Pi Messages route even when its model catalog is empty. Canonical ids
+//! installs its Pi Messages and Pi Decision routes before refreshing its catalog. Canonical ids
 //! replace the legacy opi ids (`gemini`, `vertex`, `bedrock`,
 //! `openai-responses`): nothing here registers a permanent alias. Source-backed
 //! profiles remain registered while credentials and dynamic endpoint inputs
@@ -16,9 +16,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::auth::aws::proxy::BedrockProxy;
 use crate::auth::{AuthContext, AuthProvenanceSource, AuthResolver, AuthScheme, ResolvedAuth};
-use crate::catalog::{Catalog, CatalogModel, CatalogOperation};
-use crate::classifier::ClassifierModelRecord;
+use crate::catalog::{AuthenticatedCatalog, Catalog, CatalogModel, CatalogOperation};
+use crate::classifier::{ClassifierModelRecord, PI_DECISION_ID};
 use crate::http::HttpClient;
 use crate::images::{ImageCostRates, ImageModelRecord, ImageOutputModality};
 use crate::models::{AuthDescriptor, CompatMetadata, Models};
@@ -30,7 +31,7 @@ use crate::provider::{
     EventStream, ModelInfo as ProviderModelInfo, Provider, ProviderError, Request,
 };
 use crate::providers::azure_openai::AzureCatalogProvider;
-use crate::providers::pi_messages::{BASE_URL as RADIUS_BASE_URL, RadiusCatalog};
+use crate::providers::pi_messages::{BASE_URL as RADIUS_BASE_URL, RadiusGateway};
 use crate::providers::{
     BuiltinEndpoint, BuiltinProviderProfile, builtin_provider_profiles, catalog_routes,
 };
@@ -239,21 +240,19 @@ impl CanonicalRoute {
             .find(|model| model.id == id)
             .map(|model| model.wire_api)
     }
-    fn rewrite_model_spec(&self, mut request: Request) -> Request {
+    fn rewrite_model_spec(&self, mut request: Request, wire: Option<WireApi>) -> Request {
         if self.builtin_auth
             && matches!(self.id.as_str(), "opencode" | "opencode-go")
-            && !request
-                .extra_headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("x-opencode-session"))
-            && let Some(session) = request
-                .session_id
-                .as_ref()
-                .filter(|session| !session.is_empty())
+            && matches!(
+                wire,
+                Some(
+                    WireApi::AnthropicMessages
+                        | WireApi::OpenAiCompletions
+                        | WireApi::GoogleGenerativeAi
+                )
+            )
         {
-            request
-                .extra_headers
-                .push(("x-opencode-session".into(), session.clone()));
+            request.callbacks = request.callbacks.for_opencode_factory();
         }
         let canonical_prefix = format!("{}:", self.id);
         if let Some(rest) = request.model.strip_prefix(&canonical_prefix) {
@@ -269,6 +268,25 @@ impl Provider for CanonicalRoute {
         model: &mut ModelInfo,
         auth: &mut ResolvedAuth,
     ) -> Result<Option<Arc<dyn Provider>>, ProviderError> {
+        if self.builtin_auth
+            && model.base_url.is_none()
+            && crate::providers::builtin_profile(&self.id)
+                .is_some_and(|profile| profile.endpoint == BuiltinEndpoint::PerModelBaseUrl)
+        {
+            let base = self
+                .models
+                .iter()
+                .find(|known| known.id == model.id)
+                .and_then(|known| known.base_url.as_deref())
+                .or_else(|| {
+                    let (first, rest) = self.models.split_first()?;
+                    first.base_url.as_deref().filter(|base| {
+                        rest.iter()
+                            .all(|model| model.base_url.as_deref() == Some(base))
+                    })
+                });
+            model.base_url = base.map(str::to_owned);
+        }
         *auth = self.wire_auth(Some(model.wire_api), auth.clone());
         Ok(self.inner.prepare_model_call(model, auth)?.map(|inner| {
             Arc::new(Self {
@@ -287,6 +305,12 @@ impl Provider for CanonicalRoute {
     ) -> Result<(), ProviderError> {
         self.inner.validate_simple_options(model, options)
     }
+    fn prepare_simple_request(&self, model: &ProviderModelInfo, request: &mut Request) {
+        self.inner.prepare_simple_request(model, request);
+    }
+    fn skips_shared_request_preparation(&self, model: &ProviderModelInfo) -> bool {
+        self.inner.skips_shared_request_preparation(model)
+    }
     fn id(&self) -> &str {
         &self.id
     }
@@ -294,8 +318,9 @@ impl Provider for CanonicalRoute {
         &self.models
     }
     fn stream_prepared(&self, request: Request, auth: ResolvedAuth) -> EventStream {
-        let auth = self.wire_auth(self.request_wire(&request), auth);
-        let request = self.rewrite_model_spec(request);
+        let wire = self.request_wire(&request);
+        let auth = self.wire_auth(wire, auth);
+        let request = self.rewrite_model_spec(request, wire);
         self.inner.stream_prepared(request, auth)
     }
     fn stream_attempt(
@@ -304,8 +329,9 @@ impl Provider for CanonicalRoute {
         auth: ResolvedAuth,
         attempt: crate::provider::AttemptContext,
     ) -> EventStream {
-        let auth = self.wire_auth(self.request_wire(&request), auth);
-        let request = self.rewrite_model_spec(request);
+        let wire = self.request_wire(&request);
+        let auth = self.wire_auth(wire, auth);
+        let request = self.rewrite_model_spec(request, wire);
         self.inner.stream_attempt(request, auth, attempt)
     }
     fn stream_resource_attempt(
@@ -315,8 +341,9 @@ impl Provider for CanonicalRoute {
         attempt: crate::provider::AttemptContext,
         resources: Option<crate::codex_resources::CallResourceLease>,
     ) -> EventStream {
-        let auth = self.wire_auth(self.request_wire(&request), auth);
-        let request = self.rewrite_model_spec(request);
+        let wire = self.request_wire(&request);
+        let auth = self.wire_auth(wire, auth);
+        let request = self.rewrite_model_spec(request, wire);
         self.inner
             .stream_resource_attempt(request, auth, attempt, resources)
     }
@@ -329,13 +356,24 @@ impl Provider for CanonicalRoute {
         attempt: crate::provider::AttemptContext,
         resources: Option<crate::codex_resources::CallResourceLease>,
     ) -> EventStream {
-        let auth = self.wire_auth(Some(model.wire_api), auth);
-        let request = self.rewrite_model_spec(request);
+        let wire = Some(model.wire_api);
+        let auth = self.wire_auth(wire, auth);
+        let request = self.rewrite_model_spec(request, wire);
         self.inner
             .stream_model_resource_attempt(model, options, request, auth, attempt, resources)
     }
     fn acquisition_policy_default(&self) -> crate::retry::AcquisitionPolicy {
         self.inner.acquisition_policy_default()
+    }
+    fn resolve_acquisition_policy(&self) -> Result<crate::retry::AcquisitionPolicy, ProviderError> {
+        self.inner.resolve_acquisition_policy()
+    }
+    fn resolve_acquisition_policy_for_call<'a>(
+        &'a self,
+        auth: &'a ResolvedAuth,
+    ) -> crate::credential::BoxAuthFuture<'a, Result<crate::retry::AcquisitionPolicy, ProviderError>>
+    {
+        self.inner.resolve_acquisition_policy_for_call(auth)
     }
     fn session_resources(&self) -> Option<&dyn crate::codex_resources::SessionResourceOwner> {
         self.inner.session_resources()
@@ -379,7 +417,14 @@ pub fn canonical_route(
     }
 }
 
-fn builtin_route(id: &str, models: Vec<ModelInfo>, inner: Box<dyn Provider>) -> Box<dyn Provider> {
+/// Apply the built-in profile's per-wire auth and request policy to a host
+/// assembling a concrete provider route from an effective catalog.
+#[doc(hidden)]
+pub fn builtin_route(
+    id: &str,
+    models: Vec<ModelInfo>,
+    inner: Box<dyn Provider>,
+) -> Box<dyn Provider> {
     Box::new(CanonicalRoute {
         id: id.into(),
         models,
@@ -581,9 +626,15 @@ pub fn register_builtin(
     client: Arc<HttpClient>,
     overrides: &BuiltinOverrides,
 ) -> Result<BuiltinReport, BuiltinError> {
+    let codex = crate::auth::oauth::codex::CodexOAuthProvider::with_model_transport(&client)
+        .map(Arc::new)
+        .map_err(|error| BuiltinError::Construction {
+            provider: "openai-codex".into(),
+            message: error.to_string(),
+        })?;
     let catalog = Catalog::builtin().map_err(|error| BuiltinError::Catalog(error.to_string()))?;
     let radius = Arc::new(
-        RadiusCatalog::new(
+        RadiusGateway::new(
             overrides
                 .base_urls
                 .get("radius")
@@ -596,37 +647,22 @@ pub fn register_builtin(
         })?,
     );
     let mut report = BuiltinReport::default();
+    let bedrock_proxy = Arc::new(BedrockProxy::new(context.clone(), client.clone()));
 
     for profile in builtin_provider_profiles() {
         if profile.id == "radius" {
-            let baseline = if radius.is_default() {
-                chat_infos(catalog, profile, None)?
-            } else {
-                Vec::new()
-            };
-            let route = radius.route(baseline);
-            let provider = builtin_route(profile.id, provider_models(&route), Box::new(route));
-            register_env_route(
-                models,
-                profile,
-                provider,
-                &context,
-                CompatMetadata {
-                    openai_compatible: true,
-                    profile: Some(profile.name.into()),
-                },
-            )?;
-            models.register_authenticated_catalog(profile.id, radius.clone());
+            register_radius_routes(models, &context, radius.clone(), catalog, profile)?;
+            report.classifier_apis.push(PI_DECISION_ID.into());
             report.registered.push(profile.id.into());
         } else {
             register_chat_profile(
                 models,
                 catalog,
                 profile,
-                &context,
-                &client,
+                (&context, &client),
                 overrides,
                 &mut report,
+                &bedrock_proxy,
             )?;
         }
         // A classifier-only profile may own the provider's default auth
@@ -638,7 +674,8 @@ pub fn register_builtin(
     for profile in builtin_provider_profiles() {
         let flow = models.bind_builtin_oauth_flow(profile.id, || match profile.id {
             "radius" => Some(radius.oauth_flow()),
-            _ => crate::auth::builtin::default_oauth_flow(profile.id),
+            "openai-codex" => Some(codex.clone()),
+            _ => crate::auth::oauth::builtin_oauth_provider(profile.id),
         });
         let factory = match profile.id {
             "google-vertex" => {
@@ -649,7 +686,7 @@ pub fn register_builtin(
                 config.base_url = config
                     .base_url
                     .or_else(|| overrides.base_urls.get(profile.id).cloned());
-                crate::auth::builtin_aws::factory(context.clone(), config)
+                crate::auth::builtin_aws::factory(context.clone(), config, bedrock_proxy.clone())
             }
             _ => crate::auth::builtin::factory(profile, context.clone(), flow),
         };
@@ -658,15 +695,92 @@ pub fn register_builtin(
     Ok(report)
 }
 
+/// Register only the Radius built-in. Hosts using an application-specific
+/// provider collection can restore and refresh Radius without registering
+/// unrelated profiles. Attach the host credential store to `models` for
+/// OAuth, catalog refresh, and account management.
+pub fn register_builtin_radius(
+    models: &mut Models,
+    context: Arc<dyn AuthContext>,
+    radius: Arc<RadiusGateway>,
+) -> Result<(), BuiltinError> {
+    let profile = radius_profile();
+    let catalog = Catalog::builtin().map_err(|error| BuiltinError::Catalog(error.to_string()))?;
+    register_radius_routes(models, &context, radius.clone(), catalog, profile)?;
+    models.mark_builtin_default_auth(profile.id, false);
+    let flow = models.bind_builtin_oauth_flow(profile.id, || Some(radius.oauth_flow()));
+    models.register_builtin_auth_factory(
+        profile.id,
+        crate::auth::builtin::factory(profile, context, flow),
+    );
+    Ok(())
+}
+
+fn radius_profile() -> &'static BuiltinProviderProfile {
+    builtin_provider_profiles()
+        .iter()
+        .find(|profile| profile.id == "radius")
+        .expect("builtin Radius profile")
+}
+
+/// Create the built-in Radius chat resolver for a host-owned route and store.
+/// Credential selection and rotation match the Radius collection.
+pub fn radius_chat_auth(
+    context: Arc<dyn AuthContext>,
+    store: Arc<dyn crate::CredentialStore>,
+    flow: Arc<dyn crate::auth::OAuthProvider>,
+) -> Arc<dyn AuthResolver> {
+    crate::auth::builtin::factory(radius_profile(), context, None)(Some(store), Some(flow)).chat
+}
+
+fn register_radius_routes(
+    models: &mut Models,
+    context: &Arc<dyn AuthContext>,
+    radius: Arc<RadiusGateway>,
+    catalog: &Catalog,
+    profile: &BuiltinProviderProfile,
+) -> Result<(), BuiltinError> {
+    let baseline = if radius.is_default() {
+        chat_infos(catalog, profile, None)?
+    } else {
+        Vec::new()
+    };
+    let route = radius.chat_provider(baseline);
+    let provider = builtin_route(profile.id, provider_models(&route), Box::new(route));
+    register_env_route(
+        models,
+        profile,
+        provider,
+        context,
+        CompatMetadata {
+            openai_compatible: true,
+            profile: Some(profile.name.into()),
+        },
+    )?;
+    let decision = crate::api::pi_decision::PiDecisionApi::new(
+        radius.http_client().clone(),
+        radius.classifier_registration_record(),
+    )
+    .bound_to_gateway(radius.scope());
+    models.register_authenticated_catalog(profile.id, radius);
+    register_one_classifier(models, Box::new(decision), profile, context, Vec::new()).map_err(
+        |source| BuiltinError::Registration {
+            provider: profile.id.to_owned(),
+            source,
+        },
+    )
+}
+
 fn register_chat_profile(
     models: &mut Models,
     catalog: &Catalog,
     profile: &BuiltinProviderProfile,
-    context: &Arc<dyn AuthContext>,
-    client: &Arc<HttpClient>,
+    host: (&Arc<dyn AuthContext>, &Arc<HttpClient>),
     overrides: &BuiltinOverrides,
     report: &mut BuiltinReport,
+    bedrock_proxy: &Arc<BedrockProxy>,
 ) -> Result<(), BuiltinError> {
+    let (context, client) = host;
     let id = profile.id;
     if profile.classifier_only {
         // typesafe ships only classifiers; the classifier seam registers it.
@@ -706,12 +820,12 @@ fn register_chat_profile(
         }
         BuiltinEndpoint::VertexLocation => {
             let config = overrides.vertex_config();
-            let model_base = overrides.base_urls.get(id).map(String::as_str);
+            let records = chat_infos(catalog, profile, config.base_url.as_deref())?;
             let provider = crate::providers::vertex::VertexProvider::from_models(
                 id,
                 config.project.zip(config.location),
                 config.base_url,
-                chat_infos(catalog, profile, model_base)?,
+                records,
                 Arc::clone(client),
             );
             register_env_route(
@@ -732,7 +846,12 @@ fn register_chat_profile(
                 Arc::clone(client),
                 infos,
             )
-            .with_provider_identity(id);
+            .with_provider_identity(id)
+            .with_builtin_host(
+                context.clone(),
+                bedrock_proxy.clone(),
+                &overrides.aws_auth,
+            );
             let provider = builtin_route(id, provider_models(&provider), Box::new(provider));
             // The lazy source factory below binds the native chain after registration.
             models
@@ -778,7 +897,7 @@ fn register_chat_profile(
                     Arc::clone(client),
                 );
                 Box::new(if copilot {
-                    route.with_copilot_initiator()
+                    route.with_auth_invalid_policy(crate::AuthInvalidPolicy::CredentialManaged)
                 } else {
                     route
                 })
@@ -791,9 +910,10 @@ fn register_chat_profile(
                     headers.clone(),
                     Arc::clone(client),
                     id == "anthropic",
-                );
+                )
+                .with_beta_messages_query();
                 Box::new(if copilot {
-                    route.with_copilot_headers()
+                    route.with_auth_invalid_policy(crate::AuthInvalidPolicy::CredentialManaged)
                 } else {
                     route
                 })
@@ -806,10 +926,12 @@ fn register_chat_profile(
                     subset.clone(),
                     Arc::clone(client),
                 );
-                Box::new(if copilot {
-                    route.with_copilot_headers()
-                } else {
-                    route
+                Box::new(match id {
+                    "github-copilot" => {
+                        route.with_auth_invalid_policy(crate::AuthInvalidPolicy::CredentialManaged)
+                    }
+                    "opencode" | "opencode-go" => route.with_opencode_session_header(),
+                    _ => route,
                 })
             }
             WireApi::MistralConversations => Box::new(
@@ -970,70 +1092,222 @@ fn register_classifiers(
     for (provider_id, api_id) in catalog_routes::CLASSIFIERS {
         let profile = crate::providers::builtin_profile(provider_id)
             .expect("classifier builtin profile exists");
-        let entries: Vec<&CatalogModel> = catalog
-            .models(provider_id, CatalogOperation::Classifier)
-            .map(|entries| entries.collect())
-            .unwrap_or_default();
-        let Some(first) = entries.first() else {
-            continue;
-        };
-        let make_record = |entry: &CatalogModel| {
-            let mut record = classifier_record(entry)?;
-            if let Some(base) = overrides.base_urls.get(*provider_id) {
-                record.base_url = base.clone();
+        let mut records = classifier_records(catalog, provider_id, api_id)?;
+        if let Some(base) = overrides.base_urls.get(*provider_id) {
+            for record in &mut records {
+                record.base_url.clone_from(base);
             }
-            Ok::<_, BuiltinError>(record)
-        };
-        let record = make_record(first)?;
-        let http = client.as_ref().clone();
-        let api_id_owned = (*api_id).to_owned();
-        let result = match *api_id {
-            "typesafe-system-one" => register_one_classifier(
-                models,
-                Box::new(crate::api::system_one::TypesafeSystemOneApi::new(
-                    http,
-                    record.clone(),
+        }
+        let (resolver, source) = builtin_classifier_auth(profile, context);
+        if install_builtin_classifier(models, client, records, (resolver, Some(source)))? {
+            models.mark_builtin_classifier_auth(provider_id, &crate::types::ApiId::new(*api_id));
+            report.classifier_apis.push((*api_id).into());
+        }
+    }
+    Ok(())
+}
+
+fn classifier_records(
+    catalog: &Catalog,
+    provider: &str,
+    api: &str,
+) -> Result<Vec<ClassifierModelRecord>, BuiltinError> {
+    catalog
+        .models(provider, CatalogOperation::Classifier)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.api == api)
+        .map(classifier_record)
+        .collect()
+}
+
+fn install_builtin_classifier(
+    models: &mut Models,
+    client: &HttpClient,
+    records: Vec<ClassifierModelRecord>,
+    (resolver, source): (Arc<dyn AuthResolver>, Option<AuthProvenanceSource>),
+) -> Result<bool, BuiltinError> {
+    let Some(record) = records.first().cloned() else {
+        return Ok(false);
+    };
+    let provider = record.provider_id.clone();
+    let copilot_v1 = provider == "github-copilot";
+    let http = client.clone();
+    let result = match record.api.as_str() {
+        "typesafe-system-one" => models
+            .install_classifier_api(
+                Arc::new(crate::api::system_one::TypesafeSystemOneApi::new(http, record)),
+                resolver, source, records, copilot_v1,
+            )
+            .map(|_| ()),
+        "openai-decisions" => models
+            .install_classifier_api(
+                Arc::new(crate::api::openai_decisions::OpenAiDecisionsApi::new(http, record)),
+                resolver, source, records, copilot_v1,
+            )
+            .map(|_| ()),
+        "cloudflare-workers-ai-system-one" => models
+            .install_classifier_api(
+                Arc::new(crate::api::cloudflare_workers_ai_system_one::CloudflareWorkersAiSystemOneApi::new(
+                    http, record,
                 )),
-                profile,
-                context,
-                record,
-            ),
-            "openai-decisions" => register_one_classifier(
-                models,
-                Box::new(crate::api::openai_decisions::OpenAiDecisionsApi::new(
-                    http,
-                    record.clone(),
-                )),
-                profile,
-                context,
-                record,
-            ),
-            _ => register_one_classifier(
-                models,
-                Box::new(
-                    crate::api::cloudflare_workers_ai_system_one::CloudflareWorkersAiSystemOneApi::new(
-                        http,
-                        record.clone(),
-                    ),
-                ),
-                profile,
-                context,
-                record,
-            ),
-        };
-        result.map_err(|source| BuiltinError::Registration {
-            provider: (*provider_id).to_owned(),
+                resolver, source, records, copilot_v1,
+            )
+            .map(|_| ()),
+        _ => unreachable!("classifier route comes from the built-in catalog route table"),
+    };
+    result.map_err(|source| BuiltinError::Registration { provider, source })?;
+    Ok(true)
+}
+
+/// Host configuration for one provider's builtin classifier routes.
+#[derive(Default)]
+pub struct ClassifierRouteConfig<'a> {
+    /// An explicit override for the model's published API base.
+    pub base_url: Option<&'a str>,
+    /// The host's API-key environment variable override.
+    pub api_key_env: Option<&'a str>,
+    /// Host defaults merged with the catalog's model headers.
+    pub headers: &'a [(String, String)],
+}
+
+/// Install one provider's builtin classifier catalog and adapters using the
+/// host's store and HTTP client, without replacing its chat or image routes.
+/// Copilot and Radius use their account- and gateway-specific registration
+/// functions.
+pub fn register_host_classifiers(
+    models: &mut Models,
+    client: &HttpClient,
+    store: Arc<dyn crate::CredentialStore>,
+    provider: &str,
+    config: ClassifierRouteConfig<'_>,
+) -> Result<(), BuiltinError> {
+    if provider == "github-copilot" {
+        return Ok(());
+    }
+    let Some(profile) = crate::providers::builtin_profile(provider) else {
+        return Ok(());
+    };
+    let catalog = Catalog::builtin().map_err(|error| BuiltinError::Catalog(error.to_string()))?;
+    let resolver = crate::auth::builtin::host_classifier(
+        profile,
+        models.auth_context().clone(),
+        store,
+        crate::auth::oauth::builtin_oauth_provider(provider),
+        config.api_key_env,
+    );
+    for (_, api) in catalog_routes::CLASSIFIERS
+        .iter()
+        .filter(|(id, _)| *id == provider)
+    {
+        let mut records = classifier_records(catalog, provider, api)?;
+        for record in &mut records {
+            if let Some(base) = config.base_url {
+                record.base_url = base.to_owned();
+            }
+            record.headers.extend(
+                config
+                    .headers
+                    .iter()
+                    .map(|(name, value)| (name.clone(), Some(value.clone()))),
+            );
+        }
+        install_builtin_classifier(models, client, records, (resolver.clone(), None))?;
+    }
+    Ok(())
+}
+
+/// Install classifiers from a host's restored Radius directory on its validated
+/// gateway. The same gateway owns the OAuth flow and bounds model dispatch.
+pub fn register_radius_classifiers(
+    models: &mut Models,
+    gateway: &RadiusGateway,
+    store: Arc<dyn crate::CredentialStore>,
+    cached: &[crate::catalog::CatalogRecord],
+) -> Result<(), BuiltinError> {
+    let records = cached
+        .iter()
+        .filter_map(|row| {
+            let crate::catalog::CatalogRecord::Classifier(record) = row else {
+                return None;
+            };
+            (record.provider_id == "radius"
+                && record.api.as_str() == PI_DECISION_ID
+                && gateway.owns_url(&record.base_url))
+            .then(|| record.clone())
+        })
+        .collect::<Vec<_>>();
+    if records.is_empty() {
+        return Ok(());
+    }
+    let resolver = crate::auth::builtin::host_classifier(
+        radius_profile(),
+        models.auth_context().clone(),
+        store,
+        Some(gateway.oauth_flow()),
+        None,
+    );
+    let api = crate::api::pi_decision::PiDecisionApi::new(
+        gateway.http_client().clone(),
+        gateway.classifier_registration_record(),
+    )
+    .bound_to_gateway(gateway.scope());
+    models
+        .install_classifier_api(Arc::new(api), resolver, None, records, false)
+        .map_err(|source| BuiltinError::Registration {
+            provider: "radius".into(),
             source,
         })?;
-        for extra in entries.iter().skip(1) {
-            models
-                .register_classifier_model_record(make_record(extra)?)
-                .map_err(|error| BuiltinError::Construction {
-                    provider: (*provider_id).to_owned(),
-                    message: error.to_string(),
-                })?;
+    Ok(())
+}
+
+/// Install the two published Copilot classifier routes in an existing collection
+/// using the host's account resolver. Chat routes and the credential store are
+/// supplied separately by the host. The host owns account-aware discovery.
+///
+/// Pass the records of an already validated, visible provider shard. Only
+/// classifier rows for Copilot on its two known APIs are admitted. Cached
+/// metadata can add a model or update its metadata while the local protocol,
+/// fallback endpoint, and headers remain authoritative.
+pub fn register_copilot_classifiers(
+    models: &mut Models,
+    client: &HttpClient,
+    resolver: Arc<dyn AuthResolver>,
+    cached: &[crate::catalog::CatalogRecord],
+) -> Result<(), BuiltinError> {
+    const PROVIDER: &str = "github-copilot";
+    let catalog = Catalog::builtin().map_err(|error| BuiltinError::Catalog(error.to_string()))?;
+    for (provider, api) in catalog_routes::CLASSIFIERS {
+        if *provider != PROVIDER {
+            continue;
         }
-        report.classifier_apis.push(api_id_owned);
+        let mut records = classifier_records(catalog, provider, api)?;
+        let Some(route) = records.first().cloned() else {
+            continue;
+        };
+        for cached in cached {
+            let crate::catalog::CatalogRecord::Classifier(update) = cached else {
+                continue;
+            };
+            if update.provider_id != PROVIDER || update.api != route.api {
+                continue;
+            }
+            let local = catalog.model(PROVIDER, CatalogOperation::Classifier, &update.id);
+            if local.is_some_and(|local| local.api != *api) {
+                continue;
+            }
+            let existing = records.iter().position(|model| model.id == update.id);
+            let mut model = update.clone();
+            let local = existing.map_or(&route, |index| &records[index]);
+            model.base_url.clone_from(&local.base_url);
+            model.headers.clone_from(&local.headers);
+            if let Some(index) = existing {
+                records[index] = model;
+            } else {
+                records.push(model);
+            }
+        }
+        install_builtin_classifier(models, client, records, (resolver.clone(), None))?;
     }
     Ok(())
 }
@@ -1044,12 +1318,22 @@ fn register_one_classifier<O: Send + 'static>(
     api: Box<dyn crate::api::ClassifierApi<O>>,
     profile: &BuiltinProviderProfile,
     context: &Arc<dyn AuthContext>,
-    _record: ClassifierModelRecord,
+    records: Vec<ClassifierModelRecord>,
 ) -> Result<(), RegistrationError> {
     let provider_id = api.provider_id().to_owned();
     let api_id = api.api_id().clone();
     let api: Arc<dyn crate::api::ClassifierApi<O>> = Arc::from(api);
-    let (resolver, source) = match profile.api_key_env {
+    let (resolver, source) = builtin_classifier_auth(profile, context);
+    models.install_classifier_api(api, resolver, Some(source), records, false)?;
+    models.mark_builtin_classifier_auth(&provider_id, &api_id);
+    Ok(())
+}
+
+fn builtin_classifier_auth(
+    profile: &BuiltinProviderProfile,
+    context: &Arc<dyn AuthContext>,
+) -> (Arc<dyn AuthResolver>, AuthProvenanceSource) {
+    match profile.api_key_env {
         Some(env_var) => (
             Arc::new(BuiltinEnvAuthResolver::new(
                 Arc::clone(context),
@@ -1067,10 +1351,7 @@ fn register_one_classifier<O: Send + 'static>(
             )) as Arc<dyn AuthResolver>,
             AuthProvenanceSource::Static,
         ),
-    };
-    models.register_classifier_api(api, resolver, source)?;
-    models.mark_builtin_classifier_auth(&provider_id, &api_id);
-    Ok(())
+    }
 }
 
 fn register_images(
@@ -1085,53 +1366,81 @@ fn register_images(
     let Some(profile) = crate::providers::builtin_profile(provider_id) else {
         return Ok(());
     };
-    let entries: Vec<&CatalogModel> = catalog
-        .models(provider_id, CatalogOperation::Image)
-        .map(|entries| entries.collect())
-        .unwrap_or_default();
-    let Some(first) = entries.first() else {
-        return Ok(());
-    };
-    let make_record = |entry: &CatalogModel| {
-        let mut record = image_record(entry)?;
-        if let Some(base) = overrides.base_urls.get(provider_id) {
-            record.base_url = base.clone();
+    let mut records = openrouter_image_records(catalog)?;
+    if let Some(base) = overrides.base_urls.get(provider_id) {
+        for record in &mut records {
+            record.base_url.clone_from(base);
         }
-        Ok::<_, BuiltinError>(record)
-    };
-    let record = make_record(first)?;
-    let api = Arc::new(crate::api::openrouter_images::OpenRouterImagesApi::new(
-        client.as_ref().clone(),
-        record,
-    ));
+    }
     let resolver = Arc::new(BuiltinEnvAuthResolver::new(
         Arc::clone(context),
         profile.api_key_env.unwrap_or("OPENROUTER_API_KEY"),
         profile.auth_scheme.clone(),
-    )) as Arc<dyn AuthResolver>;
+    ));
+    if install_openrouter_images(
+        models,
+        client,
+        resolver,
+        Some(AuthProvenanceSource::Environment {
+            name: "OPENROUTER_API_KEY".to_owned(),
+        }),
+        records,
+    )? {
+        models.mark_builtin_image_auth(provider_id, &crate::types::ApiId::new(api_id));
+        report.image_apis.push(api_id.into());
+    }
+    Ok(())
+}
+
+fn openrouter_image_records(catalog: &Catalog) -> Result<Vec<ImageModelRecord>, BuiltinError> {
+    catalog
+        .models(catalog_routes::IMAGE.0, CatalogOperation::Image)
+        .into_iter()
+        .flatten()
+        .map(image_record)
+        .collect()
+}
+
+/// Install the bundled OpenRouter image models using a host's transport and
+/// request-time credentials. Chat routes and their auth configuration are untouched.
+pub fn register_openrouter_images(
+    models: &mut Models,
+    client: &HttpClient,
+    resolver: Arc<dyn AuthResolver>,
+    base_url: &str,
+    headers: &[(String, Option<String>)],
+) -> Result<(), BuiltinError> {
+    let catalog = Catalog::builtin().map_err(|error| BuiltinError::Catalog(error.to_string()))?;
+    let mut records = openrouter_image_records(catalog)?;
+    for record in &mut records {
+        record.base_url = base_url.to_owned();
+        record.headers = headers.to_vec();
+    }
+    install_openrouter_images(models, client, resolver, None, records)?;
+    Ok(())
+}
+
+fn install_openrouter_images(
+    models: &mut Models,
+    client: &HttpClient,
+    resolver: Arc<dyn AuthResolver>,
+    source: Option<AuthProvenanceSource>,
+    records: Vec<ImageModelRecord>,
+) -> Result<bool, BuiltinError> {
+    let Some(record) = records.first().cloned() else {
+        return Ok(false);
+    };
+    let api = Arc::new(crate::api::openrouter_images::OpenRouterImagesApi::new(
+        client.clone(),
+        record,
+    ));
     models
-        .register_image_api(
-            api,
-            resolver,
-            AuthProvenanceSource::Environment {
-                name: "OPENROUTER_API_KEY".to_owned(),
-            },
-        )
+        .install_image_api(api, resolver, source, records)
         .map_err(|error| BuiltinError::Construction {
-            provider: provider_id.into(),
+            provider: catalog_routes::IMAGE.0.into(),
             message: error.to_string(),
         })?;
-    models.mark_builtin_image_auth(provider_id, &crate::types::ApiId::new(api_id));
-    for extra in entries.iter().skip(1) {
-        models
-            .register_image_model_record(make_record(extra)?)
-            .map_err(|error| BuiltinError::Construction {
-                provider: provider_id.into(),
-                message: error.to_string(),
-            })?;
-    }
-    report.image_apis.push(api_id.into());
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -1324,11 +1633,7 @@ mod tests {
                     );
                     assert_eq!(
                         model.base_url.as_deref(),
-                        Some(if wire == WireApi::OpenAiCompletions {
-                            "https://scoped-resource.openai.azure.com/openai/v1"
-                        } else {
-                            "https://scoped-resource.openai.azure.com"
-                        }),
+                        Some("https://scoped-resource.openai.azure.com/openai/v1"),
                         "wire={wire}, base={base:?}, model_base={model_base:?}"
                     );
                 }

@@ -532,6 +532,7 @@ fn oauth_cred(access: &str, refresh: &str, base_url: Option<String>) -> OAuthCre
         scopes: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
     }
 }
 
@@ -658,6 +659,7 @@ fn oauth_credential(access: &str, expires_at: Option<OffsetDateTime>) -> Credent
         scopes: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
     }
 }
 
@@ -753,6 +755,7 @@ impl OAuthProvider for MockOAuthProvider {
                 scopes: None,
                 enterprise_domain: None,
                 available_model_ids: None,
+                available_classifier_model_ids: None,
             })
         })
     }
@@ -3599,14 +3602,14 @@ fn registry_debug_does_not_leak_secrets_or_provider_internals() {
 // ===========================================================================
 
 #[test]
-fn registry_with_builtins_registers_anthropic_codex_copilot() {
+fn registry_with_builtins_registers_product_oauth_providers() {
     let registry = OAuthProviderRegistry::registry_with_builtins();
     assert_eq!(
         registry.ids(),
-        vec!["anthropic", "github-copilot", "openai-codex"],
-        "registry_with_builtins must register all three OAuth providers"
+        vec!["anthropic", "github-copilot", "openai-codex", "openrouter"],
+        "registry_with_builtins must register all product OAuth providers"
     );
-    for id in ["anthropic", "github-copilot", "openai-codex"] {
+    for id in ["anthropic", "github-copilot", "openai-codex", "openrouter"] {
         let provider = registry
             .lookup(id)
             .unwrap_or_else(|| panic!("registry_with_builtins missing {id}"));
@@ -3646,6 +3649,7 @@ async fn resolver_read_oauth_base_url_and_presence_reflect_stored_cred() {
         scopes: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
     };
     store.write("github-copilot", &cred).await.unwrap();
     assert!(
@@ -3673,6 +3677,7 @@ async fn resolver_read_oauth_base_url_and_presence_reflect_stored_cred() {
         scopes: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
     };
     store.write("anthropic", &anthropic_cred).await.unwrap();
     assert!(resolver.has_oauth_credential("anthropic").await.unwrap());
@@ -3698,6 +3703,7 @@ async fn openai_codex_resolver_propagates_account_id_without_secret_logging() {
                 scopes: None,
                 enterprise_domain: None,
                 available_model_ids: None,
+                available_classifier_model_ids: None,
             },
         )
         .await
@@ -4660,6 +4666,7 @@ fn stored_oauth(access: &str, refresh: &str, base_url: Option<String>) -> Creden
         scopes: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
     }
 }
 
@@ -5081,6 +5088,66 @@ async fn anthropic_env_oauth_token_precedence_stored_wins_env_fallback() {
         Some("Bearer stored-wins"),
         "stored OAuth cred must take precedence over ANTHROPIC_OAUTH_TOKEN env"
     );
+}
+
+#[tokio::test]
+async fn anthropic_raw_bearer_does_not_use_subscription_beta_and_yields_to_saved_key() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("")
+                .insert_header("content-type", "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+    let (_dir, store, _) = store_with(FakeKeyringBackend::new());
+    let resolver = CredentialResolver::new(
+        store.clone(),
+        Arc::new(|name| match name {
+            "ANTHROPIC_AUTH_TOKEN" => Some("sk-ant-oat01-raw-header".into()),
+            "ANTHROPIC_OAUTH_TOKEN" => Some("subscription-env".into()),
+            "ANTHROPIC_API_KEY" => Some("api-key-env".into()),
+            _ => None,
+        }),
+    );
+    let registry = OAuthProviderRegistry::registry_with_builtins();
+    let model = "anthropic:claude-haiku-4-5-20251001";
+    let mut config = OpiConfig::default();
+    config.defaults.model = model.into();
+    config.providers.anthropic.base_url = Some(server.uri());
+    let provider = build_provider_with_oauth(&config, &resolver, &registry)
+        .await
+        .unwrap();
+    let collection = dispatch_collection(provider, "anthropic", &config, resolver, &registry);
+    drain_route(&collection, model).await;
+    store
+        .write(
+            "anthropic",
+            &Credential::ApiKey("stored-anthropic-key".into()),
+        )
+        .await
+        .unwrap();
+    drain_route(&collection, model).await;
+
+    let requests = server.received_requests().await.unwrap();
+    let [raw, stored] = requests.as_slice() else {
+        panic!("expected two requests")
+    };
+    assert_eq!(raw.url.path(), "/v1/messages");
+    assert_eq!(raw.url.query(), Some("beta=true"));
+    assert_eq!(
+        raw.headers["authorization"],
+        "Bearer sk-ant-oat01-raw-header"
+    );
+    assert!(
+        raw.headers
+            .get("anthropic-beta")
+            .is_none_or(|value| { !value.to_str().unwrap().contains("oauth-2025-04-20") })
+    );
+    assert!(!raw.headers.contains_key("x-api-key"));
+    assert_eq!(stored.headers["x-api-key"], "stored-anthropic-key");
+    assert!(!stored.headers.contains_key("authorization"));
 }
 
 // ===========================================================================

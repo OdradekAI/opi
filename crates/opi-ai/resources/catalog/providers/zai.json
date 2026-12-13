@@ -15,17 +15,16 @@
       "cacheRead": 0.11,
       "cacheWrite": 0
     },
+    "contextWindow": 204800,
+    "maxTokens": 131072,
     "compat": {
       "supportsStore": false,
-      "supportsDeveloperRole": false,
       "supportsReasoningEffort": false,
       "maxTokensField": "max_tokens",
       "thinkingFormat": "zai",
       "supportsStrictMode": true,
       "zaiToolStream": true
     },
-    "contextWindow": 204800,
-    "maxTokens": 131072,
     "type": "chat"
   },
   {
@@ -44,17 +43,16 @@
       "cacheRead": 0.24,
       "cacheWrite": 0
     },
+    "contextWindow": 200000,
+    "maxTokens": 131072,
     "compat": {
       "supportsStore": false,
-      "supportsDeveloperRole": false,
       "supportsReasoningEffort": false,
       "maxTokensField": "max_tokens",
       "thinkingFormat": "zai",
       "supportsStrictMode": true,
       "zaiToolStream": true
     },
-    "contextWindow": 200000,
-    "maxTokens": 131072,
     "type": "chat"
   },
   {
@@ -64,15 +62,6 @@
     "provider": "zai",
     "baseUrl": "https://api.z.ai/api/coding/paas/v4",
     "reasoning": true,
-    "thinkingLevelMap": {
-      "off": "none",
-      "minimal": null,
-      "low": null,
-      "medium": null,
-      "high": "high",
-      "xhigh": null,
-      "max": "max"
-    },
     "input": [
       "text"
     ],
@@ -82,17 +71,25 @@
       "cacheRead": 0.26,
       "cacheWrite": 0
     },
+    "contextWindow": 1000000,
+    "maxTokens": 131072,
+    "thinkingLevelMap": {
+      "off": "none",
+      "minimal": null,
+      "low": null,
+      "medium": null,
+      "high": "high",
+      "xhigh": null,
+      "max": "max"
+    },
     "compat": {
       "supportsStore": false,
-      "supportsDeveloperRole": false,
       "supportsReasoningEffort": true,
       "maxTokensField": "max_tokens",
       "thinkingFormat": "zai",
       "supportsStrictMode": true,
       "zaiToolStream": true
     },
-    "contextWindow": 1000000,
-    "maxTokens": 131072,
     "type": "chat"
   },
   {
@@ -102,15 +99,6 @@
     "provider": "zai",
     "baseUrl": "https://api.z.ai/api/coding/paas/v4",
     "reasoning": true,
-    "thinkingLevelMap": {
-      "off": "none",
-      "minimal": null,
-      "low": null,
-      "medium": null,
-      "high": "high",
-      "xhigh": null,
-      "max": "max"
-    },
     "input": [
       "text"
     ],
@@ -120,17 +108,25 @@
       "cacheRead": 0,
       "cacheWrite": 0
     },
+    "contextWindow": 1000000,
+    "maxTokens": 131072,
+    "thinkingLevelMap": {
+      "off": "none",
+      "minimal": null,
+      "low": null,
+      "medium": null,
+      "high": "high",
+      "xhigh": null,
+      "max": "max"
+    },
     "compat": {
       "supportsStore": false,
-      "supportsDeveloperRole": false,
       "supportsReasoningEffort": true,
       "maxTokensField": "max_tokens",
       "thinkingFormat": "zai",
       "supportsStrictMode": true,
       "zaiToolStream": true
     },
-    "contextWindow": 1000000,
-    "maxTokens": 131072,
     "type": "chat"
   },
   {
@@ -140,15 +136,6 @@
     "provider": "zai",
     "baseUrl": "https://api.z.ai/api/coding/paas/v4",
     "reasoning": true,
-    "thinkingLevelMap": {
-      "off": null,
-      "minimal": null,
-      "low": "low",
-      "medium": null,
-      "high": "high",
-      "xhigh": null,
-      "max": "max"
-    },
     "input": [
       "text"
     ],
@@ -158,26 +145,8 @@
       "cacheRead": 0.26,
       "cacheWrite": 0
     },
-    "compat": {
-      "supportsStore": false,
-      "supportsDeveloperRole": false,
-      "supportsReasoningEffort": true,
-      "maxTokensField": "max_tokens",
-      "thinkingFormat": "zai",
-      "supportsStrictMode": true,
-      "zaiToolStream": true
-    },
     "contextWindow": 1000000,
     "maxTokens": 131072,
-    "type": "chat"
-  },
-  {
-    "id": "glm-5.3-flash",
-    "name": "GLM-5.3-Flash",
-    "api": "openai-completions",
-    "provider": "zai",
-    "baseUrl": "https://api.z.ai/api/coding/paas/v4",
-    "reasoning": true,
     "thinkingLevelMap": {
       "off": null,
       "minimal": null,
@@ -187,6 +156,23 @@
       "xhigh": null,
       "max": "max"
     },
+    "compat": {
+      "supportsStore": false,
+      "supportsReasoningEffort": true,
+      "maxTokensField": "max_tokens",
+      "thinkingFormat": "zai",
+      "supportsStrictMode": true,
+      "zaiToolStream": true
+    },
+    "type": "chat"
+  },
+  {
+    "id": "glm-5.3-flash",
+    "name": "GLM-5.3-Flash",
+    "api": "openai-completions",
+    "provider": "zai",
+    "baseUrl": "https://api.z.ai/api/coding/paas/v4",
+    "reasoning": true,
     "input": [
       "text",
       "image"
@@ -197,17 +183,25 @@
       "cacheRead": 0.03,
       "cacheWrite": 0
     },
+    "contextWindow": 1000000,
+    "maxTokens": 131072,
+    "thinkingLevelMap": {
+      "off": null,
+      "minimal": null,
+      "low": "low",
+      "medium": null,
+      "high": "high",
+      "xhigh": null,
+      "max": "max"
+    },
     "compat": {
       "supportsStore": false,
-      "supportsDeveloperRole": false,
       "supportsReasoningEffort": true,
       "maxTokensField": "max_tokens",
       "thinkingFormat": "zai",
       "supportsStrictMode": true,
       "zaiToolStream": true
     },
-    "contextWindow": 1000000,
-    "maxTokens": 131072,
     "inputLimits": {
       "images": {
         "resize": {
@@ -227,15 +221,6 @@
     "provider": "zai",
     "baseUrl": "https://api.z.ai/api/coding/paas/v4",
     "reasoning": true,
-    "thinkingLevelMap": {
-      "off": null,
-      "minimal": null,
-      "low": "low",
-      "medium": null,
-      "high": "high",
-      "xhigh": null,
-      "max": "max"
-    },
     "input": [
       "text"
     ],
@@ -245,17 +230,73 @@
       "cacheRead": 0,
       "cacheWrite": 0
     },
+    "contextWindow": 1000000,
+    "maxTokens": 131072,
+    "thinkingLevelMap": {
+      "off": null,
+      "minimal": null,
+      "low": "low",
+      "medium": null,
+      "high": "high",
+      "xhigh": null,
+      "max": "max"
+    },
     "compat": {
       "supportsStore": false,
-      "supportsDeveloperRole": false,
       "supportsReasoningEffort": true,
       "maxTokensField": "max_tokens",
       "thinkingFormat": "zai",
       "supportsStrictMode": true,
       "zaiToolStream": true
     },
+    "type": "chat"
+  },
+  {
+    "id": "glm-5.4",
+    "name": "GLM-5.4",
+    "api": "openai-completions",
+    "provider": "zai",
+    "baseUrl": "https://api.z.ai/api/coding/paas/v4",
+    "reasoning": true,
+    "input": [
+      "text",
+      "image"
+    ],
+    "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0
+    },
     "contextWindow": 1000000,
     "maxTokens": 131072,
+    "thinkingLevelMap": {
+      "off": null,
+      "minimal": null,
+      "low": "low",
+      "medium": null,
+      "high": "high",
+      "xhigh": null,
+      "max": "max"
+    },
+    "compat": {
+      "supportsStore": false,
+      "supportsReasoningEffort": true,
+      "maxTokensField": "max_tokens",
+      "thinkingFormat": "zai",
+      "supportsStrictMode": true,
+      "zaiToolStream": true
+    },
+    "inputLimits": {
+      "images": {
+        "resize": {
+          "maxWidth": 2000,
+          "maxHeight": 2000,
+          "maxBytes": 4718592,
+          "jpegQuality": 80
+        }
+      }
+    },
     "type": "chat"
   }
 ]

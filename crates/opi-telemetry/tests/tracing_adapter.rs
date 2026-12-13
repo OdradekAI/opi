@@ -143,6 +143,55 @@ fn shared_lifecycle_routes_metadata_and_finishes_despite_retained_contexts() {
 }
 
 #[test]
+fn host_can_flush_logical_completion_before_native_close() {
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+
+    let (state, context) = fixture();
+    let owner = context
+        .start_span(SpanOptions::new("buffered request"))
+        .unwrap();
+    let span = owner.span();
+    let kept = owner.context();
+    let path = std::env::temp_dir().join(format!("opi-tracing-{}.json", uuid::Uuid::new_v4()));
+    let mut sink = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    kept.in_scope(|| {
+        span.add_event("before", &Attributes::new()).unwrap();
+        owner.finish(None).unwrap();
+        span.add_event("ignored", &Attributes::new()).unwrap();
+        let state = state.lock().unwrap();
+        assert!(state.closed.is_empty(), "the native scope is still entered");
+        assert_eq!(
+            fs::metadata(&path).unwrap().len(),
+            0,
+            "completion does not flush"
+        );
+        let records: Vec<_> = state
+            .events
+            .iter()
+            .map(|(parent, values)| (*parent, values.0["telemetry.operation"].as_str()))
+            .collect();
+        assert_eq!(records, [(Some(2), "\"event\""), (Some(2), "\"finish\"")]);
+        serde_json::to_writer(&mut sink, &records).unwrap();
+        sink.flush().unwrap();
+        sink.sync_all().unwrap();
+    });
+    assert_eq!(state.lock().unwrap().closed, [2]);
+    drop(context);
+    assert_eq!(state.lock().unwrap().closed, [2, 1]);
+    drop(sink);
+    assert_eq!(
+        serde_json::from_slice::<Vec<(u64, String)>>(&fs::read(&path).unwrap()).unwrap(),
+        [(2, "\"event\"".into()), (2, "\"finish\"".into())]
+    );
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn late_histogram_identity_survives_native_span_id_reuse() {
     let (state, root) = fixture();
     let first = root.start_span(SpanOptions::new("first")).unwrap();

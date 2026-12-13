@@ -27,25 +27,24 @@
 //! Expiry retires the socket and marks the session for SSE. A call that
 //! received a provider event ends with its partial result.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
-use secrecy::ExposeSecret;
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::api::shared::openai_responses::{
     ParsedEvent, ResponsesEvent, ResponsesMapper, ResponsesWireTools, codex_stream_error,
 };
-use crate::auth::{AuthScheme, ResolvedAuth};
 use crate::callbacks::RequestCallbacks;
 use crate::codex_resources::{GenerationGuard, GenerationPhase};
 use crate::http::HttpClient;
 use crate::message::AssistantMessage;
 use crate::provider::{ProviderError, ProviderErrorSummary, TransportPreference};
 use crate::replay::ReplayRoute;
+use crate::retained_sessions::{Clock, RetainedSessions, RetentionTimer};
 use crate::stream::{AssistantStreamEvent, ProducerSnapshot, send_or_cancel};
 use crate::ws::{self, WsUpgradeError};
 
@@ -61,9 +60,14 @@ const OPENAI_BETA_RESPONSES_WEBSOCKETS: &str = "responses_websockets=2026-02-06"
 /// Source-pinned WebSocket connect timeout.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Source-pinned maximum pooled connection age.
-const MAX_CONNECTION_AGE: Duration = Duration::from_secs(55 * 60);
-/// Source-pinned idle lifetime, checked only on the next acquire.
+const MAX_CONNECTION_AGE: Duration = Duration::from_secs(45 * 60);
+/// Source-pinned lifetime of an unused pooled connection.
 const MAX_IDLE_TIME: Duration = Duration::from_secs(5 * 60);
+/// Maximum idle sockets across all sessions and accounts in one namespace.
+const MAX_IDLE_CONNECTIONS: usize = 64;
+const FALLBACK_CAPACITY: usize = 1_024;
+const FALLBACK_BYTES: usize = 1024 * 1024;
+const FALLBACK_TTL: Duration = Duration::from_secs(5 * 60);
 /// Bound work on a peer sending unsolicited frames while idle.
 const MAX_IDLE_MESSAGES: usize = 16;
 /// Budget for the explicit client Close after a completed temporary
@@ -75,10 +79,9 @@ const CONNECTION_LIMIT_CODE: &str = "websocket_connection_limit_reached";
 
 /// Session-scoped pooled WebSocket transport state with continuation state and
 /// the per-session WS→SSE fallback marker.
-#[derive(Default)]
 pub(crate) struct WsTransportState {
-    connections: Mutex<HashMap<(String, String), PoolSlot>>,
-    fallback_sessions: Mutex<HashSet<String>>,
+    connections: Mutex<ConnectionPool>,
+    fallback_sessions: Arc<RetainedSessions<()>>,
     pending_closes: Mutex<PendingCloses>,
     /// Resource generation registry (task 20.17): every WS-family call
     /// registers one generation before wire work; cleanup cutoffs cancel
@@ -86,12 +89,89 @@ pub(crate) struct WsTransportState {
     resources: std::sync::Arc<crate::codex_resources::ResourceRegistry>,
 }
 
+impl Default for WsTransportState {
+    fn default() -> Self {
+        Self {
+            connections: Mutex::default(),
+            fallback_sessions: Arc::new(RetainedSessions::new(
+                FALLBACK_CAPACITY,
+                FALLBACK_BYTES,
+                FALLBACK_TTL,
+                Clock::Tokio,
+            )),
+            pending_closes: Mutex::default(),
+            resources: Arc::default(),
+        }
+    }
+}
+
+type PoolKey = (String, String);
+
+#[derive(Default)]
+struct ConnectionPool {
+    slots: HashMap<PoolKey, PoolSlot>,
+    idle: usize,
+    next_release: u64,
+}
+
+impl ConnectionPool {
+    fn remove(&mut self, key: &PoolKey) -> Option<PoolSlot> {
+        let removed = self.slots.remove(key)?;
+        self.idle -= usize::from(removed.idle.is_some());
+        Some(removed)
+    }
+
+    fn evict_oldest(&mut self) -> Option<(String, Driver)> {
+        if self.idle < MAX_IDLE_CONNECTIONS {
+            return None;
+        }
+        let key = self
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.idle.is_some())
+            .min_by_key(|(_, slot)| slot.release_order)
+            .map(|(key, _)| key.clone())
+            .expect("the idle count tracks pool entries");
+        let driver = self.remove(&key).unwrap().idle.unwrap().driver;
+        Some((key.0, driver))
+    }
+}
+
 type SharedClose = Shared<BoxFuture<'static, Result<(), String>>>;
 
 #[derive(Default)]
 struct PendingCloses {
     next_id: u64,
-    jobs: HashMap<u64, (String, SharedClose)>,
+    jobs: HashMap<u64, PendingClose>,
+}
+
+struct PendingClose {
+    session: String,
+    future: SharedClose,
+    selected_by_cleanup: bool,
+}
+
+impl PendingCloses {
+    fn insert(
+        &mut self,
+        session: String,
+        close: BoxFuture<'static, Result<(), String>>,
+    ) -> CleanupClose {
+        self.next_id += 1;
+        let future = close.shared();
+        self.jobs.insert(
+            self.next_id,
+            PendingClose {
+                session,
+                future: future.clone(),
+                selected_by_cleanup: false,
+            },
+        );
+        CleanupClose {
+            id: self.next_id,
+            future,
+        }
+    }
 }
 
 pub(crate) struct CleanupClose {
@@ -106,32 +186,89 @@ impl CleanupClose {
 }
 
 impl WsTransportState {
+    pub(crate) fn has_cleanup_work(&self) -> bool {
+        // Generation exit follows publishing idle work. Hold the pool lock
+        // while checking pending closes because an idle socket can move
+        // directly from the former to the latter.
+        if self.resources.has_cleanup_work() {
+            return true;
+        }
+        let connections = self.connections.lock().unwrap();
+        !connections.slots.is_empty()
+            || !self.pending_closes.lock().unwrap().jobs.is_empty()
+            || !self.fallback_sessions.is_empty()
+    }
+
     /// Called under the generation cutoff lock. The state retains each Close
     /// separately from its waiters, so dropping one barrier cannot discard
     /// unfinished release or make another session wait for it.
-    pub(crate) fn prepare_cleanup(&self, session: Option<&str>) -> (Vec<CleanupClose>, usize) {
-        let (drivers, cleared) = self.take_cleanup_connections(session);
+    pub(crate) fn prepare_cleanup(
+        &self,
+        session: Option<&str>,
+    ) -> (Vec<CleanupClose>, usize, Option<RetentionTimer>) {
+        let drivers = self.take_cleanup_connections(session);
+        let (cleared, timer) = self.fallback_sessions.cleanup(session);
         let mut pending = self.pending_closes.lock().unwrap();
         for (session, mut driver) in drivers {
-            pending.next_id += 1;
-            let id = pending.next_id;
-            let future = async move { silent_close(&mut driver).await }
-                .boxed()
-                .shared();
-            pending.jobs.insert(id, (session, future));
+            pending.insert(
+                session,
+                async move { silent_close(&mut driver).await }.boxed(),
+            );
         }
         let jobs = pending
             .jobs
-            .iter()
-            .filter(|(_, (stored_session, _))| {
-                session.is_none_or(|target| stored_session == target)
-            })
-            .map(|(&id, (_, future))| CleanupClose {
-                id,
-                future: future.clone(),
+            .iter_mut()
+            .filter(|(_, job)| session.is_none_or(|target| job.session == target))
+            .map(|(&id, job)| {
+                job.selected_by_cleanup = true;
+                CleanupClose {
+                    id,
+                    future: job.future.clone(),
+                }
             })
             .collect();
-        (jobs, cleared)
+        (jobs, cleared, timer)
+    }
+
+    fn expire_idle(&self, key: &PoolKey, marker: &Arc<()>) -> Option<CleanupClose> {
+        let mut connections = self.connections.lock().unwrap();
+        let slot = connections.slots.get(key)?;
+        if !Arc::ptr_eq(&slot.marker, marker) || slot.idle.is_none() {
+            return None;
+        }
+        let PooledConnection { mut driver, .. } = connections.remove(key)?.idle?;
+        // Publish while holding the pool lock so explicit cleanup can see
+        // either the socket or the same Close job. No lock covers network IO.
+        let close = async move {
+            close_idle(&mut driver)
+                .await
+                .map_err(|fault| format!("idle Close handshake unconfirmed: {fault:?}"))
+        };
+        Some(
+            self.pending_closes
+                .lock()
+                .unwrap()
+                .insert(key.0.clone(), close.boxed()),
+        )
+    }
+
+    async fn settle_automatic_close(&self, close: CleanupClose) {
+        let id = close.id;
+        let _ = close.resolve().await;
+        self.finish_automatic_close(id);
+    }
+
+    fn finish_automatic_close(&self, id: u64) {
+        let mut pending = self.pending_closes.lock().unwrap();
+        // A started explicit barrier can be dropped after selecting this
+        // job. Hold its result for retry while releasing the socket itself.
+        if pending
+            .jobs
+            .get(&id)
+            .is_some_and(|job| !job.selected_by_cleanup)
+        {
+            pending.jobs.remove(&id);
+        }
     }
 
     /// Remove completed results only after the whole barrier has awaited its
@@ -144,8 +281,10 @@ impl WsTransportState {
         }
     }
 
-    pub(crate) fn drop_pending_closes(&self) {
+    pub(crate) fn discard_cached_resources(&self) {
+        drop(self.take_cleanup_connections(None));
         self.pending_closes.lock().unwrap().jobs.clear();
+        self.fallback_sessions.cleanup(None);
     }
     pub(crate) fn registry(&self) -> &std::sync::Arc<crate::codex_resources::ResourceRegistry> {
         &self.resources
@@ -153,46 +292,36 @@ impl WsTransportState {
 
     fn remember_fallback(&self, session: &str, lease: &GenerationGuard) -> bool {
         lease
-            .with_live(|| {
-                self.fallback_sessions
-                    .lock()
-                    .unwrap()
-                    .insert(session.to_owned())
-            })
+            .with_live(|| self.fallback_sessions.insert(session.into(), (), 0))
             .is_some()
     }
 
-    /// Remove the pooled connections and sticky fallback markers matched by
-    /// the cleanup selector. Returns the taken drivers (to close) and the
-    /// number of cleared fallback markers. `None` matches everything.
-    pub(crate) fn take_cleanup_connections(
-        &self,
-        session: Option<&str>,
-    ) -> (Vec<(String, Driver)>, usize) {
+    /// Remove the pooled connections matched by the cleanup selector.
+    /// Returns the taken drivers to close. `None` matches everything.
+    fn take_cleanup_connections(&self, session: Option<&str>) -> Vec<(String, Driver)> {
         let mut drivers = Vec::new();
-        {
-            let mut connections = self.connections.lock().unwrap();
-            let matched_keys: Vec<(String, String)> = connections
+        let mut connections = self.connections.lock().unwrap();
+        if let Some(session) = session {
+            let keys: Vec<_> = connections
+                .slots
                 .keys()
-                .filter(|(pooled_session, _)| match session {
-                    Some(target) => pooled_session == target,
-                    None => true,
-                })
+                .filter(|(pooled_session, _)| pooled_session == session)
                 .cloned()
                 .collect();
-            for key in matched_keys {
-                if let Some(slot) = connections.remove(&key)
-                    && let Some(entry) = slot.idle
-                {
+            for key in keys {
+                if let Some(entry) = connections.remove(&key).and_then(|slot| slot.idle) {
                     drivers.push((key.0, entry.driver));
                 }
             }
+        } else {
+            drivers.extend(
+                std::mem::take(&mut connections.slots)
+                    .into_iter()
+                    .filter_map(|((session, _), slot)| Some((session, slot.idle?.driver))),
+            );
+            connections.idle = 0;
         }
-        let cleared = match session {
-            Some(target) => usize::from(self.fallback_sessions.lock().unwrap().remove(target)),
-            None => self.fallback_sessions.lock().unwrap().drain().count(),
-        };
-        (drivers, cleared)
+        drivers
     }
 }
 
@@ -202,42 +331,87 @@ struct PooledConnection {
     compression: bool,
     created_at: tokio::time::Instant,
     released_at: tokio::time::Instant,
+    last_response_id: Option<String>,
     continuation: Option<WsContinuation>,
 }
 
 /// A busy reservation remains visible while its driver is outside the map.
 /// Overlapping calls use temporary connections rather than replacing it.
 struct PoolSlot {
-    marker: std::sync::Arc<()>,
+    marker: Arc<()>,
     idle: Option<PooledConnection>,
+    idle_timer: Option<DropGuard>,
+    release_order: u64,
 }
 
 struct PoolReservation<'a> {
-    connections: &'a Mutex<HashMap<(String, String), PoolSlot>>,
-    key: (String, String),
-    marker: std::sync::Arc<()>,
+    state: &'a Arc<WsTransportState>,
+    key: PoolKey,
+    marker: Arc<()>,
 }
 
 impl PoolReservation<'_> {
-    fn publish(&self, connection: &mut Option<PooledConnection>) -> bool {
-        let mut connections = self.connections.lock().unwrap();
-        if let Some(slot) = connections.get_mut(&self.key)
-            && std::sync::Arc::ptr_eq(&slot.marker, &self.marker)
-        {
-            slot.idle = connection.take();
-            true
-        } else {
-            false
-        }
+    fn publish(&self, connection: &mut Option<PooledConnection>) -> Option<CleanupClose> {
+        let cancel = CancellationToken::new();
+        let (deadline, capacity_close) = {
+            let mut connections = self.state.connections.lock().unwrap();
+            let current = connections.slots.get(&self.key)?;
+            if !Arc::ptr_eq(&current.marker, &self.marker) {
+                return None;
+            }
+            // Publish the victim's Close under the pool lock. A concurrent
+            // explicit cleanup can join this handshake even after eviction.
+            let capacity_close = connections.evict_oldest().map(|(session, mut driver)| {
+                self.state.pending_closes.lock().unwrap().insert(
+                    session,
+                    async move { silent_close(&mut driver).await }.boxed(),
+                )
+            });
+            let release_order = connections.next_release;
+            connections.next_release += 1;
+            connections.idle += 1;
+            let slot = connections.slots.get_mut(&self.key).unwrap();
+            let entry = connection
+                .take()
+                .expect("publish the just-finished connection");
+            let deadline = entry.released_at + MAX_IDLE_TIME;
+            slot.idle = Some(entry);
+            slot.idle_timer = Some(cancel.clone().drop_guard());
+            slot.release_order = release_order;
+            (deadline, capacity_close)
+        };
+        let state = Arc::downgrade(self.state);
+        let key = self.key.clone();
+        let marker = self.marker.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep_until(deadline) => {}
+            }
+            if let Some(close) = state
+                .upgrade()
+                .and_then(|state| state.expire_idle(&key, &marker))
+            {
+                let id = close.id;
+                let _ = close.resolve().await;
+                if let Some(state) = state.upgrade() {
+                    state.finish_automatic_close(id);
+                }
+            }
+        });
+        capacity_close
     }
 }
 
 impl Drop for PoolReservation<'_> {
     fn drop(&mut self) {
-        let mut connections = self.connections.lock().unwrap();
-        if connections.get(&self.key).is_some_and(|slot| {
-            slot.idle.is_none() && std::sync::Arc::ptr_eq(&slot.marker, &self.marker)
-        }) {
+        let mut connections = self.state.connections.lock().unwrap();
+        if connections
+            .slots
+            .get(&self.key)
+            .is_some_and(|slot| slot.idle.is_none() && Arc::ptr_eq(&slot.marker, &self.marker))
+        {
             connections.remove(&self.key);
         }
     }
@@ -257,7 +431,10 @@ pub(crate) enum WsLoopOutcome {
     Done,
     /// Continue on SSE after a pre-event transport failure or exhausted
     /// connection-limit reconnect, with a fixed diagnostic reason.
-    Fallback(&'static str),
+    Fallback {
+        reason: &'static str,
+        start_emitted: bool,
+    },
     /// Typed terminal failure to publish (partial preserved).
     Terminal(ProviderError),
 }
@@ -268,6 +445,7 @@ enum AttemptFlow {
     Reconnect,
     Fallback(&'static str),
     IdleTimeout(Option<ProviderError>),
+    TransportLost(ProviderError),
     Terminal(ProviderError),
 }
 
@@ -279,30 +457,8 @@ struct Acquired<'a> {
     compression: bool,
     created_at: Option<tokio::time::Instant>,
     driver: Driver,
-}
-
-/// Extract the account id and bearer token shared by both transports.
-pub(super) fn bearer_parts(resolved: &ResolvedAuth) -> Result<(String, String), ProviderError> {
-    let account_id = resolved
-        .account_id
-        .as_deref()
-        .filter(|account_id| !account_id.trim().is_empty())
-        .ok_or_else(|| ProviderError::AccountIdMissing {
-            provider_id: PROVIDER_ID.into(),
-        })?
-        .to_owned();
-    let secret = resolved.secret.expose_secret();
-    let bearer = match resolved.scheme {
-        AuthScheme::Bearer => format!("Bearer {secret}"),
-        AuthScheme::ApiKey | AuthScheme::AwsSigV4(_) | AuthScheme::AnthropicFederation => {
-            return Err(ProviderError::Config(
-                ProviderErrorSummary::attested_static(
-                    "OpenAI Codex Responses accepts only Bearer authentication",
-                ),
-            ));
-        }
-    };
-    Ok((account_id, bearer))
+    last_response_id: Option<String>,
+    continuation: Option<WsContinuation>,
 }
 
 fn ws_url(base_url: &str) -> String {
@@ -399,7 +555,9 @@ fn classify_transport_fault(
         return terminal("OpenAI Codex returned malformed streaming data");
     }
     if received_event {
-        terminal("WebSocket transport failed after stream start")
+        AttemptFlow::TransportLost(mapper.failure(ProviderError::StreamError(
+            ProviderErrorSummary::attested_static("WebSocket transport failed after stream start"),
+        )))
     } else {
         AttemptFlow::Fallback(match fault {
             crate::ws::io::Fault::TransportEof | crate::ws::io::Fault::Closed => "transport_eof",
@@ -417,7 +575,7 @@ fn websocket_closed_before_completion(
     mapper: &ResponsesMapper,
 ) -> AttemptFlow {
     if received_event {
-        AttemptFlow::Terminal(mapper.failure(ProviderError::StreamError(
+        AttemptFlow::TransportLost(mapper.failure(ProviderError::StreamError(
             ProviderErrorSummary::attested_static(
                 "WebSocket stream closed before response.completed",
             ),
@@ -497,12 +655,13 @@ fn successful_terminal(message: &AssistantMessage) -> bool {
 /// The bounded WebSocket attempt loop with the SSE handoff decision.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn drive(
-    state: &WsTransportState,
+    state: &Arc<WsTransportState>,
     client: &HttpClient,
     transport: TransportPreference,
     session_key: Option<String>,
     base_url: &str,
-    resolved: &ResolvedAuth,
+    account_id: &str,
+    bearer: &str,
     full_body: serde_json::Value,
     requested_service_tier: Option<crate::stream::ServiceTier>,
     extra_headers: Vec<(String, String)>,
@@ -523,21 +682,20 @@ pub(crate) async fn drive(
     if cancel.is_cancelled() {
         return WsLoopOutcome::Terminal(ProviderError::Cancelled);
     }
-    let (account_id, bearer) = match bearer_parts(resolved) {
-        Ok(parts) => parts,
-        Err(error) => return WsLoopOutcome::Terminal(error),
-    };
     // Per-session sticky fallback: once recorded, later calls in the same
     // session resolve to SSE without touching WebSocket again.
     if let Some(session) = session_key.as_deref()
-        && state.fallback_sessions.lock().unwrap().contains(session)
+        && state.fallback_sessions.contains(session)
     {
-        return WsLoopOutcome::Fallback("session_fallback");
+        return WsLoopOutcome::Fallback {
+            reason: "session_fallback",
+            start_emitted: false,
+        };
     }
 
-    let mut continuation: Option<WsContinuation> = None;
     let mut retried_missing = false;
     let mut retried_limit = false;
+    let mut start_emitted = false;
     let reason = loop {
         // Cutoff forbids late retries: a cancelled generation never starts
         // another attempt.
@@ -549,12 +707,11 @@ pub(crate) async fn drive(
             client,
             transport,
             session_key.as_deref(),
-            &account_id,
-            &bearer,
+            account_id,
+            bearer,
             base_url,
             &full_body,
             requested_service_tier,
-            continuation.as_ref(),
             &extra_headers,
             wire_facts.as_ref(),
             &route,
@@ -564,17 +721,16 @@ pub(crate) async fn drive(
             &callbacks,
             &snapshot,
             &tx,
+            &mut start_emitted,
         )
         .await;
-        match outcome.flow {
+        match outcome {
             AttemptFlowResult::Done => return WsLoopOutcome::Done,
             AttemptFlowResult::RetryFullInput(_error) if !retried_missing => {
                 retried_missing = true;
-                continuation = None;
             }
             AttemptFlowResult::Reconnect if !retried_limit => {
                 retried_limit = true;
-                continuation = outcome.continuation;
             }
             AttemptFlowResult::RetryFullInput(error) => {
                 return WsLoopOutcome::Terminal(error);
@@ -585,19 +741,25 @@ pub(crate) async fn drive(
             AttemptFlowResult::Fallback(reason) => break reason,
             AttemptFlowResult::IdleTimeout(error) => {
                 return error.map_or(
-                    WsLoopOutcome::Fallback("idle_timeout"),
+                    WsLoopOutcome::Fallback {
+                        reason: "idle_timeout",
+                        start_emitted,
+                    },
                     WsLoopOutcome::Terminal,
                 );
             }
-            AttemptFlowResult::Terminal(error) => {
+            AttemptFlowResult::Terminal(
+                error @ (ProviderError::Network(_) | ProviderError::Timeout),
+            )
+            | AttemptFlowResult::TransportLost(error) => {
                 if let Some(session) = session_key.as_deref()
-                    && matches!(error, ProviderError::Network(_) | ProviderError::Timeout)
                     && !state.remember_fallback(session, lease)
                 {
                     return WsLoopOutcome::Terminal(ProviderError::Cancelled);
                 }
                 return WsLoopOutcome::Terminal(error);
             }
+            AttemptFlowResult::Terminal(error) => return WsLoopOutcome::Terminal(error),
         }
     };
     if let Some(session) = session_key.as_deref()
@@ -605,12 +767,10 @@ pub(crate) async fn drive(
     {
         return WsLoopOutcome::Terminal(ProviderError::Cancelled);
     }
-    WsLoopOutcome::Fallback(reason)
-}
-
-struct AttemptOutcome {
-    flow: AttemptFlowResult,
-    continuation: Option<WsContinuation>,
+    WsLoopOutcome::Fallback {
+        reason,
+        start_emitted,
+    }
 }
 
 /// Observe input before any new request can own it. Use the normal frame
@@ -639,8 +799,10 @@ async fn clear_idle_input(
                     }
                 }
                 8 => {
-                    if let Err(detail) = silent_close(driver).await {
-                        lease.record_unconfirmed(detail);
+                    if let Err(fault) = acknowledge_close(driver, &message.payload).await {
+                        lease.record_unconfirmed(format!(
+                            "peer Close handshake unconfirmed: {fault:?}"
+                        ));
                     }
                     return false;
                 }
@@ -658,13 +820,14 @@ enum AttemptFlowResult {
     Reconnect,
     Fallback(&'static str),
     IdleTimeout(Option<ProviderError>),
+    TransportLost(ProviderError),
     Terminal(ProviderError),
 }
 
 /// Acquire or open one WebSocket connection for this call.
 #[allow(clippy::too_many_arguments)]
 async fn acquire<'a>(
-    state: &'a WsTransportState,
+    state: &'a Arc<WsTransportState>,
     client: &HttpClient,
     url: &str,
     headers: &[(String, String)],
@@ -672,51 +835,51 @@ async fn acquire<'a>(
     cancel: &CancellationToken,
     connect_timeout: Option<Duration>,
     lease: &GenerationGuard,
-) -> Result<(Acquired<'a>, Option<WsContinuation>), AttemptFlow> {
+) -> Result<Acquired<'a>, AttemptFlow> {
     let mut previous = None;
-    let reservation = pooled_key.and_then(|(session, account)| {
-        let key = (session.to_owned(), account.to_owned());
-        let mut connections = state.connections.lock().unwrap();
-        if connections
-            .get(&key)
-            .is_some_and(|slot| slot.idle.is_none())
-        {
-            return None;
-        }
-        let marker = std::sync::Arc::new(());
-        previous = connections
-            .insert(
-                key.clone(),
-                PoolSlot {
-                    marker: marker.clone(),
-                    idle: None,
-                },
-            )
-            .and_then(|slot| slot.idle);
-        Some(PoolReservation {
-            connections: &state.connections,
-            key,
-            marker,
+    let reservation = lease
+        .with_live(|| {
+            pooled_key.and_then(|(session, account)| {
+                let key = (session.to_owned(), account.to_owned());
+                let mut connections = state.connections.lock().unwrap();
+                if connections
+                    .slots
+                    .get(&key)
+                    .is_some_and(|slot| slot.idle.is_none())
+                {
+                    return None;
+                }
+                let marker = Arc::new(());
+                previous = connections.remove(&key).and_then(|slot| slot.idle);
+                connections.slots.insert(
+                    key.clone(),
+                    PoolSlot {
+                        marker: marker.clone(),
+                        idle: None,
+                        idle_timer: None,
+                        release_order: 0,
+                    },
+                );
+                Some(PoolReservation { state, key, marker })
+            })
         })
-    });
+        .ok_or(AttemptFlow::Terminal(ProviderError::Cancelled))?;
     if let Some(mut entry) = previous {
         let eligible = entry.endpoint == url
             && entry.created_at.elapsed() < MAX_CONNECTION_AGE
             && entry.released_at.elapsed() < MAX_IDLE_TIME;
         if eligible && clear_idle_input(&mut entry.driver, cancel, lease).await {
-            return Ok((
-                Acquired {
-                    reservation,
-                    created_at: Some(entry.created_at),
-                    driver: entry.driver,
-                    compression: entry.compression,
-                },
-                entry.continuation,
-            ));
+            return Ok(Acquired {
+                reservation,
+                created_at: Some(entry.created_at),
+                driver: entry.driver,
+                compression: entry.compression,
+                last_response_id: entry.last_response_id,
+                continuation: entry.continuation,
+            });
         }
-        // Idle and absolute age are checked only on acquire. Both expiry
-        // and unexpected idle input retire the socket and its continuation before
-        // a replacement sends any data.
+        // Recheck idle expiry in case this acquire won the timer race. Also
+        // reject aged connections and retire old continuation before reuse.
         if !eligible && let Err(detail) = silent_close(&mut entry.driver).await {
             lease.record_unconfirmed(detail);
         }
@@ -769,22 +932,21 @@ async fn acquire<'a>(
             ProviderErrorSummary::attested_static("WebSocket owner initialization failed"),
         ))
     })?;
-    Ok((
-        Acquired {
-            reservation,
-            compression,
-            created_at: Some(tokio::time::Instant::now()),
-            driver,
-        },
-        None,
-    ))
+    Ok(Acquired {
+        reservation,
+        compression,
+        created_at: Some(tokio::time::Instant::now()),
+        driver,
+        last_response_id: None,
+        continuation: None,
+    })
 }
 
 /// One full WebSocket attempt: acquire, delta resolution, `response.create`,
 /// the shared event mapper, completion, continuation publication and release.
 #[allow(clippy::too_many_arguments)]
 async fn attempt(
-    state: &WsTransportState,
+    state: &Arc<WsTransportState>,
     client: &HttpClient,
     transport: TransportPreference,
     session_key: Option<&str>,
@@ -793,7 +955,6 @@ async fn attempt(
     base_url: &str,
     full_body: &serde_json::Value,
     requested_service_tier: Option<crate::stream::ServiceTier>,
-    continuation: Option<&WsContinuation>,
     extra_headers: &[(String, String)],
     wire_facts: Option<&ResponsesWireTools>,
     route: &ReplayRoute,
@@ -803,7 +964,8 @@ async fn attempt(
     callbacks: &RequestCallbacks,
     snapshot: &ProducerSnapshot,
     tx: &tokio::sync::mpsc::Sender<Result<AssistantStreamEvent, ProviderError>>,
-) -> AttemptOutcome {
+    start_emitted: &mut bool,
+) -> AttemptFlowResult {
     let cancel = lease.token();
     let url = ws_url(base_url);
     let websocket_request_id = session_key
@@ -816,7 +978,7 @@ async fn attempt(
     ) && session_key.is_some();
 
     lease.set_phase(GenerationPhase::Connecting);
-    let (mut acquired, pooled_continuation) = match acquire(
+    let mut acquired = match acquire(
         state,
         client,
         &url,
@@ -829,12 +991,7 @@ async fn attempt(
     .await
     {
         Ok(acquired) => acquired,
-        Err(flow) => {
-            return AttemptOutcome {
-                flow: flow.into(),
-                continuation: continuation.cloned(),
-            };
-        }
+        Err(flow) => return flow.into(),
     };
     // The attached WS transport seals generic acquisition. Its own bounded
     // reconnect/full-input/fallback branches retain their separate budgets.
@@ -844,13 +1001,10 @@ async fn attempt(
     } else {
         GenerationPhase::Temporary
     });
-    let pooled_continuation = pooled_continuation.as_ref();
-    let previous_socket_response_id = pooled_continuation
-        .map(|previous| previous.last_response_id.as_str())
-        .filter(|id| !id.is_empty());
     let send_body = if use_cached_context {
-        pooled_continuation
-            .or(continuation)
+        acquired
+            .continuation
+            .as_ref()
             .and_then(|cont| delta_body(full_body, cont))
             .unwrap_or_else(|| full_body.clone())
     } else {
@@ -876,40 +1030,49 @@ async fn attempt(
         &mut acquired.driver,
         &frame_body,
         acquired.compression,
-        previous_socket_response_id,
+        acquired.last_response_id.as_deref(),
         &mut mapper,
         timeout,
         &cancel,
         callbacks,
         tx,
+        start_emitted,
     )
     .await;
     match outcome {
         Ok((delivered_error, published)) => {
             acquired.driver.bind_logical_cancellation(None);
-            let final_continuation = if published && !delivered_error {
+            let last_response_id = if published && !delivered_error {
                 mapper
                     .partial()
                     .response_id
                     .clone()
-                    .map(|response_id| WsContinuation {
-                        last_full_body: full_body.clone(),
-                        last_input: full_body
-                            .get("input")
-                            .and_then(serde_json::Value::as_array)
-                            .cloned()
-                            .unwrap_or_default(),
-                        last_response_id: response_id,
-                        last_response_items: assistant_response_items(
-                            mapper.partial(),
-                            route,
-                            wire_facts
-                                .map(|wire| &wire.grammar_input_properties)
-                                .unwrap_or(&Default::default()),
-                        ),
-                    })
+                    .filter(|id| !id.is_empty())
             } else {
                 None
+            };
+            let final_continuation = if use_cached_context {
+                last_response_id.as_ref().map(|response_id| WsContinuation {
+                    last_full_body: full_body.clone(),
+                    last_input: full_body
+                        .get("input")
+                        .and_then(serde_json::Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                    last_response_id: response_id.clone(),
+                    last_response_items: assistant_response_items(
+                        mapper.partial(),
+                        route,
+                        wire_facts
+                            .map(|wire| &wire.grammar_input_properties)
+                            .unwrap_or(&Default::default()),
+                    ),
+                })
+            } else {
+                // A plain WebSocket turn can reuse the socket without
+                // replacing its cached prefix. Late frames still belong to
+                // the most recent response, including uncached turns.
+                acquired.continuation
             };
             // Output-delivered errors end that stream: the connection does
             // not return to the pool.
@@ -921,25 +1084,34 @@ async fn attempt(
                     .created_at
                     .unwrap_or_else(tokio::time::Instant::now),
                 released_at: tokio::time::Instant::now(),
-                continuation: final_continuation.clone(),
+                last_response_id,
+                continuation: final_continuation,
             });
-            if !delivered_error && let Some(reservation) = acquired.reservation.as_ref() {
-                let _ = lease.with_live(|| reservation.publish(&mut returning));
+            if !delivered_error
+                && let Some(reservation) = acquired.reservation.as_ref()
+                && let Some(close) = lease
+                    .with_live(|| reservation.publish(&mut returning))
+                    .flatten()
+            {
+                state.settle_automatic_close(close).await;
             }
             if let Some(mut temporary) = returning {
-                let closed = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => silent_close(&mut temporary.driver).await,
-                    result = close_temporary(&mut temporary.driver) => result,
+                let closed = if delivered_error {
+                    close_attempt(&mut temporary.driver)
+                        .await
+                        .map_err(|fault| format!("rejected Close handshake unconfirmed: {fault:?}"))
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => silent_close(&mut temporary.driver).await,
+                        result = close_temporary(&mut temporary.driver) => result,
+                    }
                 };
                 if let Err(detail) = closed {
                     lease.record_unconfirmed(detail);
                 }
             }
-            AttemptOutcome {
-                flow: AttemptFlowResult::Done,
-                continuation: final_continuation,
-            }
+            AttemptFlowResult::Done
         }
         Err(mut flow) => {
             // Publish the session route under the cutoff before awaiting Close.
@@ -947,7 +1119,6 @@ async fn attempt(
             if matches!(flow, AttemptFlow::IdleTimeout(_)) {
                 let live =
                     session_key.is_none_or(|session| state.remember_fallback(session, lease));
-                acquired.driver.bind_logical_cancellation(None);
                 if let Err(fault) = close_idle(&mut acquired.driver).await {
                     lease
                         .record_unconfirmed(format!("idle Close handshake unconfirmed: {fault:?}"));
@@ -955,15 +1126,21 @@ async fn attempt(
                 if !live || cancel.is_cancelled() {
                     flow = AttemptFlow::Terminal(mapper.failure(ProviderError::Cancelled));
                 }
-            } else if matches!(flow, AttemptFlow::Terminal(ProviderError::Cancelled))
-                && let Err(detail) = silent_close(&mut acquired.driver).await
+            } else if matches!(&flow, AttemptFlow::Terminal(error) if is_cancelled(error))
+                && let Err(fault) = close_attempt(&mut acquired.driver).await
             {
-                lease.record_unconfirmed(detail);
+                lease.record_unconfirmed(format!(
+                    "cancelled Close handshake unconfirmed: {fault:?}"
+                ));
+            } else if matches!(
+                flow,
+                AttemptFlow::RetryFullInput(_) | AttemptFlow::Reconnect
+            ) {
+                // A rejected attempt cannot return its socket to the pool.
+                // Offer a bounded Close before opening the next connection.
+                let _ = close_attempt(&mut acquired.driver).await;
             }
-            AttemptOutcome {
-                flow: flow.into(),
-                continuation: None,
-            }
+            flow.into()
         }
     }
 }
@@ -977,24 +1154,54 @@ async fn close_temporary(driver: &mut Driver) -> Result<(), String> {
 const SILENT_CLOSE_CONFIRM: Duration = Duration::from_millis(250);
 const IDLE_CLOSE_PAYLOAD: &[u8] = b"\x03\xe8idle_timeout";
 
-/// Confirm an idle Close within the release budget. A partially written Pong
-/// keeps its wire order. Any frames in flight belong to the expired attempt.
 async fn close_idle<S>(driver: &mut crate::ws::io::Driver<S>) -> Result<(), crate::ws::io::Fault>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    close_exchange(driver, IDLE_CLOSE_PAYLOAD, SILENT_CLOSE_CONFIRM).await
+}
+
+async fn acknowledge_close(
+    driver: &mut Driver,
+    payload: &[u8],
+) -> Result<(), crate::ws::io::Fault> {
+    close_exchange(
+        driver,
+        &payload[..payload.len().min(2)],
+        SILENT_CLOSE_CONFIRM,
+    )
+    .await
+}
+
+async fn close_attempt(driver: &mut Driver) -> Result<(), crate::ws::io::Fault> {
+    close_exchange(driver, b"\x03\xe8done", SILENT_CLOSE_CONFIRM).await
+}
+
+/// Keep partially written control frames in wire order and discard in-flight
+/// receive events within the same deadline as the Close handshake.
+async fn close_exchange<S>(
+    driver: &mut crate::ws::io::Driver<S>,
+    payload: &[u8],
+    budget: Duration,
+) -> Result<(), crate::ws::io::Fault>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     use crate::ws::io::Fault;
-    let deadline = tokio::time::Instant::now() + SILENT_CLOSE_CONFIRM;
+    driver.bind_logical_cancellation(None);
+    let deadline = tokio::time::Instant::now() + budget;
     let close = async {
-        let queue_close = |driver: &mut crate::ws::io::Driver<S>| {
-            driver.queue(8, IDLE_CLOSE_PAYLOAD, false, ws::fresh_mask())
-        };
-        match queue_close(driver) {
-            Err(Fault::Busy) => {
-                driver.flush().await?;
-                queue_close(driver)?;
+        if !driver.close_started() {
+            let queue_close = |driver: &mut crate::ws::io::Driver<S>| {
+                driver.queue(8, payload, false, ws::fresh_mask())
+            };
+            match queue_close(driver) {
+                Err(Fault::Busy) => {
+                    driver.flush().await?;
+                    queue_close(driver)?;
+                }
+                result => result?,
             }
-            result => result?,
         }
         loop {
             match driver.finish_close(Some(deadline)).await {
@@ -1023,15 +1230,17 @@ async fn close_with_budget<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    if !driver.close_started() {
-        driver
-            .queue(8, &1000_u16.to_be_bytes(), false, ws::fresh_mask())
-            .map_err(|fault| format!("close frame rejected: {fault:?}"))?;
-    }
-    driver
-        .finish_close(Some(tokio::time::Instant::now() + budget))
+    close_exchange(driver, &1000_u16.to_be_bytes(), budget)
         .await
         .map_err(|fault| format!("close handshake unconfirmed: {fault:?}"))
+}
+
+fn is_cancelled(error: &ProviderError) -> bool {
+    let cause = match error {
+        ProviderError::StreamFailure(failure) => failure.cause(),
+        cause => cause,
+    };
+    matches!(cause, ProviderError::Cancelled)
 }
 
 async fn wait_for_idle(deadline: Option<tokio::time::Instant>) {
@@ -1055,6 +1264,7 @@ async fn run_stream(
     cancel: &CancellationToken,
     callbacks: &RequestCallbacks,
     tx: &tokio::sync::mpsc::Sender<Result<AssistantStreamEvent, ProviderError>>,
+    start_emitted: &mut bool,
 ) -> Result<(bool, bool), AttemptFlow> {
     driver.bind_logical_cancellation(Some(cancel.clone()));
     let payload = serde_json::to_string(frame_body).unwrap_or_default();
@@ -1124,7 +1334,10 @@ async fn run_stream(
             return Err(websocket_closed_before_completion(received_event, mapper));
         };
         match message.opcode {
-            8 => return Err(websocket_closed_before_completion(received_event, mapper)),
+            8 => {
+                let _ = acknowledge_close(driver, &message.payload).await;
+                return Err(websocket_closed_before_completion(received_event, mapper));
+            }
             9 => {
                 if let Err(fault) = driver.queue(10, &message.payload, false, ws::fresh_mask()) {
                     return Err(classify_transport_fault(&fault, received_event, mapper));
@@ -1144,7 +1357,7 @@ async fn run_stream(
             _ => {}
         }
         let text = if message.opcode == 2 {
-            // The source projects binary messages with replacement decoding;
+            // Binary messages use UTF-8 replacement decoding;
             // text frames have already passed strict UTF-8 validation.
             String::from_utf8_lossy(&message.payload)
         } else {
@@ -1159,7 +1372,13 @@ async fn run_stream(
                 }
             }
         };
-        let value: serde_json::Value = match serde_json::from_str(&text) {
+        // The published Node client strips one leading BOM per message. Empty
+        // messages do not reach the application stream or extend its idle budget.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        if text.is_empty() {
+            continue;
+        }
+        let value: serde_json::Value = match serde_json::from_str(text) {
             Ok(value) => value,
             Err(_) => {
                 // Invalid JSON is a protocol failure: never fallback.
@@ -1217,9 +1436,9 @@ async fn run_stream(
                 value
                     .pointer("/response/error/code")
                     .and_then(serde_json::Value::as_str),
-                mapper.decode_json(&text),
+                mapper.decode_json(text),
             ),
-            _ => (None, mapper.decode_json(&text)),
+            _ => (None, mapper.decode_json(text)),
         };
         // Missing-previous recovery precedes public output. Connection-limit
         // recovery has the stricter first-provider-event boundary.
@@ -1241,13 +1460,25 @@ async fn run_stream(
                 return Err(AttemptFlow::Reconnect);
             }
             (_, ParsedEvent::Valid(event)) => {
-                // Ordinary recovery seals at the provider event, even when its
-                // mapper emits no public content (for example message setup).
-                if kind.is_some_and(|kind| !kind.is_empty()) {
+                let ordinary = kind.is_some_and(|kind| !kind.is_empty())
+                    && !matches!(event, ResponsesEvent::Error { .. });
+                // WS starts after the first ordinary event passes the raw hook.
+                // A retry may replace the mapper without starting the call again.
+                let mut start = None;
+                if ordinary {
                     received_event = true;
+                    if !matches!(event, ResponsesEvent::Created { .. }) {
+                        start = mapper.take_start().map(Ok);
+                    }
                 }
-                for item in mapper.process(event) {
-                    emitted_any = true;
+                for item in start.into_iter().chain(mapper.process(event)) {
+                    if matches!(item, Ok(AssistantStreamEvent::Start { .. })) {
+                        if std::mem::replace(start_emitted, true) {
+                            continue;
+                        }
+                    } else {
+                        emitted_any = true;
+                    }
                     if item.is_err() {
                         delivered_error = true;
                     }
@@ -1286,6 +1517,7 @@ impl From<AttemptFlow> for AttemptFlowResult {
             AttemptFlow::Reconnect => Self::Reconnect,
             AttemptFlow::Fallback(reason) => Self::Fallback(reason),
             AttemptFlow::IdleTimeout(error) => Self::IdleTimeout(error),
+            AttemptFlow::TransportLost(error) => Self::TransportLost(error),
             AttemptFlow::Terminal(error) => Self::Terminal(error),
         }
     }

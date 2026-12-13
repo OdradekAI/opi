@@ -1,5 +1,7 @@
 //! Builtin Radius registration, authenticated discovery and store publication.
 
+#[path = "radius_builtin_catalog/catalog_auth.rs"]
+mod catalog_auth;
 #[path = "support/catalog_store.rs"]
 mod catalog_fixture;
 
@@ -306,6 +308,119 @@ async fn refresh_reopens_catalog_and_dispatches_a_new_model_through_pi_messages(
 }
 
 #[tokio::test]
+async fn builtin_radius_restores_and_classifies_a_gateway_model() {
+    use opi_ai::classifier::{ClassifierAnswer, ClassifierContext, ClassifierQuestion};
+    use opi_ai::provider::ProviderError;
+
+    let peer = MockServer::start().await;
+    let other = MockServer::start().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let store_path = scratch.path().join("models.json");
+    let store = ModelsStore::open(&store_path).unwrap();
+    let mut models = builtin(Some(&peer.uri()), Some(store), key_context());
+    assert!(models.classifier_model(RADIUS, "available").is_err());
+    let base = format!("{}/gateway/v1", peer.uri());
+    mount_config(
+        &peer,
+        KEY,
+        ResponseTemplate::new(200).set_body_json(json!({
+            "baseUrl": base,
+            "models": [remote_model("available")],
+            "classifiers": [{
+                "id": "available", "name": "Fixture classifier", "input": ["text"],
+                "cost": { "input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0 },
+                "contextWindow": 8192
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        refresh(&mut models, true)
+            .await
+            .find(RADIUS)
+            .unwrap()
+            .outcome,
+        RefreshOutcome::Published { models: 2 }
+    );
+    let record = models.classifier_model(RADIUS, "available").unwrap();
+    assert_eq!(record.api.as_str(), "pi-decision");
+    assert_eq!(record.base_url, base);
+    assert_eq!(models.get_models(Some(RADIUS)).len(), 1);
+    assert_eq!(
+        models
+            .get_available_classifiers(Some(RADIUS))
+            .await
+            .unwrap()
+            .as_slice(),
+        std::slice::from_ref(&record),
+    );
+    drop(models);
+
+    let store = ModelsStore::open(&store_path).unwrap();
+    let mut reopened = builtin(Some(&peer.uri()), Some(store.clone()), key_context());
+    assert_eq!(
+        refresh(&mut reopened, false)
+            .await
+            .find(RADIUS)
+            .unwrap()
+            .outcome,
+        RefreshOutcome::Restored { models: 2 }
+    );
+    assert_eq!(
+        reopened.classifier_model(RADIUS, "available").unwrap(),
+        record
+    );
+    let mut different_gateway = builtin(Some(&other.uri()), Some(store), key_context());
+    refresh(&mut different_gateway, false).await;
+    assert!(
+        different_gateway
+            .classifier_model(RADIUS, "available")
+            .is_err()
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/gateway/v1/decision"))
+        .and(header("authorization", format!("Bearer {KEY}").as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "answers": {"ready": {"type": "bool", "probability": 1}},
+            "responseId": "gateway-responded"
+        })))
+        .expect(1)
+        .mount(&peer)
+        .await;
+    let context = ClassifierContext {
+        state: json!({"status": "ready"}),
+        questions: [(
+            "ready".into(),
+            ClassifierQuestion::Bool {
+                instructions: "Ready?".into(),
+                true_criteria: "yes".into(),
+                false_criteria: "no".into(),
+            },
+        )]
+        .into(),
+        images: None,
+    };
+    let result = reopened
+        .classify(record.clone(), context.clone(), Default::default())
+        .await;
+    assert_eq!(
+        result.answers["ready"],
+        ClassifierAnswer::Bool { probability: 1.0 }
+    );
+    assert_eq!(result.response_id.as_deref(), Some("gateway-responded"));
+
+    let mut altered = record;
+    altered.base_url = other.uri();
+    let failure = reopened
+        .classify(altered, context, Default::default())
+        .await;
+    assert!(matches!(failure.error, Some(ProviderError::Config(_))));
+    assert_eq!(peer.received_requests().await.unwrap().len(), 2);
+    assert!(other.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn explicit_empty_is_persisted_and_never_restored_on_a_different_gateway() {
     let server = MockServer::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -457,6 +572,7 @@ async fn expired_oauth_is_refreshed_at_the_configured_gateway_only_when_online()
             client_id: None,
             enterprise_domain: None,
             available_model_ids: None,
+            available_classifier_model_ids: None,
             scopes: None,
         },
     )

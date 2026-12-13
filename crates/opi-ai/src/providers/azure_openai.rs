@@ -19,18 +19,14 @@ use crate::provider::{
 use crate::registry::ModelCapabilities;
 
 const AZURE_API_VERSION: &str = "v1";
-const AZURE_HOST_SUFFIXES: [&str; 3] = [
-    ".openai.azure.com",
-    ".cognitiveservices.azure.com",
-    ".ai.azure.com",
-];
-const AZURE_ROOT_PATHS: [&str; 5] = ["", "/", "/openai", "/openai/v1", "/openai/v1/responses"];
+const AZURE_REWRITTEN_PATHS: [&str; 4] = ["", "/", "/openai", "/openai/v1/responses"];
 
 fn azure_config_error(message: &'static str) -> ProviderError {
     ProviderError::Config(ProviderErrorSummary::attested_static(message))
 }
 
-/// Resolve and normalize an Azure route base URL.
+/// Resolve an Azure route base URL. Resource roots and the legacy resource
+/// paths resolve to `/openai/v1`. A configured `/openai/v1` query is preserved.
 pub fn resolve_azure_base_url(
     explicit_base_url: Option<&str>,
     resource_name: Option<&str>,
@@ -68,7 +64,7 @@ fn normalize_azure_base_url(base_url: &str) -> Result<String, ProviderError> {
             "Azure OpenAI base URL must not be empty.",
         ));
     }
-    let url = url::Url::parse(trimmed).map_err(|_| {
+    let mut url = url::Url::parse(trimmed).map_err(|_| {
         ProviderError::Config(ProviderErrorSummary::sanitized(format!(
             "Invalid Azure OpenAI base URL: {trimmed}"
         )))
@@ -78,16 +74,11 @@ fn normalize_azure_base_url(base_url: &str) -> Result<String, ProviderError> {
             "Azure OpenAI requires an absolute HTTP or HTTPS API base URL.",
         ));
     }
-    let host = url.host_str().unwrap_or_default();
-    if !AZURE_HOST_SUFFIXES
-        .iter()
-        .any(|suffix| host.ends_with(suffix))
-    {
-        return Ok(trimmed.to_owned());
-    }
     let path = url.path().trim_end_matches('/');
-    if AZURE_ROOT_PATHS.contains(&path) {
-        return Ok(format!("{}://{host}", url.scheme()));
+    if AzureRouteContext::is_resource_endpoint(&url) && AZURE_REWRITTEN_PATHS.contains(&path) {
+        url.set_path("/openai/v1");
+        url.set_query(None);
+        return Ok(url.into());
     }
     Ok(trimmed.to_owned())
 }
@@ -300,19 +291,7 @@ impl Provider for AzureCatalogProvider {
         }
         // Resolve one source route before the acquisition owner starts. Every
         // attempt reuses this adapter, endpoint and deployment snapshot.
-        let mut url = url::Url::parse(&endpoint).expect("validated Azure endpoint");
-        if url.host_str().is_some_and(|host| {
-            [
-                ".openai.azure.com",
-                ".cognitiveservices.azure.com",
-                ".ai.azure.com",
-            ]
-            .iter()
-            .any(|suffix| host.ends_with(suffix))
-        }) && url.path().trim_matches('/').is_empty()
-        {
-            url.set_path("/openai/v1");
-        }
+        let url = url::Url::parse(&endpoint).expect("validated Azure endpoint");
         model.base_url = Some(url.to_string().trim_end_matches('/').into());
         let deployment = resolve_deployment_name(None, deployment_map.as_deref(), &model.id);
         auth.scheme = AuthScheme::Bearer;

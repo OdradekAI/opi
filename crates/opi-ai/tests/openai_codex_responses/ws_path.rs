@@ -410,7 +410,7 @@ async fn explicit_websocket_reuses_connection_without_continuation() {
                 frame.get("previous_response_id").is_none(),
                 "non-cached websocket never sends continuation deltas"
             );
-            assert_eq!(frame["input"].as_array().unwrap().len(), 1);
+            assert_eq!(frame["input"].as_array().unwrap().len(), 2);
         }
     }
 }

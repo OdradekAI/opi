@@ -300,8 +300,15 @@ async fn callback_state_mismatch_answers_secret_free_400_and_never_exchanges() {
         .await
         .expect("callback request");
     assert_eq!(response.status(), 400);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(response.headers()["cache-control"], "no-store");
     let body = response.text().await.unwrap();
-    assert_eq!(body, "Login failed, return to the terminal.");
+    assert!(body.contains("<h1>Authentication failed</h1>"));
+    assert!(body.contains("<p>Login failed, return to the terminal.</p>"));
+    assert!(!body.contains("state=wrong"));
     assert!(server.received_requests().await.unwrap().is_empty());
     // Complete the flow through the manual arm so the login future finishes.
     login.abort();

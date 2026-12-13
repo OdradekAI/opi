@@ -1131,6 +1131,8 @@ async fn responses_multi_tool_call_produces_two_calls() {
 
 #[tokio::test]
 async fn responses_interleaved_tool_deltas_route_by_output_index() {
+    use opi_ai::message::AssistantContent;
+
     let provider = responses_provider();
     let sse = r#"event: response.created
 data: {"type":"response.created","response":{"id":"resp_interleave","model":"gpt-4o"}}
@@ -1150,11 +1152,11 @@ data: {"type":"response.function_call_arguments.delta","output_index":1,"item_id
 event: response.function_call_arguments.delta
 data: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_a","call_id":"call_a","delta":"\"a.rs\"}"}
 
-event: response.function_call_arguments.delta
-data: {"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_b","call_id":"call_b","delta":"\"ls\"}"}
-
 event: response.output_item.done
 data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_a","call_id":"call_a","name":"read_file","arguments":"{\"path\":\"a.rs\"}"}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_b","call_id":"call_b","delta":"\"ls\"}"}
 
 event: response.output_item.done
 data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc_b","call_id":"call_b","name":"bash","arguments":"{\"cmd\":\"ls\"}"}}
@@ -1165,6 +1167,39 @@ data: {"type":"response.completed","response":{"id":"resp_interleave","model":"g
 "#;
 
     let events = collect_stream(provider.stream_from_sse(sse, CancellationToken::new())).await;
+    let snapshots: Vec<_> = events
+        .iter()
+        .filter_map(|event| {
+            let AssistantStreamEvent::ToolCallDelta {
+                content_index,
+                partial,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            let arguments: Vec<_> = partial
+                .content
+                .iter()
+                .map(|part| {
+                    let AssistantContent::ToolCall { tool_call } = part else {
+                        panic!("expected two tool blocks");
+                    };
+                    tool_call.arguments.as_str()
+                })
+                .collect();
+            Some((*content_index, arguments))
+        })
+        .collect();
+    assert_eq!(
+        snapshots,
+        [
+            (0, vec![r#"{"path":"#, ""]),
+            (1, vec![r#"{"path":"#, r#"{"cmd":"#]),
+            (0, vec![r#"{"path":"a.rs"}"#, r#"{"cmd":"#]),
+            (1, vec![r#"{"path":"a.rs"}"#, r#"{"cmd":"ls"}"#]),
+        ],
+    );
     let ended: Vec<_> = events
         .into_iter()
         .filter_map(|event| match event {

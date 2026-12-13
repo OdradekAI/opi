@@ -1,5 +1,7 @@
 use crate::backend::{ContextBackend, SpanBackend};
-use crate::{Attributes, ErrorStatus, Metrics, Result, SpanOptions, SpanStatus};
+use crate::{
+    Attributes, ErrorStatus, Metrics, Result, SpanLink, SpanOptions, SpanStatus, TelemetryCarrier,
+};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -34,6 +36,23 @@ impl TelemetryContext {
         Ok(SpanOwner {
             span: TelemetrySpan { backend },
         })
+    }
+
+    /// Begin immediately with links when supported by the backend.
+    pub fn start_span_with_links(
+        &self,
+        options: SpanOptions,
+        links: &[SpanLink],
+    ) -> Result<SpanOwner> {
+        let backend = self.backend.start_span_with_links(&options, links)?;
+        Ok(SpanOwner {
+            span: TelemetrySpan { backend },
+        })
+    }
+
+    /// Copy this context's adapter-owned identity into a detached carrier.
+    pub fn inject(&self) -> Result<Option<TelemetryCarrier>> {
+        self.backend.inject()
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -75,6 +94,9 @@ impl TelemetrySpan {
     }
     pub fn set_attributes(&self, attributes: &Attributes) -> Result<()> {
         self.backend.set_attributes(attributes)
+    }
+    pub fn add_link(&self, link: &SpanLink) -> Result<()> {
+        self.backend.add_link(link)
     }
     pub fn add_event(&self, name: &str, attributes: &Attributes) -> Result<()> {
         self.backend.add_event(name, attributes)

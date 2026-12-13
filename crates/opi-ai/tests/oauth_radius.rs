@@ -5,15 +5,19 @@
 //! and Radius HTTP fixtures are imported from `tests/support`.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use opi_ai::Models;
 use opi_ai::auth::{LoginPresenter, OAuthCredential, OAuthLoginMethod, OAuthProvider};
 use opi_ai::credential::{BoxAuthFuture, Credential, CredentialStore};
 use opi_ai::provider::ProviderError;
 use secrecy::ExposeSecret;
+use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+#[path = "oauth_radius/interaction.rs"]
+mod interaction;
 #[path = "support/oauth_assembly.rs"]
 #[allow(dead_code)]
 mod oauth_assembly;
@@ -47,6 +51,7 @@ fn radius_stored_credential() -> OAuthCredential {
         scopes: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
     }
 }
 
@@ -69,6 +74,10 @@ async fn radius_browser_login_discovers_endpoint_and_exchanges_code() {
 
     assert_eq!(credential.access.expose_secret(), "radius-access-1");
     assert_eq!(credential.refresh.expose_secret(), "radius-refresh-1");
+    assert_eq!(
+        credential.scopes.as_deref().unwrap(),
+        ["gateway", "offline_access"]
+    );
     expires_within(credential.expires_at.expect("expiry"), 3600);
     assert!(!credential.needs_refresh());
 
@@ -104,6 +113,7 @@ async fn radius_browser_login_discovers_endpoint_and_exchanges_code() {
         .iter()
         .find(|r| r.url.path() == "/v1/oauth/token")
         .expect("token request");
+    assert_eq!(token.headers.get("accept").unwrap(), "application/json");
     let form = String::from_utf8(token.body.clone()).unwrap();
     assert!(form.contains("grant_type=authorization_code"), "{form}");
     assert!(form.contains("code=rad-code-1"), "{form}");
@@ -244,29 +254,183 @@ async fn radius_discovery_missing_endpoint_fails_typed() {
 #[tokio::test]
 async fn radius_browser_token_non_ok_fails_typed_without_echo() {
     let _guard = radius_port_guard().await;
-    let server = MockServer::start().await;
-    let authorize = format!("{}/authorize", server.uri());
-    mount_radius_discovery(&server, &authorize).await;
-    mount_radius_token(
-        &server,
-        400,
-        serde_json::json!({"error": "invalid_grant", "error_description": "detail-CANARY"}),
-    )
-    .await;
-    let presenter = Arc::new(ScriptedPresenter::default());
+    let server = radius_browser_peer().await;
+    let exchange_started = mount_radius_browser_exchange(&server).await;
     let flow = radius_flow(&server);
-    let (result, _) = tokio::join!(
-        flow.login(presenter.as_ref()),
-        drive_radius_callback(presenter.as_ref(), "rejected-radius-code")
+    let browser = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(6))
+        .build()
+        .unwrap();
+    let mut rust = Vec::new();
+    let mut rust_pages = Vec::new();
+    for code in ["rejected-radius-code", "accepted-radius-code"] {
+        let presenter = ScriptedPresenter::default();
+        let observe = async {
+            let response = radius_callback_response(&presenter, code, &browser);
+            tokio::pin!(response);
+            let early = tokio::select! {
+                response = &mut response => Some(response),
+                _ = exchange_started.notified() => {
+                    tokio::time::timeout(Duration::from_millis(50), &mut response).await.ok()
+                }
+            };
+            let held = early.is_none();
+            let response = match early {
+                Some(response) => response,
+                None => response.await,
+            };
+            let status = response.status().as_u16();
+            assert_eq!(response.headers()["connection"], "close");
+            let header = |name| {
+                response
+                    .headers()
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned)
+            };
+            let content_type = header("content-type");
+            let cache_control = header("cache-control");
+            let page = response.text().await.unwrap();
+            assert!(!page.contains(code) && !page.contains("radius-access-1"));
+            (held, status, page, content_type, cache_control)
+        };
+        let (result, (held, status, page, content_type, cache_control)) =
+            tokio::join!(flow.login(&presenter), observe);
+        let (outcome, error_detail) = match result {
+            Ok(credential) => {
+                assert_eq!(credential.access.expose_secret(), "radius-access-1");
+                ("ok", false)
+            }
+            Err(error) => {
+                assert!(matches!(error, ProviderError::AuthFailed(_)));
+                assert_eq!(
+                    presenter.failures.lock().unwrap().as_slice(),
+                    &["token exchange failed"]
+                );
+                ("rejected", format!("{error:?}").contains("CANARY"))
+            }
+        };
+        assert!(
+            tokio::net::TcpListener::bind(("127.0.0.1", RADIUS_CALLBACK_PORT))
+                .await
+                .is_ok()
+        );
+        rust.push(json!({"outcome": outcome, "status": status, "held": held,
+                          "success_page": page.contains("Login complete"),
+                          "page_detail": page.contains("CANARY"), "error_detail": error_detail}));
+        rust_pages.push(json!({"status":status, "contentType":content_type,
+                                "cacheControl":cache_control, "body":page}));
+    }
+    let rust_wire = radius_browser_wire(&server).await;
+    let mut pi = Value::Null;
+    let mut pi_pages = Value::Null;
+    let mut pi_wire = Vec::new();
+    if let Some(snapshot) = std::env::var_os("OPI_PI_RADIUS_CALLBACK") {
+        server.reset().await;
+        mount_radius_browser_exchange(&server).await;
+        let origin = server.uri();
+        let observation: Value = tokio::task::spawn_blocking(move || {
+            let observer = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+                "../../scripts/pi-sdk-conformance/differential/tools/observe_radius_callback.mjs",
+            );
+            let mut cmd = std::process::Command::new("node");
+            cmd.arg(observer).arg(snapshot).arg(origin).env_clear();
+            for name in ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR"] {
+                if let Some(value) = std::env::var_os(name) {
+                    cmd.env(name, value);
+                }
+            }
+            let output = cmd
+                .output()
+                .expect("run pinned Pi Radius callback observer");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice(&output.stdout).expect("decode Radius callback observation")
+        })
+        .await
+        .unwrap();
+        pi = observation["outcomes"].clone();
+        pi_pages = observation["pages"].clone();
+        pi_wire = radius_browser_wire(&server).await;
+        assert_eq!(rust_wire, pi_wire, "same gateway requests");
+    }
+    println!(
+        "RADIUS_CALLBACK_PAIR {}",
+        json!({"pi": pi, "pi_wire": pi_wire, "rust": rust, "rust_wire": rust_wire})
     );
-    let error = result.expect_err("must fail");
-    assert!(matches!(error, ProviderError::AuthFailed(_)), "{error:?}");
-    assert!(!format!("{error:?}").contains("CANARY"));
+    println!(
+        "RADIUS_CALLBACK_PAGES {}",
+        json!({"pi":pi_pages,"rust":rust_pages})
+    );
     assert_eq!(
-        presenter.failures.lock().unwrap().as_slice(),
-        &["token exchange failed"]
+        rust,
+        vec![
+            json!({"outcome": "rejected", "status": 502, "held": true, "success_page": false, "page_detail": false, "error_detail": false}),
+            json!({"outcome": "ok", "status": 200, "held": true, "success_page": true, "page_detail": false, "error_detail": false}),
+        ]
     );
-    assert_eq!(radius_token_requests(&server).await.len(), 1);
+}
+
+async fn radius_browser_peer() -> MockServer {
+    // Keep the shared gateway outside Node's restricted Fetch port ranges.
+    let listener = (36_000..37_000)
+        .find_map(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok())
+        .expect("high loopback port");
+    MockServer::builder().listener(listener).start().await
+}
+
+async fn mount_radius_browser_exchange(server: &MockServer) -> Arc<tokio::sync::Notify> {
+    mount_radius_discovery(server, &format!("{}/authorize", server.uri())).await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    for (code, response) in [
+        (
+            "rejected-radius-code",
+            ResponseTemplate::new(400).set_body_json(json!({
+                "error": "invalid_grant", "error_description": "detail-CANARY",
+            })),
+        ),
+        (
+            "accepted-radius-code",
+            ResponseTemplate::new(200).set_body_json(radius_token_success()),
+        ),
+    ] {
+        let started = started.clone();
+        Mock::given(method("POST"))
+            .and(path("/v1/oauth/token"))
+            .and(wiremock::matchers::body_string_contains(format!(
+                "&code={code}&"
+            )))
+            .respond_with(move |_: &wiremock::Request| {
+                started.notify_one();
+                response.clone().set_delay(Duration::from_millis(500))
+            })
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+    started
+}
+
+async fn radius_browser_wire(server: &MockServer) -> Vec<Value> {
+    server.received_requests().await.unwrap().into_iter().map(|request| {
+        let route = request.url.path();
+        let valid = match route {
+            "/v1/oauth" => request.headers["accept"] == "application/json" && request.body.is_empty(),
+            "/v1/oauth/token" => {
+                let body: std::collections::HashMap<_, _> = url::form_urlencoded::parse(&request.body).collect();
+                body.get("grant_type").is_some_and(|value| value == "authorization_code")
+                    && body.get("client_id").is_some_and(|value| value == RADIUS_OAUTH_CLIENT_ID)
+                    && body.get("redirect_uri").is_some_and(|value| value == "http://127.0.0.1:1456/oauth/callback")
+                    && body.get("code_verifier").is_some_and(|value| value.len() == 43)
+            }
+            _ => false,
+        };
+        json!({"method": request.method.as_str(), "path": route, "valid": valid && request.url.query().is_none()})
+    }).collect()
 }
 
 #[tokio::test]
@@ -283,6 +447,10 @@ async fn radius_device_login_polls_and_completes() {
         .expect("login");
     assert_eq!(credential.access.expose_secret(), "radius-access-1");
     assert_eq!(credential.refresh.expose_secret(), "radius-refresh-1");
+    assert_eq!(
+        credential.scopes.as_deref().unwrap(),
+        ["gateway", "offline_access"]
+    );
     expires_within(credential.expires_at.expect("expiry"), 3600);
     assert_eq!(
         presenter.device_codes.lock().unwrap().as_slice(),
@@ -421,11 +589,7 @@ async fn radius_public_login_refresh_and_auth_keep_the_configured_gateway() {
 }
 
 #[test]
-fn radius_parse_device_defaults_interval_and_keeps_uri_verbatim() {
-    // interval absent/non-positive falls back to the shared 5s default; the
-    // verification URI passes through verbatim without scheme validation, but
-    // every field must be a non-empty value and
-    // expires_in positive finite.
+fn radius_parse_device_defaults_interval_and_normalizes_verification_uri() {
     let mut body = radius_device_start(serde_json::Value::Null);
     body.as_object_mut().unwrap().remove("interval");
     let parsed = parse_radius_device_authorization(&body).expect("parse");
@@ -440,9 +604,11 @@ fn radius_parse_device_defaults_interval_and_keeps_uri_verbatim() {
     assert_eq!(parsed.interval_seconds, 5.0);
 
     let mut odd = radius_device_start(1.into());
-    odd["verification_uri"] = serde_json::json!("ftp://radius.example/dev");
+    odd["verification_uri"] = serde_json::json!("HTTPS://Radius.Example:443/dev ice");
     let parsed = parse_radius_device_authorization(&odd).expect("parse");
-    assert_eq!(parsed.verification_uri, "ftp://radius.example/dev");
+    assert_eq!(parsed.verification_uri, "https://radius.example/dev%20ice");
+    odd["verification_uri"] = serde_json::json!("ftp://radius.example/dev");
+    assert!(parse_radius_device_authorization(&odd).is_err());
 
     for label in ["device_code", "user_code", "verification_uri", "expires_in"] {
         let mut b = radius_device_start(1.into());

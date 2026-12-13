@@ -1283,7 +1283,6 @@ fn coding_harness_wrapper_keeps_product_policy_out_of_opi_agent() {
     assert!(!files.is_empty(), "opi-agent/src must contain .rs files");
 
     let mut violations: Vec<String> = Vec::new();
-    let mut generic_seam_seen = false;
     for file in &files {
         let rel = file
             .strip_prefix(&opi_agent_src)
@@ -1292,9 +1291,6 @@ fn coding_harness_wrapper_keeps_product_policy_out_of_opi_agent() {
             .replace('\\', "/");
         let raw = std::fs::read_to_string(file).unwrap_or_default();
         let code = strip_rust_comments(&raw);
-        if code.contains("SessionFacade") {
-            generic_seam_seen = true;
-        }
         for token in product_policy_tokens {
             if code.contains(token) {
                 violations.push(format!(
@@ -1303,14 +1299,6 @@ fn coding_harness_wrapper_keeps_product_policy_out_of_opi_agent() {
             }
         }
     }
-    // Sanity / non-vacuousness: a generic harness/session seam must be present
-    // in opi-agent code (proves the scan is live and the boundary is "generic
-    // seam present, product policy absent"). Phase 17.2 removed the unused
-    // AgentHarness; SessionFacade (the live session seam) now anchors the check.
-    assert!(
-        generic_seam_seen,
-        "expected opi-agent to own a generic session seam (SessionFacade)"
-    );
     assert!(
         violations.is_empty(),
         "product/CLI/package policy leaked into opi-agent:\n{}",

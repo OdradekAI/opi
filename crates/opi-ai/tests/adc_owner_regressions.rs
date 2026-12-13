@@ -240,6 +240,49 @@ async fn default_token_post_refuses_redirect_without_contacting_target() {
 }
 
 #[tokio::test]
+async fn default_token_post_follows_same_origin_redirect_with_pinned_method_rules() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+    for (status, expected_method, expected_body) in [
+        (301, "GET", ""),
+        (302, "GET", ""),
+        (303, "GET", ""),
+        (307, "POST", "grant_type=synthetic"),
+        (308, "POST", "grant_type=synthetic"),
+    ] {
+        let peer = MockServer::start().await;
+        Mock::given(path("/token"))
+            .respond_with(ResponseTemplate::new(status).insert_header("location", "/final"))
+            .mount(&peer)
+            .await;
+        Mock::given(path("/final"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("token-finished"))
+            .mount(&peer)
+            .await;
+        let reply = opi_ai::auth::adc::native::ReqwestAdcTransport::new()
+            .send(AdcSourceRequest {
+                method: "POST".into(),
+                url: format!("{}/token", peer.uri()),
+                headers: vec![("authorization".into(), "Basic synthetic-client".into())],
+                body: Some("grant_type=synthetic".into()),
+                timeout: Some(std::time::Duration::from_secs(2)),
+            })
+            .await
+            .unwrap();
+        assert_eq!(reply.body, b"token-finished");
+        let requests = peer.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].method.as_str(), expected_method);
+        assert_eq!(requests[1].body, expected_body.as_bytes());
+        assert_eq!(
+            requests[1].headers["authorization"],
+            "Basic synthetic-client"
+        );
+        assert!(!requests[1].headers.contains_key("referer"));
+    }
+}
+
+#[tokio::test]
 async fn source_replacement_never_combines_old_refresh_with_new_client() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("adc.json");

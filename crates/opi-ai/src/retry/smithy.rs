@@ -1,21 +1,21 @@
 //! AWS Smithy V2 retry modes for Bedrock generation sends (task 20.20).
 //!
-//! The pinned source is `@smithy/core@3.33.3`
-//! `dist-cjs/submodules/retry/index.js` with the Bedrock error model from
+//! The retry algorithm follows `dist-cjs/submodules/retry/index.js` from
+//! `@smithy/core` 3.33.3 and 3.41.1 with the Bedrock error model from
 //! `@aws-sdk/client-bedrock-runtime@3.1127.0` (`x-amzn-errortype` names and
-//! the modeled `$retryable` traits). opi owns the algorithm; the crate's
+//! the modeled `$retryable` traits). The crate's
 //! single acquisition owner (the private core behind the public
 //! [`crate::retry::AcquisitionPolicy`]) applies it
 //! through
 //! [`crate::retry::RetrySourcePolicy::Smithy`]
 //! when a [`crate::retry::smithy::SmithyRetryConfig`] is frozen into the per-call policy.
 //!
-//! * Two known modes exist: `standard` and `adaptive`. An unknown mode is a
-//!   typed configuration failure, never `Unsupported` and never silently
-//!   substituted with standard.
-//! * The Smithy2026 flavor is a fixed constants branch. The source selects it
-//!   from `SMITHY_NEW_RETRIES_2026` at module load; opi never samples ambient
-//!   process state, so the flavor is an explicit construction field.
+//! * Explicit configuration supports `standard` and `adaptive` and returns
+//!   a typed error for an unknown name. The built-in Bedrock client follows
+//!   the SDK's raw `adaptive` opt-in when loading host configuration.
+//! * Smithy 3.33.3 selects the 2026 constants from `SMITHY_NEW_RETRIES_2026`
+//!   at module load. Smithy 3.41.1 always uses them. The built-in Bedrock
+//!   client follows 3.41.1. Explicit configuration can select either flavor.
 //! * The retry quota starts at 500 tokens per logical call and is never
 //!   shared across calls or instances; auth-source exchanges never draw from
 //!   it (source exchanges and generation sends are counted separately by the
@@ -46,9 +46,8 @@ pub enum SmithyRetryMode {
 }
 
 impl SmithyRetryMode {
-    /// Parse one configured mode value. Only the two published lowercase
-    /// names are known; anything else is a typed failure (the source never
-    /// substitutes standard for an unknown mode).
+    /// Parse an explicit mode value. Recognizes the two lowercase names
+    /// after trimming and returns a typed error for other inputs.
     pub fn parse(value: &str) -> Result<Self, AwsRetryConfigError> {
         match value.trim() {
             "standard" => Ok(Self::Standard),
@@ -117,9 +116,9 @@ impl std::error::Error for AwsRetryConfigError {}
 pub struct SmithyRetryConfig {
     /// The retry mode.
     pub mode: SmithyRetryMode,
-    /// The fixed Smithy2026 constants branch. The source reads
-    /// `SMITHY_NEW_RETRIES_2026` at module load; opi exposes the branch as
-    /// explicit construction input and never samples ambient state.
+    /// Select the 2026 constants. The explicit configuration defaults to
+    /// the legacy flavor. Built-in Bedrock uses the fixed 2026 constants
+    /// from Smithy 3.41.1.
     pub smithy_2026: bool,
     /// The total attempt budget (initial send included). The source default
     /// is 3 (two extra sends).
@@ -150,9 +149,8 @@ impl SmithyRetryConfig {
     }
 }
 
-/// The source's scoped retry inputs: environment values win over the
-/// shared-config profile, which wins over the defaults. opi never derives
-/// these from ambient process state; the caller supplies the scoped values.
+/// Explicit retry settings. Supplied environment values win over the shared
+/// profile, which wins over the defaults.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScopedRetryInputs<'a> {
     /// Scoped `AWS_RETRY_MODE`.
@@ -166,11 +164,10 @@ pub struct ScopedRetryInputs<'a> {
     pub profile_max_attempts: Option<&'a str>,
 }
 
-/// Resolve the retry configuration from scoped inputs using the source's
-/// precedence: environment, then shared-config profile, then default
-/// (standard, legacy constants, 3 total attempts). Empty values are skipped
-/// like the source's falsy checks; an unknown mode or unparsable attempt
-/// count is a typed failure.
+/// Resolve explicit retry settings in precedence order from environment,
+/// shared profile and defaults (standard, legacy constants, 3 total
+/// attempts). Skips blank values. An unknown mode or unparsable attempt
+/// count returns a typed failure.
 pub fn resolve_smithy_retry_config(
     inputs: ScopedRetryInputs<'_>,
 ) -> Result<SmithyRetryConfig, AwsRetryConfigError> {
@@ -199,30 +196,32 @@ pub fn resolve_smithy_retry_config(
     })
 }
 
-/// Parse `max_attempts` with the source's `parseInt` semantics: a leading
-/// (optionally signed) run of digits, so `"3x"` is 3 and `"x"` fails.
-/// Negative values clamp to zero extra sends (the source's negative totals
-/// never admit a retry either; opi is a typed configuration, not a string).
-fn parse_max_attempts(value: &str) -> Option<u32> {
-    let trimmed = value.trim();
-    let mut chars = trimmed.char_indices();
-    let mut end = None;
-    if let Some((_, first)) = chars.next() {
-        if !first.is_ascii_digit() && first != '+' && first != '-' {
-            return None;
-        }
-    } else {
-        return None;
-    }
-    for (index, ch) in chars {
-        if !ch.is_ascii_digit() {
-            end = Some(index);
-            break;
-        }
-    }
-    let digits = &trimmed[..end.unwrap_or(trimmed.len())];
-    let parsed: i64 = digits.parse().ok()?;
-    parsed.clamp(0, u32::MAX as i64).try_into().ok()
+/// Read the decimal or hexadecimal prefix consumed by Smithy's JavaScript
+/// `parseInt`. A signed negative budget admits the initial send only. Positive
+/// budgets saturate at the representable Rust limit.
+pub(crate) fn parse_max_attempts(value: &str) -> Option<u32> {
+    let value = value.trim_start_matches(smithy_whitespace);
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, value.strip_prefix('+').unwrap_or(value)),
+    };
+    let (digits, radix) = match digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        Some(digits) => (digits, 16),
+        None => (digits, 10),
+    };
+    let mut digits = digits.chars().map_while(|digit| digit.to_digit(radix));
+    let first = digits.next()?;
+    let budget = digits.fold(first, |budget, digit| {
+        budget.saturating_mul(radix).saturating_add(digit)
+    });
+    Some(if negative { 0 } else { budget })
+}
+
+fn smithy_whitespace(ch: char) -> bool {
+    ch == '\u{feff}' || (ch.is_whitespace() && ch != '\u{85}')
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
@@ -230,22 +229,69 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 }
 
 /// Extract the `retry_mode` and `max_attempts` entries of one shared-config
-/// profile section (`[default]` when no profile is selected). This is the
-/// minimal reader for retry knobs; it does not interpret auth entries.
+/// profile. When no profile is selected, use `default`.
 pub fn read_profile_retry_entries(
     config_text: &str,
     profile: Option<&str>,
 ) -> (Option<String>, Option<String>) {
-    let section = profile
-        .map(|name| format!("[profile {name}]"))
-        .unwrap_or_else(|| "[default]".to_owned());
-    let mut retry_mode = None;
-    let mut max_attempts = None;
+    let profile = profile.unwrap_or("default");
+    let mut entries = read_retry_entries(config_text, &format!("profile.{profile}"));
+    if profile == "default" && !entries.populated {
+        entries = read_retry_entries(config_text, profile);
+    }
+    (
+        entries.mode.map(str::to_owned),
+        entries.attempts.map(str::to_owned),
+    )
+}
+
+#[cfg(feature = "builtins")]
+pub(crate) fn read_credentials_profile_retry_entries(
+    credentials_text: &str,
+    profile: &str,
+) -> (Option<String>, Option<String>) {
+    let entries = read_retry_entries(credentials_text, profile);
+    (
+        entries.mode.map(str::to_owned),
+        entries.attempts.map(str::to_owned),
+    )
+}
+
+#[derive(Default)]
+struct RetryEntries<'a> {
+    /// Smithy replaces the unprefixed default section with a populated
+    /// profile default section even when that section lacks retry fields.
+    populated: bool,
+    mode: Option<&'a str>,
+    attempts: Option<&'a str>,
+}
+
+fn read_retry_entries<'a>(config: &'a str, section: &str) -> RetryEntries<'a> {
+    let mut entries = RetryEntries::default();
     let mut in_section = false;
-    for line in config_text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_section = trimmed == section;
+    let mut in_subsection = false;
+    for line in config.lines() {
+        let comment = line.match_indices(['#', ';']).find(|(index, _)| {
+            line[..*index]
+                .chars()
+                .next_back()
+                .is_none_or(smithy_whitespace)
+        });
+        let trimmed = comment
+            .map_or(line, |(index, _)| &line[..index])
+            .trim_matches(smithy_whitespace);
+        if let Some(header) = trimmed
+            .strip_prefix('[')
+            .and_then(|header| header.strip_suffix(']'))
+        {
+            if matches!(header, "__proto__" | "profile __proto__") {
+                return RetryEntries::default();
+            }
+            in_section = match named_profile_header(header) {
+                Some(name) => section.strip_prefix("profile.") == Some(name),
+                None => header == section,
+            };
+            in_subsection = false;
             continue;
         }
         if !in_section {
@@ -254,15 +300,47 @@ pub fn read_profile_retry_entries(
         let Some((key, value)) = trimmed.split_once('=') else {
             continue;
         };
-        let key = key.trim();
-        let value = value.trim();
-        match key {
-            "retry_mode" if retry_mode.is_none() => retry_mode = Some(value.to_owned()),
-            "max_attempts" if max_attempts.is_none() => max_attempts = Some(value.to_owned()),
-            _ => {}
+        if key.is_empty() {
+            continue;
+        }
+        let value = value.trim_matches(smithy_whitespace);
+        if value.is_empty() {
+            in_subsection = true;
+            continue;
+        }
+        entries.populated = true;
+        if !line.starts_with(smithy_whitespace) {
+            in_subsection = false;
+        }
+        if !in_subsection {
+            match key.trim_matches(smithy_whitespace) {
+                "retry_mode" => entries.mode = Some(value),
+                "max_attempts" => entries.attempts = Some(value),
+                _ => {}
+            }
         }
     }
-    (retry_mode, max_attempts)
+    entries
+}
+
+fn named_profile_header(header: &str) -> Option<&str> {
+    let (kind, name) = header.split_once(smithy_whitespace)?;
+    if kind != "profile" {
+        return None;
+    }
+    let name = name
+        .strip_prefix('"')
+        .and_then(|name| name.strip_suffix('"'))
+        .or_else(|| {
+            name.strip_prefix('\'')
+                .and_then(|name| name.strip_suffix('\''))
+        })
+        .unwrap_or(name);
+    (!name.is_empty()
+        && name
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"_-@+.%:/".contains(&ch)))
+    .then_some(name)
 }
 
 /// Classify one observed attempt failure for a Smithy source. Structured
@@ -332,27 +410,24 @@ pub fn smithy_backoff_delay_ms(
 /// Parse the Smithy retry-after hint from one response's headers, in
 /// milliseconds.
 ///
-/// `retry-after` accepts numeric seconds, an IMF-fixdate, or the source's
-/// trailing ` GMT, <seconds>` form; `x-amz-retry-after` is milliseconds.
-/// The source scans headers in its response-object enumeration order; a
-/// Rust header map carries no stable order, so opi checks `retry-after`
-/// first and `x-amz-retry-after` second (documented divergence). An
-/// unparsable value falls through to the other candidate like the source's
-/// per-header loop.
+/// The first supported field in response iteration order decides the hint.
+/// An invalid first field leaves only the jittered delay. `retry-after`
+/// accepts seconds, an IMF-fixdate or a trailing ` GMT, <seconds>` value.
+/// Like Node's HTTP handlers, use the first `retry-after` value. Repeated
+/// `x-amz-retry-after` values are equivalent to one comma-joined value, which
+/// Smithy cannot use as a millisecond delay.
 pub fn parse_smithy_retry_after(headers: &http::header::HeaderMap, now_unix: u64) -> Option<u64> {
-    if let Some(value) = headers.get("retry-after").and_then(|v| v.to_str().ok())
-        && let Some(ms) = parse_retry_after_value(value, now_unix)
-    {
-        return Some(ms);
+    let (name, value) = headers
+        .iter()
+        .find(|(name, _)| matches!(name.as_str(), "retry-after" | "x-amz-retry-after"))?;
+    let value = value.to_str().ok()?;
+    if name == "retry-after" {
+        parse_retry_after_value(value, now_unix)
+    } else if headers.get_all(name).iter().nth(1).is_some() {
+        None
+    } else {
+        value.trim().parse().ok()
     }
-    if let Some(value) = headers
-        .get("x-amz-retry-after")
-        .and_then(|v| v.to_str().ok())
-        && let Ok(ms) = value.trim().parse::<u64>()
-    {
-        return Some(ms);
-    }
-    None
 }
 
 fn parse_retry_after_value(value: &str, now_unix: u64) -> Option<u64> {
@@ -558,26 +633,40 @@ impl AdaptiveRateLimiter {
         self.measured_tx_rate
     }
 
-    /// The clock's current seconds (used to schedule the post-backoff
-    /// send-token wait at the moment the backoff will have elapsed).
+    /// The limiter clock's current seconds.
     pub fn wall_secs(&self) -> f64 {
         self.clock.now_secs()
     }
 
-    /// The milliseconds to wait for one send token at `at_secs`, consuming
-    /// it. A disabled bucket returns zero and consumes nothing.
+    /// Reserve one send token at `at_secs` and return the estimated wait.
+    /// A disabled bucket returns zero and consumes nothing.
     pub fn send_token_wait_ms(&mut self, at_secs: f64) -> u64 {
         if !self.enabled {
             return 0;
         }
         self.refill(at_secs);
-        if self.available_tokens < 1.0 {
-            let deficit = 1.0 - self.available_tokens;
-            self.available_tokens -= 1.0;
-            return ((deficit / self.fill_rate) * 1000.0).ceil() as u64;
-        }
+        let delay = self.token_deficit_delay_ms();
         self.available_tokens -= 1.0;
-        0
+        delay
+    }
+
+    /// Debit a token only when it exists at the sampled time. A caller that
+    /// must wait checks again when its timer wakes.
+    #[cfg(feature = "provider-bedrock")]
+    pub(crate) fn try_acquire_send_token(&mut self) -> std::time::Duration {
+        if !self.enabled {
+            return std::time::Duration::ZERO;
+        }
+        self.refill(self.clock.now_secs());
+        let delay = self.token_deficit_delay_ms();
+        if delay == 0 {
+            self.available_tokens -= 1.0;
+        }
+        std::time::Duration::from_millis(delay)
+    }
+
+    fn token_deficit_delay_ms(&self) -> u64 {
+        (((1.0 - self.available_tokens) / self.fill_rate) * 1000.0).ceil() as u64
     }
 
     /// Record one outcome, updating the measured rate and the CUBIC send

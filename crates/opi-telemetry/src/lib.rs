@@ -8,10 +8,14 @@
 
 pub mod backend;
 pub mod memory;
+pub mod render;
 pub mod schema;
+pub mod store;
+pub mod testing;
 #[cfg(feature = "tracing")]
 pub mod tracing;
 
+mod clock;
 mod context;
 mod metrics;
 mod noop;
@@ -20,6 +24,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
+pub use clock::telemetry_now;
 pub use context::{Instrumented, SpanOwner, TelemetryContext, TelemetrySpan};
 pub use metrics::{Counter, Histogram, InstrumentDefinition, MetricKind, Metrics, UpDownCounter};
 
@@ -50,6 +55,17 @@ impl From<String> for AttributeValue {
 /// Missing keys are absent; updates merge without removing existing keys.
 pub type Attributes = BTreeMap<String, AttributeValue>;
 
+/// Opaque, adapter-owned propagation fields. Serialize the map to pass an
+/// explicit context to a compatible receiving adapter.
+pub type TelemetryCarrier = BTreeMap<String, String>;
+
+/// An association with another span that leaves the current parent unchanged.
+#[derive(Clone, Debug)]
+pub struct SpanLink {
+    pub context: TelemetryContext,
+    pub attributes: Attributes,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ErrorStatus {
     pub name: String,
@@ -63,6 +79,7 @@ pub enum SpanStatus {
     #[default]
     Ok,
     Error {
+        #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<ErrorStatus>,
     },
 }

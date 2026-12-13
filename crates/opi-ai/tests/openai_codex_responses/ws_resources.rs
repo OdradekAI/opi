@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 const DELTA: &str = r#"{"type":"response.output_text.delta","delta":"Hello"}"#;
 
 struct StaticBearer {
-    secret: &'static str,
+    secret: String,
     account: &'static str,
 }
 
@@ -33,7 +33,7 @@ impl opi_ai::auth::AuthResolver for StaticBearer {
             Ok(ResolvedAuth {
                 env: Default::default(),
                 scheme: AuthScheme::Bearer,
-                secret: SecretString::from(self.secret),
+                secret: SecretString::from(self.secret.clone()),
                 base_url: None,
                 account_id: Some(self.account.to_owned()),
                 provenance: opi_ai::AuthProvenance::default(),
@@ -56,12 +56,20 @@ fn provider(base_url: String) -> OpenAiCodexResponsesProvider {
 }
 
 pub(super) fn models_with(base_url: String) -> Models {
+    models_with_bearer(base_url, "ws-secret".into())
+}
+
+pub(super) fn models_with_bearer(base_url: String, secret: String) -> Models {
+    models_with_route(provider(base_url), secret)
+}
+
+pub(super) fn models_with_route(provider: OpenAiCodexResponsesProvider, secret: String) -> Models {
     let mut models = Models::new();
     models
         .register_route(
-            Box::new(provider(base_url)),
+            Box::new(provider),
             Arc::new(StaticBearer {
-                secret: "ws-secret",
+                secret,
                 account: "acct-1",
             }),
             opi_ai::AuthProvenanceSource::Static,
@@ -265,6 +273,71 @@ fn ws_serve_completed(creates: &Arc<Mutex<Vec<String>>>, closes: &Arc<Mutex<usiz
     })
 }
 
+#[tokio::test]
+async fn builtin_codex_cleanup_owns_the_pooled_connection() {
+    use opi_ai::CredentialStore;
+    use opi_ai::auth::{AmbientAuthContext, InMemoryCredentialStore, OAuthCredential};
+    use opi_ai::providers::collection::{BuiltinOverrides, register_builtin};
+
+    let creates = Default::default();
+    let closes = Default::default();
+    let peer = ScriptPeer::spawn(vec![ws_serve_completed(&creates, &closes)], false);
+    let mut models = Models::new();
+    let credentials = Arc::new(InMemoryCredentialStore::new());
+    credentials
+        .write(
+            "openai-codex",
+            &OAuthCredential {
+                access: "fixture-bearer".into(),
+                refresh: "fixture-refresh".into(),
+                expires_at: Some(time::OffsetDateTime::now_utc() + time::Duration::hours(1)),
+                account_id: Some("acct-1".into()),
+                base_url: None,
+                client_id: None,
+                enterprise_domain: None,
+                available_model_ids: None,
+                available_classifier_model_ids: None,
+                scopes: None,
+            }
+            .into(),
+        )
+        .await
+        .unwrap();
+    models.set_credential_store(credentials);
+    let mut overrides = BuiltinOverrides::default();
+    overrides
+        .base_urls
+        .insert("openai-codex".into(), peer.base_url());
+    register_builtin(
+        &mut models,
+        Arc::new(AmbientAuthContext),
+        Arc::new(HttpClient::new()),
+        &overrides,
+    )
+    .expect("public built-in registration");
+    let model = models.get_model("openai-codex", "gpt-5.6-luna").unwrap();
+    let mut request = session_request("builtin-cleanup");
+    request.model = "openai-codex:gpt-5.6-luna".into();
+    request.thinking = Default::default();
+    models
+        .stream_simple(
+            ChatModelRecord::new("openai-codex", model),
+            request,
+            SimpleOptions::default(),
+        )
+        .result_after_cleanup()
+        .await
+        .expect("normally finished producer must deliver Done");
+    let cleanup = models
+        .cleanup_session_resources(Some("builtin-cleanup"))
+        .await
+        .unwrap();
+    assert_eq!(cleanup.closed_connections, 1);
+    assert_eq!(creates.lock().unwrap().len(), 1);
+    assert_eq!(*closes.lock().unwrap(), 1);
+    peer.finish();
+}
+
 /// Upgrade, send one delta, then hold: the call is busy. Returns when
 /// the client Close arrives (asserting no retry create was sent).
 fn ws_hold_busy(creates: &Arc<Mutex<Vec<String>>>) -> ConnScript {
@@ -354,6 +427,249 @@ async fn cleanup_session_closes_idle_pooled_connection() {
     assert!(report.unconfirmed_effects.is_empty());
     peer.finish();
     assert_eq!(*closes.lock().unwrap(), 1, "peer observed the Close");
+}
+
+#[tokio::test]
+async fn idle_expiry_closes_without_reacquiring_and_joins_explicit_cleanup() {
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    let (seen_tx, seen_rx) = oneshot::channel();
+    let seen_tx = Mutex::new(Some(seen_tx));
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let peer = ScriptPeer::spawn(
+        vec![Box::new(move |stream, lines| {
+            stream.write_all(&response_101(lines, &[])).unwrap();
+            // Reuse just before and across an old checkout's deadline.
+            for _ in 0..3 {
+                assert_eq!(read_frame(stream)?.0, 1);
+                write_frame(stream, 1, super::ws_path::completed_event().as_bytes());
+            }
+            let (opcode, payload) = read_frame(stream)?;
+            assert_eq!(opcode, 8);
+            assert_eq!(payload, b"\x03\xe8idle_timeout");
+            seen_tx.lock().unwrap().take().unwrap().send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            write_frame(stream, 8, &payload);
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            Ok(())
+        })],
+        false,
+    );
+    let models = models_with(peer.base_url());
+    let (stop_clock, clock_wait) = std::sync::mpsc::channel();
+    // The peer uses real sockets. Prevent the paused runtime from auto-
+    // advancing across IO or its bounded Close acknowledgement.
+    let mut watchdog = tokio::task::spawn_blocking(move || {
+        let _ = clock_wait.recv_timeout(Duration::from_secs(4));
+    });
+    tokio::time::pause();
+    for advance in [0, 299, 1] {
+        tokio::time::advance(Duration::from_secs(advance)).await;
+        models
+            .stream_simple(
+                ChatModelRecord::new("openai-codex", model(None)),
+                session_request("idle-expiry"),
+                SimpleOptions::default(),
+            )
+            .result_after_cleanup()
+            .await
+            .unwrap();
+    }
+    tokio::time::advance(Duration::from_secs(299)).await;
+    let mut seen = std::pin::pin!(seen_rx);
+    assert!(futures_util::poll!(&mut seen).is_pending());
+    tokio::time::advance(Duration::from_millis(1001)).await;
+    tokio::select! {
+        seen = &mut seen => seen.expect("peer saw the idle Close"),
+        _ = &mut watchdog => panic!("idle socket stayed open past its five-minute deadline"),
+    }
+    let unrelated = models
+        .cleanup_session_resources(Some("other"))
+        .await
+        .unwrap();
+    assert_eq!(unrelated.closed_connections, 0);
+    let mut cleanup = std::pin::pin!(models.cleanup_session_resources(Some("idle-expiry")));
+    assert!(
+        futures_util::poll!(&mut cleanup).is_pending(),
+        "cleanup must join the expired socket's pending Close"
+    );
+    release_tx.send(()).unwrap();
+    let report = cleanup.await.unwrap();
+    assert_eq!(report.closed_connections, 1);
+    assert!(report.unconfirmed_effects.is_empty());
+    assert_eq!(
+        models
+            .cleanup_session_resources(None)
+            .await
+            .unwrap()
+            .closed_connections,
+        0
+    );
+    stop_clock.send(()).unwrap();
+    watchdog.await.unwrap();
+    assert_eq!(peer.heads.lock().unwrap().len(), 1);
+    peer.finish();
+}
+
+#[tokio::test]
+async fn independent_idle_sessions_expire_after_targeted_cleanup() {
+    use std::time::Duration;
+
+    const SESSIONS: usize = 32;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let models = models_with(format!("http://{}", listener.local_addr().unwrap()));
+    let (observed, mut observations) = tokio::sync::mpsc::unbounded_channel();
+    let peer = std::thread::spawn(move || {
+        std::thread::scope(|scope| {
+            for _ in 0..SESSIONS {
+                let (mut socket, _) = listener.accept().unwrap();
+                let observed = observed.clone();
+                scope.spawn(move || {
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(6)))
+                        .unwrap();
+                    let lines = read_head(&mut socket);
+                    let session = header(&lines, "session-id")
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap();
+                    socket.write_all(&response_101(&lines, &[])).unwrap();
+                    assert_eq!(read_frame(&mut socket).unwrap().0, 1);
+                    write_frame(&mut socket, 1, super::ws_path::completed_event().as_bytes());
+                    observed.send((session, None)).unwrap();
+                    let (opcode, payload) = read_frame(&mut socket).unwrap();
+                    assert_eq!(opcode, 8);
+                    write_frame(&mut socket, 8, &payload);
+                    socket.shutdown(std::net::Shutdown::Write).unwrap();
+                    observed.send((session, Some(payload))).unwrap();
+                });
+            }
+        });
+    });
+
+    let (stop, clock_wait) = std::sync::mpsc::channel();
+    let mut watchdog = tokio::task::spawn_blocking(move || {
+        let _ = clock_wait.recv_timeout(Duration::from_secs(8));
+    });
+    tokio::time::pause();
+    tokio::select! {
+        _ = &mut watchdog => panic!("timed out waiting for the 32-session cleanup"),
+        () = async {
+            let baseline = tokio::runtime::Handle::current().metrics().num_alive_tasks();
+            let calls = (0..SESSIONS).map(|session| {
+                models.stream_simple(
+                    ChatModelRecord::new("openai-codex", model(None)),
+                    session_request(&session.to_string()),
+                    SimpleOptions::default(),
+                ).result_after_cleanup()
+            });
+            for result in futures_util::future::join_all(calls).await { result.unwrap(); }
+            let mut opened = std::collections::BTreeSet::new();
+            for _ in 0..SESSIONS {
+                let (session, payload) = observations.recv().await.unwrap();
+                assert!(payload.is_none() && opened.insert(session));
+            }
+            assert!(opened.into_iter().eq(0..SESSIONS));
+            for session in (0..SESSIONS).step_by(2) {
+                let report = models.cleanup_session_resources(Some(&session.to_string())).await.unwrap();
+                assert_eq!(report.closed_connections, 1);
+                assert_eq!(observations.recv().await.unwrap(), (session, Some(vec![3, 232])));
+            }
+            tokio::time::advance(Duration::from_millis(299_999)).await;
+            assert!(observations.try_recv().is_err());
+            tokio::time::advance(Duration::from_millis(2)).await;
+            let mut expired = std::collections::BTreeSet::new();
+            for _ in 0..SESSIONS / 2 {
+                let (session, payload) = observations.recv().await.unwrap();
+                assert_eq!(payload.as_deref(), Some(b"\x03\xe8idle_timeout".as_slice()));
+                assert!(expired.insert(session));
+            }
+            assert!(expired.into_iter().eq((1..SESSIONS).step_by(2)));
+            assert!(models.cleanup_session_resources(None).await.unwrap().unconfirmed_effects.is_empty());
+            while tokio::runtime::Handle::current().metrics().num_alive_tasks() > baseline {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(tokio::runtime::Handle::current().metrics().num_alive_tasks(), baseline);
+            assert_eq!(models.cleanup_session_resources(None).await.unwrap().closed_connections, 0);
+        } => {}
+    }
+    stop.send(()).unwrap();
+    watchdog.await.unwrap();
+    peer.join().unwrap();
+}
+
+#[tokio::test]
+async fn retry_cleanup_reports_an_idle_close_failure_after_the_first_waiter_drops() {
+    use std::time::Duration;
+
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+    let (end_peer, end_peer_rx) = std::sync::mpsc::channel();
+    let seen_tx = Mutex::new(Some(seen_tx));
+    let end_peer_rx = Mutex::new(end_peer_rx);
+    let peer = ScriptPeer::spawn(
+        vec![Box::new(move |stream, lines| {
+            stream.write_all(&response_101(lines, &[])).unwrap();
+            assert_eq!(read_frame(stream)?.0, 1);
+            write_frame(stream, 1, super::ws_path::completed_event().as_bytes());
+            let (opcode, payload) = read_frame(stream)?;
+            assert_eq!(opcode, 8);
+            assert_eq!(payload, b"\x03\xe8idle_timeout");
+            seen_tx.lock().unwrap().take().unwrap().send(()).unwrap();
+            // End the peer after the original waiter has been dropped.
+            end_peer_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            Ok(())
+        })],
+        false,
+    );
+    let models = models_with(peer.base_url());
+    let (stop_clock, clock_wait) = std::sync::mpsc::channel();
+    let mut watchdog = tokio::task::spawn_blocking(move || {
+        let _ = clock_wait.recv_timeout(Duration::from_secs(8));
+    });
+    tokio::time::pause();
+    tokio::select! {
+        _ = &mut watchdog => panic!("idle Close retry timed out"),
+        () = async {
+            let session = "idle-unconfirmed";
+            let runtime = tokio::runtime::Handle::current();
+            let baseline = runtime.metrics().num_alive_tasks();
+            models.stream_simple(
+                ChatModelRecord::new("openai-codex", model(None)),
+                session_request(session),
+                SimpleOptions::default(),
+            ).result_after_cleanup().await.unwrap();
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(Duration::from_millis(300_001)).await;
+            seen_rx.await.unwrap();
+            let mut cleanup = Box::pin(models.cleanup_session_resources(Some(session)));
+            assert!(futures_util::poll!(&mut cleanup).is_pending());
+            drop(cleanup);
+
+            end_peer.send(()).unwrap();
+            while runtime.metrics().num_alive_tasks() > baseline {
+                tokio::task::yield_now().await;
+            }
+            let Err(CleanupError::Incomplete { report }) =
+                models.cleanup_session_resources(Some(session)).await else {
+                    panic!("retry failed to recover the selected Close result");
+                };
+            assert_eq!(report.closed_connections, 0);
+            assert_eq!(report.unconfirmed_effects.len(), 1);
+            assert!(report.unconfirmed_effects[0].contains("idle Close handshake unconfirmed"));
+            assert_eq!(models.cleanup_session_resources(Some(session)).await.unwrap().closed_connections, 0);
+        } => {}
+    }
+    stop_clock.send(()).unwrap();
+    watchdog.await.unwrap();
+    peer.finish();
 }
 
 #[tokio::test]
@@ -490,7 +806,10 @@ async fn connecting_attempt_cancelled_before_request_frame() {
                         .lock()
                         .unwrap()
                         .push(String::from_utf8_lossy(&payload).into_owned()),
-                    8 => return Ok(()),
+                    8 => {
+                        write_frame(stream, 8, &payload);
+                        return Ok(());
+                    }
                     other => return Err(format!("unexpected opcode {other}")),
                 }
             }

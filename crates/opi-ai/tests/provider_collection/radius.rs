@@ -1,4 +1,4 @@
-//! Radius' fixed Pi 1.5 catalog, dynamic refresh, and Pi Messages route.
+//! Radius' fixed Pi 1.6.1 catalog, dynamic refresh, and Pi Messages route.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -17,11 +17,12 @@ use wiremock::{
 
 const PROVIDER: &str = "radius";
 const FIXTURE_KEY: &str = "radius-fixture-key";
-const PUBLISHED_IDS: [&str; 28] = [
+const PUBLISHED_IDS: [&str; 39] = [
     "balanced",
     "cheap",
     "claude-fable-5",
     "claude-fable-5-1",
+    "claude-fable-5-2",
     "claude-haiku-4-5",
     "claude-haiku-5-5",
     "claude-opus-4-5",
@@ -32,6 +33,10 @@ const PUBLISHED_IDS: [&str; 28] = [
     "claude-sonnet-5",
     "claude-sonnet-5-5",
     "deepseek-v4.1-flash",
+    "gemini-3.8-flash",
+    "gemini-4-argon",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
     "glm-5.3",
     "glm-5.3-flash",
     "gpt-5.6-luna",
@@ -41,9 +46,15 @@ const PUBLISHED_IDS: [&str; 28] = [
     "gpt-6-luna",
     "gpt-6-sol",
     "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
     "grok-4.7",
     "kimi-k3",
+    "kimi-k3.1-pro",
+    "minimax-m3",
     "minimax-m3.1-flash",
+    "mistral-large-4",
     "precise",
     "recursive/flint",
 ];

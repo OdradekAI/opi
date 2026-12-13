@@ -42,6 +42,10 @@ pub use opi_ai::auth::oauth::codex::{
     CODEX_DEVICE_REDIRECT_URI, CODEX_DEVICE_TIMEOUT, CODEX_DEVICE_TOKEN_URL,
     CODEX_DEVICE_USER_CODE_URL, CODEX_DEVICE_VERIFICATION_URI, CodexOAuthProvider,
 };
+use opi_ai::auth::oauth::openrouter::{
+    OPENROUTER_AUTHORIZE_URL, OPENROUTER_LOGIN_TIMEOUT, OPENROUTER_TOKEN_URL,
+    OpenRouterOAuthProvider,
+};
 use opi_ai::auth::{LoginPresenter, OAuthLoginMethod, OAuthProvider};
 use opi_ai::credential::{BoxAuthFuture, CredentialStoreError};
 use opi_ai::provider::ProviderError;
@@ -84,6 +88,7 @@ pub(crate) struct CopilotOAuthEndpointConfig {
     device_authorization_url: String,
     token_url: String,
     copilot_token_url: String,
+    models_base_url: String,
     login_timeout: Duration,
 }
 
@@ -105,6 +110,9 @@ pub(crate) struct OAuthEndpointConfig {
     anthropic: AnthropicOAuthEndpointConfig,
     copilot: CopilotOAuthEndpointConfig,
     codex: CodexOAuthEndpointConfig,
+    openrouter_authorize_url: String,
+    openrouter_token_url: String,
+    openrouter_timeout: Duration,
 }
 
 impl OAuthEndpointConfig {
@@ -121,6 +129,7 @@ impl OAuthEndpointConfig {
                 device_authorization_url: "https://github.com/login/device/code".to_owned(),
                 token_url: "https://github.com/login/oauth/access_token".to_owned(),
                 copilot_token_url: "https://api.github.com/copilot_internal/v2/token".to_owned(),
+                models_base_url: crate::github_copilot::GITHUB_COPILOT_DEFAULT_BASE_URL.to_owned(),
                 login_timeout: LOGIN_TIMEOUT,
             },
             codex: CodexOAuthEndpointConfig {
@@ -134,6 +143,9 @@ impl OAuthEndpointConfig {
                 browser_timeout: LOGIN_TIMEOUT,
                 device_timeout: CODEX_DEVICE_TIMEOUT,
             },
+            openrouter_authorize_url: OPENROUTER_AUTHORIZE_URL.into(),
+            openrouter_token_url: OPENROUTER_TOKEN_URL.into(),
+            openrouter_timeout: OPENROUTER_LOGIN_TIMEOUT,
         }
     }
 
@@ -154,6 +166,7 @@ impl OAuthEndpointConfig {
                 device_authorization_url: format!("{base_url}/copilot/device/code"),
                 token_url: format!("{base_url}/copilot/oauth/token"),
                 copilot_token_url: format!("{base_url}/copilot/token"),
+                models_base_url: base_url.to_owned(),
                 login_timeout,
             },
             codex: CodexOAuthEndpointConfig {
@@ -167,6 +180,9 @@ impl OAuthEndpointConfig {
                 browser_timeout: login_timeout,
                 device_timeout: codex_device_timeout,
             },
+            openrouter_authorize_url: OPENROUTER_AUTHORIZE_URL.into(),
+            openrouter_token_url: format!("{base_url}/api/v1/auth/keys"),
+            openrouter_timeout: login_timeout,
         }
     }
 }
@@ -713,6 +729,14 @@ impl OAuthProviderRegistry {
     ) -> Self {
         let mut registry = Self::new();
         registry
+            .register(Arc::new(OpenRouterOAuthProvider::with_http_client(
+                endpoints.openrouter_authorize_url.clone(),
+                endpoints.openrouter_token_url.clone(),
+                endpoints.openrouter_timeout,
+                client.clone(),
+            )))
+            .expect("OpenRouter OAuth provider id is unique in a fresh registry");
+        registry
             .register(Arc::new(AnthropicOAuthProvider::with_http_client(
                 endpoints.anthropic.authorize_url.clone(),
                 endpoints.anthropic.token_url.clone(),
@@ -745,14 +769,8 @@ impl OAuthProviderRegistry {
             .map(|model| model.id)
             .collect::<Vec<String>>();
         // Models base: the token's proxy endpoint wins (pi `toAuth`), then
-        // the enterprise domain; a token without either hint falls back to
-        // the configured exchange endpoint's origin, which keeps offline
-        // endpoint overrides on their own server.
-        let exchange_origin = copilot
-            .copilot_token_url
-            .rsplit_once("/copilot")
-            .map(|(origin, _)| origin.to_owned())
-            .unwrap_or_else(|| copilot.copilot_token_url.clone());
+        // the enterprise domain; a token without either hint uses this
+        // deployment's model service, independent of the exchange origin.
         registry
             .register(Arc::new(GitHubCopilotOAuthProvider::new_with_endpoints(
                 CopilotUrls {
@@ -762,7 +780,7 @@ impl OAuthProviderRegistry {
                 },
                 Arc::new(opi_ai::auth::oauth::copilot::copilot_urls_for_domain),
                 {
-                    let exchange_origin = exchange_origin.clone();
+                    let models_base_url = copilot.models_base_url.clone();
                     Arc::new(move |token: &str, domain: Option<&str>| {
                         if let Some(url) = opi_ai::auth::oauth::copilot::base_url_from_token(token)
                         {
@@ -771,7 +789,7 @@ impl OAuthProviderRegistry {
                         if domain.is_some() {
                             return opi_ai::auth::oauth::copilot::request_base_url(None, domain);
                         }
-                        exchange_origin.clone()
+                        models_base_url.clone()
                     })
                 },
                 policy_whitelist,
@@ -782,10 +800,8 @@ impl OAuthProviderRegistry {
         registry
     }
 
-    /// Register the three production OAuth providers (Anthropic PKCE, GitHub
-    /// Copilot device-code, OpenAI Codex browser/device-code) with their
-    /// production endpoints and client ids. This is the single source of truth
-    /// the provider factory and the `/login` command consult.
+    /// Register the production Anthropic, GitHub Copilot, OpenAI Codex, and
+    /// OpenRouter OAuth flows used by the provider factory and `/login`.
     ///
     /// The endpoint and client-id constants below are pinned to the reviewed
     /// `.repo/pi-0.80.6` OAuth profiles. Tests remain offline and never contact
@@ -795,6 +811,16 @@ impl OAuthProviderRegistry {
             &OAuthEndpointConfig::production(),
             production_oauth_client(),
         )
+    }
+
+    pub(crate) fn set_codex_transport(
+        &mut self,
+        transport: &opi_ai::http::HttpClient,
+    ) -> Result<(), opi_ai::http::HttpClientBuildError> {
+        let flow = CodexOAuthProvider::with_model_transport(transport)?;
+        self.providers
+            .insert(crate::openai_codex::PROVIDER_ID.into(), Arc::new(flow));
+        Ok(())
     }
 }
 

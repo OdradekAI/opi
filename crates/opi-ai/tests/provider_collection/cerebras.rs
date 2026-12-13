@@ -1,4 +1,4 @@
-//! Cerebras' fixed Pi 1.5 catalog and OpenAI Completions dispatch.
+//! Cerebras' fixed Pi 1.6.1 catalog and OpenAI Completions dispatch.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -95,7 +95,7 @@ async fn builtin_cerebras_lists_the_published_catalog() {
         .unwrap();
     assert_eq!(gpt.raw["cost"]["cacheRead"], 0.35);
     assert_eq!(gpt.raw["compat"]["supportsStore"], false);
-    assert_eq!(gpt.raw["compat"]["supportsDeveloperRole"], false);
+    assert!(gpt.raw["compat"].get("supportsDeveloperRole").is_none());
 
     let info = models.get_model(PROVIDER, "gpt-oss-120b").unwrap();
     assert!(matches!(&info.compat, WireCompat::OpenAiCompletions(_)));
@@ -103,6 +103,10 @@ async fn builtin_cerebras_lists_the_published_catalog() {
         unreachable!();
     };
     assert!(compat.max_tokens_field.is_none());
+    assert_eq!(
+        compat.instruction_role,
+        Some(opi_ai::model_info::ChatInstructionRole::System)
+    );
     assert!(compat.supports_reasoning_effort.is_none());
 }
 

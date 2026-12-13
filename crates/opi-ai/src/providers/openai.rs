@@ -37,6 +37,8 @@ use crate::types::headers::ProviderHeaders;
 /// - `cache_key`: emit `prompt_cache_key` for OpenAI prompt-cache affinity
 /// - `send_session_affinity_headers`: session-affinity header policy
 /// - `require_assistant_after_tool_result`: legacy wire bridge projection
+/// - `requires_non_null_assistant_content`: empty text for tool-only assistant
+///   turns
 /// - `requires_thinking_as_text`: replay thinking as plain text
 /// - `requires_reasoning_content_on_assistant_messages`: DeepSeek-style
 ///   empty `reasoning_content` on assistant messages
@@ -171,6 +173,7 @@ impl OpenAiConfiguredRoute {
             })
             .collect();
         let direct_prompt_cache_key = provider_id == "openai";
+        let copilot_initiator = provider_id == "github-copilot";
         Self {
             route: OpenAiRouteContext {
                 wire: crate::WireApi::OpenAiCompletions,
@@ -188,7 +191,7 @@ impl OpenAiConfiguredRoute {
                 catalog_compat: false,
                 auth_invalid_policy: AuthInvalidPolicy::CredentialManaged,
                 direct_prompt_cache_key,
-                copilot_initiator: false,
+                copilot_initiator,
             },
         }
     }
@@ -201,6 +204,7 @@ impl OpenAiConfiguredRoute {
         extra_headers: Vec<(String, String)>,
         models: Vec<ModelInfo>,
     ) -> Self {
+        let copilot_initiator = provider_id == "github-copilot";
         let models = models
             .into_iter()
             .map(|mut model| {
@@ -232,7 +236,7 @@ impl OpenAiConfiguredRoute {
                 catalog_compat: false,
                 auth_invalid_policy: AuthInvalidPolicy::Static,
                 direct_prompt_cache_key: false,
-                copilot_initiator: false,
+                copilot_initiator,
             },
         }
     }
@@ -245,6 +249,7 @@ impl OpenAiConfiguredRoute {
         models: Vec<ModelInfo>,
         client: Arc<HttpClient>,
     ) -> Self {
+        let copilot_initiator = provider_id == "github-copilot";
         Self {
             route: OpenAiRouteContext {
                 wire: crate::WireApi::OpenAiCompletions,
@@ -262,7 +267,7 @@ impl OpenAiConfiguredRoute {
                 catalog_compat: true,
                 auth_invalid_policy: AuthInvalidPolicy::Static,
                 direct_prompt_cache_key: false,
-                copilot_initiator: false,
+                copilot_initiator,
             },
         }
     }
@@ -273,9 +278,8 @@ impl OpenAiConfiguredRoute {
         self
     }
 
-    /// Enable the GitHub Copilot `X-Initiator` request header. The value is
-    /// derived inside each stream from the last conversation message: user
-    /// prompts map to `user`; assistant/tool continuations map to `agent`.
+    /// Enable GitHub Copilot's dynamic headers on a mapped alias.
+    /// Routes named `github-copilot` already enable them.
     pub fn with_copilot_initiator(mut self) -> Self {
         self.policy.copilot_initiator = true;
         self

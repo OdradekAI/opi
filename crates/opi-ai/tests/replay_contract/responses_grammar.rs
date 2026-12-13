@@ -47,6 +47,7 @@ fn grammar_call_and_result_replay_as_custom_items_with_ctc_ids() {
     let mut same_identity_call = call("call_g|ctc_1", "grammar-tool");
     if let AssistantContent::ToolCall { tool_call } = &mut same_identity_call {
         tool_call.arguments = json!({"input": "raw input"}).to_string();
+        tool_call.namespace = Some("fixture".into());
     }
     let mut assistant_message = assistant(vec![same_identity_call], StopReason::ToolUse);
     if let Message::Assistant(inner) = &mut assistant_message {
@@ -81,6 +82,13 @@ fn grammar_call_and_result_replay_as_custom_items_with_ctc_ids() {
         serialized.contains("\"id\":\"ctc_1\""),
         "the packed ctc_ item id restores on replay: {serialized}"
     );
+    let items = body["input"].as_array().unwrap();
+    let call = items
+        .iter()
+        .find(|item| item["type"] == "custom_tool_call")
+        .unwrap();
+    assert_eq!(call["status"], "completed");
+    assert_eq!(call["namespace"], "fixture");
     assert!(
         serialized.contains("\"type\":\"custom_tool_call_output\""),
         "the grammar result replays as a custom output item: {serialized}"

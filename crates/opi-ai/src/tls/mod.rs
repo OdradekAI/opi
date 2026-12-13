@@ -200,35 +200,23 @@ impl TlsOptions {
     /// Extend the pinned default root bundle with additional roots supplied
     /// as PEM (one or more `CERTIFICATE` blocks).
     pub fn with_extra_roots_pem(mut self, pem: &[u8]) -> Result<Self, TlsConfigError> {
-        let mut extra = match &mut self.trust {
-            TrustRoots::PinnedNodeDefaultWithExtra(extra) => std::mem::take(extra),
-            TrustRoots::PinnedNodeDefault => Vec::new(),
+        let roots = decode_roots_pem(pem)?;
+        match &mut self.trust {
+            TrustRoots::PinnedNodeDefault => {
+                self.trust = TrustRoots::PinnedNodeDefaultWithExtra(roots);
+            }
+            TrustRoots::PinnedNodeDefaultWithExtra(extra) => extra.extend(roots),
             TrustRoots::Explicit(_) | TrustRoots::HostSystem => {
                 return Err(TlsConfigError::RootDecode);
             }
-        };
-        extra.extend(
-            CertificateDer::pem_slice_iter(pem)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| TlsConfigError::RootDecode)?,
-        );
-        if extra.is_empty() {
-            return Err(TlsConfigError::RootDecode);
         }
-        self.trust = TrustRoots::PinnedNodeDefaultWithExtra(extra);
         Ok(self)
     }
 
     /// Replace the default bundle with explicit roots supplied as PEM (one
     /// or more `CERTIFICATE` blocks). An empty set is rejected.
     pub fn with_explicit_roots_pem(mut self, pem: &[u8]) -> Result<Self, TlsConfigError> {
-        let roots: Vec<_> = CertificateDer::pem_slice_iter(pem)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| TlsConfigError::RootDecode)?;
-        if roots.is_empty() {
-            return Err(TlsConfigError::RootDecode);
-        }
-        self.trust = TrustRoots::Explicit(roots);
+        self.trust = TrustRoots::Explicit(decode_roots_pem(pem)?);
         Ok(self)
     }
 
@@ -285,10 +273,26 @@ impl TlsOptions {
         self.identity.is_some()
     }
 
+    #[cfg(feature = "oauth-store")]
+    pub(crate) fn without_client_identity(mut self) -> Self {
+        self.identity = None;
+        self
+    }
+
     /// The configured ALPN preference.
     pub fn alpn_preference(&self) -> AlpnPreference {
         self.alpn
     }
+}
+
+fn decode_roots_pem(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, TlsConfigError> {
+    let roots = CertificateDer::pem_slice_iter(pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| TlsConfigError::RootDecode)?;
+    if roots.is_empty() {
+        return Err(TlsConfigError::RootDecode);
+    }
+    Ok(roots)
 }
 
 /// The frozen instance `aws-lc-rs` provider with the declared key-exchange
@@ -319,49 +323,44 @@ impl TlsOptions {
     /// resolved here, returning typed redacted failures.
     #[cfg_attr(not(feature = "http-transport"), allow(dead_code))]
     pub(crate) fn freeze(&self) -> Result<FrozenTls, TlsConfigError> {
-        let mut roots = RootCertStore::empty();
-        match &self.trust {
-            TrustRoots::PinnedNodeDefault | TrustRoots::PinnedNodeDefaultWithExtra(_) => {
-                for cert in CertificateDer::pem_slice_iter(
-                    node_trust::NODE_ROOT_CERTIFICATES_PEM.as_bytes(),
-                ) {
-                    roots
-                        .add(cert.map_err(|_| TlsConfigError::DefaultRootStore)?)
-                        .map_err(|_| TlsConfigError::DefaultRootStore)?;
+        let roots = match &self.trust {
+            TrustRoots::PinnedNodeDefault => node_trust::roots()?,
+            TrustRoots::PinnedNodeDefaultWithExtra(extra) => {
+                let mut roots = node_trust::roots()?;
+                let store = Arc::make_mut(&mut roots);
+                for cert in extra {
+                    store
+                        .add(cert.clone())
+                        .map_err(|_| TlsConfigError::RootDecode)?;
                 }
-                if roots.is_empty() {
-                    return Err(TlsConfigError::DefaultRootStore);
-                }
-                if let TrustRoots::PinnedNodeDefaultWithExtra(extra) = &self.trust {
-                    for cert in extra {
-                        roots
-                            .add(cert.clone())
-                            .map_err(|_| TlsConfigError::RootDecode)?;
-                    }
-                }
+                roots
             }
             TrustRoots::Explicit(explicit) => {
                 if explicit.is_empty() {
                     return Err(TlsConfigError::RootDecode);
                 }
+                let mut roots = RootCertStore::empty();
                 for cert in explicit {
                     roots
                         .add(cert.clone())
                         .map_err(|_| TlsConfigError::RootDecode)?;
                 }
+                Arc::new(roots)
             }
             TrustRoots::HostSystem => {
                 let native = rustls_native_certs::load_native_certs();
                 if native.certs.is_empty() {
                     return Err(TlsConfigError::HostRootsUnavailable);
                 }
+                let mut roots = RootCertStore::empty();
                 for cert in native.certs {
                     roots
                         .add(cert)
                         .map_err(|_| TlsConfigError::HostRootsUnavailable)?;
                 }
+                Arc::new(roots)
             }
-        }
+        };
 
         let builder = rustls::ClientConfig::builder_with_provider(provider_instance())
             .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])

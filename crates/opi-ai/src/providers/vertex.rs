@@ -17,32 +17,6 @@ use crate::registry::ModelCapabilities;
 /// Canonical provider-facing name for the neutral Vertex route context.
 pub type VertexProvider = VertexRouteContext;
 
-/// Build the Vertex publisher-model collection for the selected auth scope.
-///
-/// Endpoint selection is provider configuration. Wire adapters consume the
-/// resolved route through `VertexRouteContext` and do not select hosts.
-pub(crate) fn vertex_collection_url(
-    base_url: Option<&str>,
-    project_location: Option<(&str, &str)>,
-) -> String {
-    let base = base_url.map(str::to_owned).unwrap_or_else(|| {
-        match project_location.map(|(_, location)| location) {
-            None | Some("global") => "https://aiplatform.googleapis.com".into(),
-            Some(location @ ("us" | "eu")) => {
-                format!("https://aiplatform.{location}.rep.googleapis.com")
-            }
-            Some(location) => format!("https://{location}-aiplatform.googleapis.com"),
-        }
-    });
-    let base = base.trim_end_matches('/');
-    match project_location {
-        Some((project, location)) => {
-            format!("{base}/v1/projects/{project}/locations/{location}/publishers/google/models")
-        }
-        None => format!("{base}/v1/publishers/google/models"),
-    }
-}
-
 impl fmt::Debug for VertexRouteContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VertexProvider")
@@ -66,9 +40,9 @@ impl VertexRouteContext {
         )
     }
 
-    /// Create the API-key Express provider (no project/location): requests
-    /// go to `{base}/v1/publishers/google/models/{model}:streamGenerateContent`
-    /// with the `x-goog-api-key` header.
+    /// Create the API-key Express provider. Requests use the
+    /// `x-goog-api-key` header. Short names are relative to
+    /// `{base}/v1/publishers/google/models`.
     pub fn express(base_url: Option<String>) -> Self {
         Self::from_models(
             "vertex",
@@ -137,9 +111,12 @@ impl VertexRouteContext {
         }
     }
 
-    /// Resolve the collection endpoint for the selected Express or ADC scope.
-    pub(crate) fn collection_url(&self, project_location: Option<(&str, &str)>) -> String {
-        vertex_collection_url(self.base_url.as_deref(), project_location)
+    pub(crate) fn model_endpoint(
+        &self,
+        project_location: Option<(&str, &str)>,
+        model_id: &str,
+    ) -> String {
+        Self::resolve_model_endpoint(self.base_url.as_deref(), project_location, model_id)
     }
 
     /// Replace the HTTP client (for shared connection pooling).

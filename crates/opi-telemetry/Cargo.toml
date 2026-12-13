@@ -14,10 +14,12 @@ default = []
 tracing = ["dep:tracing", "dep:tracing-core"]
 
 [dependencies]
+ryu-js = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 tracing = { workspace = true, optional = true }
 tracing-core = { workspace = true, optional = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
 futures-util = { workspace = true }

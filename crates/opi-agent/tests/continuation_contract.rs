@@ -7,14 +7,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use opi_agent::event::AgentEvent;
 use opi_agent::hooks::{
-    AfterToolCallContext, AfterToolCallResult, AgentHooks, PrepareNextTurnContext,
-    ShouldStopAfterTurnContext,
+    AfterToolCallContext, AfterToolCallResult, AgentHooks, FinishTurnContext,
+    PrepareNextTurnContext, TurnDecision,
 };
-use opi_agent::loop_types::{InferenceConfig, ModelSelection, NextTurnState};
-use opi_agent::{AgentError, AgentLoopConfig, AgentLoopContext, AgentMessage};
+use opi_agent::loop_types::{ContinuationError, InferenceConfig, ModelSelection, NextTurnState};
+use opi_agent::{Agent, AgentError, AgentLoopConfig, AgentLoopContext, AgentMessage};
 use opi_ai::message::{InputContent, Message, UserMessage};
 use opi_ai::test_support::{
     MockProvider, single_route_collection, text_response, tool_call_response,
@@ -91,6 +92,368 @@ fn public_agent(collection: opi_ai::Models, hooks: Box<dyn AgentHooks>) -> opi_a
         hooks,
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn context_continuation_preserves_input_and_prefers_steering() {
+    let provider = MockProvider::new(
+        "mock",
+        vec![
+            text_response("first"),
+            text_response("second"),
+            text_response("third"),
+        ],
+    );
+    let calls = provider.call_log_handle();
+    let mut agent = Agent::for_model(
+        Arc::new(single_route_collection(Box::new(provider))),
+        "mock:mock-model",
+    )
+    .unwrap();
+    assert!(matches!(
+        agent.continue_from_context().await.error(),
+        Some(AgentError::InvalidContinuation(
+            ContinuationError::NoMessages
+        ))
+    ));
+    let mut state = agent.state_snapshot();
+    state.context.push(user_message("existing"));
+    agent.replace_state(state).unwrap();
+    agent
+        .continue_from_context()
+        .await
+        .into_execution_result()
+        .unwrap();
+    assert!(matches!(
+        agent.continue_from_context().await.error(),
+        Some(AgentError::InvalidContinuation(
+            ContinuationError::AssistantWithoutQueuedInput
+        ))
+    ));
+    agent.follow_up("follow-up".into());
+    agent.steer("steering".into());
+    agent
+        .continue_from_context()
+        .await
+        .into_execution_result()
+        .unwrap();
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(texts(calls[0].context.messages()), ["existing"]);
+    assert_eq!(texts(calls[1].context.messages()), ["existing", "steering"]);
+    assert_eq!(
+        texts(calls[2].context.messages()),
+        ["existing", "steering", "follow-up"]
+    );
+}
+
+#[tokio::test]
+async fn context_continuation_accepts_a_tool_result_without_reexecution() {
+    let provider = MockProvider::new(
+        "mock",
+        vec![
+            tool_call_response("call", "work", "{}"),
+            text_response("first result"),
+            text_response("resumed result"),
+        ],
+    );
+    let calls = provider.call_log_handle();
+    let count = Arc::new(AtomicUsize::new(0));
+    let mut agent = Agent::for_model(
+        Arc::new(single_route_collection(Box::new(provider))),
+        "mock:mock-model",
+    )
+    .unwrap();
+    agent
+        .set_tools(
+            common::registrations_from(vec![Box::new(common::RecordingTool::new(
+                "work",
+                count.clone(),
+            ))]),
+            common::permissive_authorizer(),
+        )
+        .unwrap();
+    agent
+        .prompt("work once")
+        .await
+        .into_execution_result()
+        .unwrap();
+    let mut state = agent.state_snapshot();
+    assert!(matches!(
+        state.context.pop(),
+        Some(AgentMessage::Llm(Message::Assistant(_)))
+    ));
+    assert!(matches!(
+        state.context.last(),
+        Some(AgentMessage::Llm(Message::ToolResult(_)))
+    ));
+    agent.replace_state(state).unwrap();
+    agent
+        .continue_from_context()
+        .await
+        .into_execution_result()
+        .unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(texts(calls[2].context.messages()), ["work once"]);
+    assert!(
+        matches!(calls[2].context.messages().last(), Some(Message::ToolResult(result)) if result.tool_call_id == "call")
+    );
+}
+
+struct FinishTurnProbe {
+    decisions: Mutex<VecDeque<TurnDecision>>,
+    observations: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl AgentHooks for FinishTurnProbe {
+    fn finish_turn<'a>(
+        &'a self,
+        ctx: FinishTurnContext<'a>,
+        _signal: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
+        Box::pin(async move {
+            assert!(matches!(
+                ctx.message,
+                AgentMessage::Llm(Message::Assistant(_))
+            ));
+            if let Some(expected) = ctx.tool_results.last() {
+                assert!(
+                    matches!(ctx.state.context.last(), Some(AgentMessage::Llm(Message::ToolResult(actual))) if actual.tool_call_id == expected.tool_call_id)
+                );
+            }
+            self.observations.lock().unwrap().push("finish");
+            Ok(self.decisions.lock().unwrap().pop_front().unwrap())
+        })
+    }
+}
+
+#[tokio::test]
+async fn finish_turn_observes_committed_tool_results_and_can_continue_without_input() {
+    let provider = MockProvider::new(
+        "mock",
+        vec![
+            tool_call_response("call", "work", "{}"),
+            text_response("regular continuation"),
+            text_response("context-only continuation"),
+        ],
+    );
+    let calls = provider.call_log_handle();
+    let observations = Arc::new(Mutex::new(Vec::new()));
+    let hooks = FinishTurnProbe {
+        decisions: Mutex::new(VecDeque::from([
+            TurnDecision::Natural,
+            TurnDecision::Continue,
+            TurnDecision::Stop,
+        ])),
+        observations: observations.clone(),
+    };
+    let sink = Box::new({
+        let observations = observations.clone();
+        move |event| match event {
+            AgentEvent::TurnEnd { .. } => observations.lock().unwrap().push("end"),
+            AgentEvent::AgentEnd { .. } => observations.lock().unwrap().push("agent_end"),
+            _ => {}
+        }
+    });
+    opi_agent::agent_loop(
+        context(provider),
+        AgentLoopConfig::default(),
+        &hooks,
+        sink,
+        CancellationToken::new(),
+    )
+    .await
+    .into_execution_result()
+    .unwrap();
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(texts(calls[2].context.messages()), ["start"]);
+    assert!(matches!(
+        calls[2].context.messages().last(),
+        Some(Message::Assistant(_))
+    ));
+    assert_eq!(
+        *observations.lock().unwrap(),
+        [
+            "finish",
+            "end",
+            "finish",
+            "end",
+            "finish",
+            "end",
+            "agent_end"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn cancellation_from_turn_end_takes_priority_over_a_finish_stop() {
+    let provider = MockProvider::new("mock", vec![text_response("complete")]);
+    let calls = provider.call_log_handle();
+    let mut ctx = context(provider);
+    let queued = Arc::new(Mutex::new(VecDeque::from(["later".to_owned()])));
+    ctx.follow_up_queue = Some(queued.clone());
+    let observations = Arc::new(Mutex::new(Vec::new()));
+    let hooks = FinishTurnProbe {
+        decisions: Mutex::new(VecDeque::from([TurnDecision::Stop])),
+        observations: observations.clone(),
+    };
+    let cancel = CancellationToken::new();
+    let sink = Box::new({
+        let cancel = cancel.clone();
+        let observations = observations.clone();
+        move |event| match event {
+            AgentEvent::TurnEnd { .. } => {
+                observations.lock().unwrap().push("end");
+                cancel.cancel();
+            }
+            AgentEvent::AgentEnd { .. } => observations.lock().unwrap().push("agent_end"),
+            _ => {}
+        }
+    });
+    let result = opi_agent::agent_loop(ctx, AgentLoopConfig::default(), &hooks, sink, cancel).await;
+    assert!(matches!(result.error(), Some(AgentError::Cancelled)));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert_eq!(
+        *observations.lock().unwrap(),
+        ["finish", "end", "agent_end"]
+    );
+    assert_eq!(
+        *queued.lock().unwrap(),
+        VecDeque::from(["later".to_owned()])
+    );
+}
+
+#[tokio::test]
+async fn terminal_listener_settles_in_order_before_agent_is_idle() {
+    let provider = MockProvider::new(
+        "mock",
+        vec![text_response("first"), text_response("second")],
+    );
+    let mut agent = Agent::for_model(
+        Arc::new(single_route_collection(Box::new(provider))),
+        "mock:mock-model",
+    )
+    .unwrap();
+    let control = agent.control_handle();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let terminals = Arc::new(AtomicUsize::new(0));
+    let listener = agent.subscribe_async({
+        let entered = entered.clone();
+        let release = release.clone();
+        move |event, _cancel| {
+            let entered = entered.clone();
+            let release = release.clone();
+            async move {
+                if matches!(*event, AgentEvent::AgentEnd { .. }) {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+            }
+        }
+    });
+    agent.subscribe(Box::new({
+        let terminals = terminals.clone();
+        move |event| {
+            if matches!(event, AgentEvent::AgentEnd { .. }) {
+                terminals.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }));
+    assert!(!control.is_running());
+    let (result, ()) = tokio::join!(agent.prompt("first"), async {
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        assert!(control.is_running());
+        assert_eq!(terminals.load(Ordering::SeqCst), 0);
+        release.notify_one();
+    });
+    result.into_execution_result().unwrap();
+    assert!(!control.is_running());
+    assert_eq!(terminals.load(Ordering::SeqCst), 1);
+    listener.unsubscribe();
+    tokio::time::timeout(Duration::from_secs(5), agent.prompt("second"))
+        .await
+        .unwrap()
+        .into_execution_result()
+        .unwrap();
+    assert_eq!(terminals.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn cancelling_asynchronous_listener_uses_active_run_token() {
+    let provider = MockProvider::new("mock", vec![]);
+    let calls = provider.call_log_handle();
+    let mut agent = Agent::for_model(
+        Arc::new(single_route_collection(Box::new(provider))),
+        "mock:mock-model",
+    )
+    .unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let terminals = Arc::new(AtomicUsize::new(0));
+    agent.subscribe_async({
+        let entered = entered.clone();
+        let terminals = terminals.clone();
+        move |event, cancel| {
+            let entered = entered.clone();
+            let terminals = terminals.clone();
+            async move {
+                match *event {
+                    AgentEvent::TurnStart => {
+                        entered.notify_one();
+                        cancel.cancelled().await;
+                    }
+                    AgentEvent::AgentEnd { .. } => {
+                        assert!(cancel.is_cancelled());
+                        terminals.fetch_add(1, Ordering::SeqCst);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    let run = agent.arm_run();
+    let control = agent.control_handle_for_run(&run).unwrap();
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(agent.prompt_armed("cancel", run), async {
+            entered.notified().await;
+            assert!(calls.lock().unwrap().is_empty());
+            control.abort();
+        })
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result.error(), Some(AgentError::Cancelled)));
+    assert!(!control.is_running());
+    assert_eq!(terminals.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn low_level_observer_consumer_can_read_after_execution() {
+    let (events, mut consumer) = tokio::sync::mpsc::unbounded_channel();
+    opi_agent::agent_loop(
+        context(MockProvider::new("mock", vec![text_response("ready")])),
+        AgentLoopConfig::default(),
+        &Hooks::default(),
+        Box::new(move |event| events.send(event).unwrap()),
+        CancellationToken::new(),
+    )
+    .await
+    .into_execution_result()
+    .unwrap();
+    assert!(matches!(
+        consumer.try_recv().unwrap(),
+        AgentEvent::AgentStart
+    ));
+    let remaining = std::iter::from_fn(|| consumer.try_recv().ok()).collect::<Vec<_>>();
+    assert!(matches!(
+        remaining.last(),
+        Some(AgentEvent::AgentEnd { .. })
+    ));
 }
 
 #[tokio::test]
@@ -258,13 +621,20 @@ impl AgentHooks for Hooks {
             .collect())
     }
 
-    fn should_stop_after_turn(
-        &self,
-        ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        self.stop_contexts.lock().unwrap().push(ctx.state);
+    fn finish_turn<'a>(
+        &'a self,
+        ctx: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
+        self.stop_contexts.lock().unwrap().push(ctx.state.clone());
         let stop = self.stop;
-        Box::pin(async move { stop })
+        Box::pin(async move {
+            Ok(if stop {
+                TurnDecision::Stop
+            } else {
+                TurnDecision::Natural
+            })
+        })
     }
 
     fn prepare_next_turn(
@@ -498,9 +868,16 @@ async fn terminal_stop_observes_completed_state_and_skips_preparation_and_queues
     .await;
     assert!(result.error().is_none(), "{result:?}");
     assert_eq!(hooks.prepare_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(hooks.stop_contexts.lock().unwrap()[0].context.len(), 2);
+    assert!(matches!(
+        hooks.stop_contexts.lock().unwrap()[0].context.as_slice(),
+        [
+            AgentMessage::Llm(Message::User(_)),
+            AgentMessage::Llm(Message::System(declaration)),
+            AgentMessage::Llm(Message::Assistant(_)),
+        ] if declaration.tools_added.len() == 1 && declaration.tools_added[0].name == "work"
+    ));
     assert_eq!(follow_up.lock().unwrap().len(), 1);
-    assert_eq!(result.state().context.len(), 2);
+    assert_eq!(result.state().context.len(), 3);
 }
 
 #[tokio::test]

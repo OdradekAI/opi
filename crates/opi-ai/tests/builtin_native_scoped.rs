@@ -12,6 +12,9 @@ use std::sync::Arc;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+#[path = "builtin_native_scoped/lookup.rs"]
+mod lookup;
+
 struct Context(BTreeMap<String, String>);
 impl AuthContext for Context {
     fn env(&self, name: &str) -> Result<Option<String>, AuthContextError> {
@@ -118,7 +121,8 @@ async fn vertex_scoped_file_account_changes_isolate_tokens_and_reuse_original_ca
         .expect(2)
         .mount(&server)
         .await;
-    Mock::given(method("POST")).and(wiremock::matchers::path_regex("^/v1/projects/"))
+    let collection = "/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent";
+    Mock::given(method("POST")).and(path(collection))
         .respond_with(ResponseTemplate::new(200).insert_header("content-type","text/event-stream")
             .set_body_string("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}]}\n\n"))
         .expect(3).mount(&server).await;
@@ -186,9 +190,7 @@ async fn vertex_scoped_file_account_changes_isolate_tokens_and_reuse_original_ca
         .filter(|r| r.url.path() != "/token")
         .collect::<Vec<_>>();
     for (sent, name) in generated.iter().zip(["one", "two", "one"]) {
-        assert!(sent.url.path().starts_with(&format!(
-            "/v1/projects/project-{name}/locations/location-{name}/"
-        )));
+        assert_eq!(sent.url.path(), collection);
         assert_eq!(
             sent.headers.get("authorization").unwrap(),
             &format!("Bearer token-{name}")
@@ -207,6 +209,10 @@ async fn vertex_scoped_file_account_changes_isolate_tokens_and_reuse_original_ca
     assert_eq!(
         auth.env["GOOGLE_CLOUD_PROJECT"].expose_secret(),
         "project-one"
+    );
+    assert_eq!(
+        auth.env["GOOGLE_CLOUD_LOCATION"].expose_secret(),
+        "location-one"
     );
     assert_eq!(server.received_requests().await.unwrap().len(), 5);
 }
@@ -334,6 +340,331 @@ async fn bedrock_stored_profile_file_owns_credentials_and_region_on_wire() {
         .unwrap();
     assert!(authorization.contains("Credential=owned-access/"));
     assert!(authorization.contains("/us-west-2/bedrock/aws4_request"));
+}
+
+#[tokio::test]
+async fn bedrock_model_attempts_use_the_selected_profile_and_host_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let credentials = dir.path().join("credentials");
+    let scoped_config = dir.path().join("scoped-config");
+    std::fs::write(
+        &config,
+        "[default]\nmax_attempts=2\n\
+         [profile explicit]\nmax_attempts=1\n\
+         [profile stored]\nmax_attempts=2\n\
+         [profile ambient]\nmax_attempts=1\n\
+         [profile malformed]\nmax_attempts=unparseable\n\
+         [profile empty]\nmax_attempts=\n",
+    )
+    .unwrap();
+    std::fs::write(&scoped_config, "[profile stored]\nmax_attempts=1\n").unwrap();
+    let credential_profiles = [
+        ("default", ""),
+        ("explicit", "max_attempts=2\n"),
+        ("stored", ""),
+        ("ambient", ""),
+        ("malformed", "max_attempts=1\n"),
+        ("empty", "max_attempts=2\n"),
+        ("missing", ""),
+    ];
+    let credential_text: String = credential_profiles
+        .iter()
+        .map(|(name, entry)| {
+            format!(
+                "[{name}]\naws_access_key_id={name}-access\naws_secret_access_key=fixture-secret\n{entry}"
+            )
+        })
+        .collect();
+    std::fs::write(&credentials, credential_text).unwrap();
+
+    for (case, explicit, scoped, ambient, host_max, expected_profile, expected_attempts) in [
+        ("default", None, None, None, None, "default", 2),
+        (
+            "explicit beats scoped and ambient",
+            Some("explicit"),
+            Some("stored"),
+            Some("ambient"),
+            None,
+            "explicit",
+            1,
+        ),
+        (
+            "credential scope beats ambient",
+            None,
+            Some("stored"),
+            Some("ambient"),
+            None,
+            "stored",
+            2,
+        ),
+        ("ambient", None, None, Some("ambient"), None, "ambient", 1),
+        ("host wins", None, None, None, Some("1"), "default", 1),
+        (
+            "invalid host falls through",
+            None,
+            None,
+            None,
+            Some("unparseable"),
+            "default",
+            2,
+        ),
+        (
+            "invalid config shadows credentials entry",
+            Some("malformed"),
+            None,
+            None,
+            Some("unparseable"),
+            "malformed",
+            3,
+        ),
+        (
+            "empty config allows credentials entry",
+            Some("empty"),
+            None,
+            None,
+            None,
+            "empty",
+            2,
+        ),
+        (
+            "named profile skips default profile",
+            Some("missing"),
+            None,
+            None,
+            None,
+            "missing",
+            3,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(504))
+            .mount(&server)
+            .await;
+        let mut environment = vec![
+            ("AWS_CONFIG_FILE", config.to_str().unwrap()),
+            ("AWS_SHARED_CREDENTIALS_FILE", credentials.to_str().unwrap()),
+        ];
+        environment.extend(ambient.map(|value| ("AWS_PROFILE", value)));
+        environment.extend(host_max.map(|value| ("AWS_MAX_ATTEMPTS", value)));
+        let mut scoped_env = vec![("AWS_MAX_ATTEMPTS", "4")];
+        if let Some(profile) = scoped {
+            scoped_env.extend([
+                ("AWS_PROFILE", profile),
+                ("AWS_CONFIG_FILE", scoped_config.to_str().unwrap()),
+            ]);
+        }
+        let store = stored("amazon-bedrock", None, &scoped_env).await;
+        let mut overrides = BuiltinOverrides::default();
+        overrides.aws_auth.selection = explicit
+            .map(|profile| opi_ai::auth::aws::local::AwsAuthSelection::Profile(profile.into()));
+        overrides.aws_auth.base_url = Some(server.uri());
+        let models = models(store, context(&environment), overrides);
+        let model = models
+            .get_model(
+                "amazon-bedrock",
+                "us.anthropic.claude-sonnet-4-20250514-v1:0",
+            )
+            .unwrap();
+        let failure = models
+            .complete_simple(
+                ChatModelRecord::new("amazon-bedrock", model),
+                request(),
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            failure.cause(),
+            opi_ai::provider::ProviderError::ServiceFault { status: 504, .. }
+        ));
+        let sent = server.received_requests().await.unwrap();
+        assert_eq!(sent.len(), expected_attempts, "{case}");
+        for (index, attempt) in sent.iter().enumerate() {
+            assert_eq!(
+                attempt.headers["amz-sdk-request"],
+                format!("attempt={}; max={expected_attempts}", index + 1),
+                "{case}"
+            );
+            assert!(
+                attempt.headers["authorization"]
+                    .to_str()
+                    .unwrap()
+                    .contains(&format!("Credential={expected_profile}-access/")),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn bedrock_model_retry_mode_uses_host_then_selected_profile() {
+    use opi_ai::auth::aws::local::AwsAuthSelection;
+    use opi_ai::auth::{AwsSigV4Credentials, ResolvedAuth};
+    use opi_ai::retry::RetrySourcePolicy;
+    use opi_ai::retry::smithy::SmithyRetryMode::{Adaptive, Standard};
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let credentials = dir.path().join("credentials");
+    std::fs::write(
+        &config,
+        "[default]\nretry_mode=adaptive\n\
+         [profile explicit]\nretry_mode=adaptive\n\
+         [profile stored]\nretry_mode=standard\n\
+         [profile ambient]\nretry_mode=adaptive\n\
+         [profile invalid]\nretry_mode=legacy\n\
+         [profile empty]\nretry_mode=\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &credentials,
+        "[default]\nretry_mode=standard\n[invalid]\nretry_mode=adaptive\n\
+         [empty]\nretry_mode=adaptive\n[credentials-only]\nretry_mode=adaptive\n",
+    )
+    .unwrap();
+
+    for (case, explicit, scoped, ambient, host_mode, expected) in [
+        ("default config wins", None, None, None, None, Adaptive),
+        (
+            "host standard wins",
+            None,
+            None,
+            None,
+            Some("standard"),
+            Standard,
+        ),
+        (
+            "host adaptive wins",
+            None,
+            Some("stored"),
+            None,
+            Some("adaptive"),
+            Adaptive,
+        ),
+        ("host empty wins", None, None, None, Some(""), Standard),
+        (
+            "host invalid wins",
+            None,
+            None,
+            None,
+            Some("legacy"),
+            Standard,
+        ),
+        (
+            "host uppercase wins",
+            None,
+            None,
+            None,
+            Some("ADAPTIVE"),
+            Standard,
+        ),
+        (
+            "host padded wins",
+            None,
+            None,
+            None,
+            Some(" adaptive "),
+            Standard,
+        ),
+        (
+            "explicit wins",
+            Some("explicit"),
+            Some("stored"),
+            Some("ambient"),
+            None,
+            Adaptive,
+        ),
+        (
+            "credential profile wins",
+            None,
+            Some("stored"),
+            Some("ambient"),
+            None,
+            Standard,
+        ),
+        (
+            "ambient profile",
+            None,
+            None,
+            Some("ambient"),
+            None,
+            Adaptive,
+        ),
+        (
+            "invalid config wins",
+            Some("invalid"),
+            None,
+            None,
+            None,
+            Standard,
+        ),
+        (
+            "empty config falls through",
+            Some("empty"),
+            None,
+            None,
+            None,
+            Adaptive,
+        ),
+        (
+            "credentials-only profile",
+            Some("credentials-only"),
+            None,
+            None,
+            None,
+            Adaptive,
+        ),
+        (
+            "missing profile",
+            Some("missing"),
+            None,
+            None,
+            None,
+            Standard,
+        ),
+    ] {
+        let mut environment = vec![
+            ("AWS_CONFIG_FILE", config.to_str().unwrap()),
+            ("AWS_SHARED_CREDENTIALS_FILE", credentials.to_str().unwrap()),
+            ("AWS_MAX_ATTEMPTS", "2"),
+        ];
+        environment.extend(ambient.map(|value| ("AWS_PROFILE", value)));
+        environment.extend(host_mode.map(|value| ("AWS_RETRY_MODE", value)));
+        let mut overrides = BuiltinOverrides::default();
+        overrides.aws_auth.selection =
+            explicit.map(|profile| AwsAuthSelection::Profile(profile.into()));
+        let models = models(
+            Arc::new(InMemoryCredentialStore::new()),
+            context(&environment),
+            overrides,
+        );
+        let mut auth = ResolvedAuth::aws_sigv4(
+            AwsSigV4Credentials::new(
+                "fixture-access".into(),
+                "fixture-secret".into(),
+                "us-east-1",
+            ),
+            Default::default(),
+        );
+        auth.env.insert("AWS_RETRY_MODE".into(), "adaptive".into());
+        if let Some(profile) = scoped {
+            auth.env.insert("AWS_PROFILE".into(), profile.into());
+        }
+        let policy = models
+            .registry()
+            .get_provider("amazon-bedrock")
+            .unwrap()
+            .resolve_acquisition_policy_for_call(&auth)
+            .await
+            .unwrap();
+        let RetrySourcePolicy::Smithy(config) = policy.source else {
+            panic!("expected a Smithy retry policy for {case}");
+        };
+        assert_eq!(config.mode, expected, "{case}");
+        assert_eq!(config.max_attempts, 2, "{case}");
+    }
 }
 
 #[tokio::test]

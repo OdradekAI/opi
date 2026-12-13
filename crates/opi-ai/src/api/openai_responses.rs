@@ -12,13 +12,19 @@ use secrecy::ExposeSecret;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::contract::{DeferredApi, DeferredCancelCall, DeferredFetchCall};
-use crate::api::shared::copilot_headers::github_copilot_route_headers;
-use crate::api::shared::headers::ProviderHeaders;
+use crate::api::github_copilot_headers::{
+    github_copilot_route_headers, is_github_copilot_managed_header, project_copilot_auth,
+};
+use crate::api::shared::headers::{
+    chat_identity_defaults, fetch_header_value, fill_identity_defaults, fill_opencode_session,
+    is_transport_header, opencode_session_option, overlay_exact_header,
+};
 use crate::api::shared::openai_responses::{
     ParsedEvent, ResponsesMapper, drain_sse_frames, parse_sse_frames,
 };
 use crate::auth::{AuthInvalidPolicy, AuthScheme, ResolvedAuth};
-use crate::model_info::WireApi;
+use crate::callbacks::{NullableHeaderList, RequestCallbacks};
+use crate::model_info::{ModelPricing, PromptCacheKeyMode, SessionAffinityFormat, WireApi};
 use crate::provider::policies::{ResponsesAffinityPolicy, ResponsesConfig};
 use crate::provider::routes::OpenAiResponsesConfiguredRoute;
 use crate::provider::{
@@ -26,8 +32,93 @@ use crate::provider::{
 };
 use crate::stream::{AssistantStreamEvent, CancelAwareReceiverStream, send_or_cancel};
 use crate::types::deferred::DeferredHandle;
+use crate::types::headers::{
+    is_protected_header, is_responses_affinity_header, validate_model_headers_for_wire,
+    validate_pair,
+};
 
 const DEFAULT_RESPONSES_PATH: &str = "/v1/responses";
+
+struct ResponsesRequestHeaders {
+    defaults: NullableHeaderList,
+    options: NullableHeaderList,
+    identity_defaults: Vec<(String, String)>,
+    copilot: bool,
+    protect_transport: bool,
+    opencode_session_fallback: Option<String>,
+}
+
+fn managed_option_header(name: &str, copilot: bool) -> bool {
+    (is_protected_header(name) && !is_responses_affinity_header(name))
+        || (copilot && is_github_copilot_managed_header(name))
+}
+
+fn managed_resolver_header(name: &str, copilot: bool) -> bool {
+    managed_option_header(name, copilot) || is_transport_header(name)
+}
+
+impl ResponsesRequestHeaders {
+    async fn resolve(
+        mut self,
+        callbacks: &RequestCallbacks,
+    ) -> Result<(Vec<(String, String)>, Option<ProviderError>), ProviderError> {
+        let mut options = callbacks
+            .transform_openai_responses_headers(self.options)
+            .await?;
+        if let Some((name, _)) = options.iter().find(|(name, _)| {
+            managed_option_header(name, self.copilot)
+                || (self.protect_transport && is_transport_header(name))
+        }) {
+            return Err(ProviderError::CallbackPhase(
+                ProviderErrorSummary::sanitized(format!(
+                    "header transform output touches the protected header '{name}'"
+                )),
+            ));
+        }
+        // The built-in OpenCode routes restore an omitted session option
+        // after the Models transform. A present name can remove it explicitly.
+        fill_opencode_session(&mut options, self.opencode_session_fallback.as_deref());
+        // Object.assign keeps the position of an exact spelling. The OpenAI
+        // SDK subsequently validates each live entry and collapses case.
+        for (name, value) in options {
+            overlay_exact_header(&mut self.defaults, name, value);
+        }
+        fill_identity_defaults(&mut self.defaults, self.identity_defaults);
+        let mut merged = Vec::new();
+        let mut admission_error = None;
+        for (index, (name, value)) in self.defaults.iter().enumerate() {
+            if let Err(error) = validate_pair(name, "") {
+                admission_error.get_or_insert_with(|| {
+                    ProviderError::RequestFailed(ProviderErrorSummary::sanitized(error.to_string()))
+                });
+                continue;
+            }
+            let Some(value) = value else { continue };
+            let shadowed = self.defaults[index + 1..]
+                .iter()
+                .any(|(later, _)| later.eq_ignore_ascii_case(name));
+            if !shadowed {
+                merged.push((name.clone(), value.clone()));
+            } else if let Err(error) = responses_header_value(name, value) {
+                admission_error.get_or_insert(error);
+            }
+        }
+        Ok((merged, admission_error))
+    }
+}
+
+fn responses_header_value(name: &str, value: &str) -> Result<http::HeaderValue, ProviderError> {
+    fetch_header_value(value).ok_or_else(|| {
+        let kind = if is_responses_affinity_header(name) {
+            "affinity header"
+        } else {
+            "header"
+        };
+        ProviderError::RequestFailed(ProviderErrorSummary::sanitized(format!(
+            "invalid OpenAI Responses {kind} '{name}'"
+        )))
+    })
+}
 
 impl OpenAiResponsesConfiguredRoute {
     /// The resolved record's exact wire (task 20.38): replay identity follows
@@ -60,17 +151,21 @@ impl OpenAiResponsesConfiguredRoute {
         self.route.config.clone()
     }
 
+    fn allows_session_affinity(&self, config: &ResponsesConfig) -> bool {
+        match self.policy.affinity_policy {
+            ResponsesAffinityPolicy::Direct => true,
+            ResponsesAffinityPolicy::CustomDisabled => false,
+            ResponsesAffinityPolicy::CustomOptIn => config.send_session_id_header,
+        }
+    }
+
     fn prepared_signin(&self, final_base_url: &str, auth: &ResolvedAuth) -> bool {
         self.route.provider_id == "openai"
             && final_base_url == "https://api.openai.com/v1"
             && !auth.secret.expose_secret().starts_with("sk-")
     }
 
-    fn affinity_format(
-        &self,
-        model_id: &str,
-        config: &ResponsesConfig,
-    ) -> crate::model_info::SessionAffinityFormat {
+    fn affinity_format(&self, model_id: &str, config: &ResponsesConfig) -> SessionAffinityFormat {
         config.source.session_affinity_format.unwrap_or_else(|| {
             let base = self
                 .route
@@ -82,11 +177,194 @@ impl OpenAiResponsesConfiguredRoute {
             let openrouter =
                 self.route.provider_id == "openrouter" || base.contains("openrouter.ai");
             if openrouter {
-                crate::model_info::SessionAffinityFormat::OpenRouter
+                SessionAffinityFormat::OpenRouter
             } else {
-                crate::model_info::SessionAffinityFormat::OpenAi
+                SessionAffinityFormat::OpenAi
             }
         })
+    }
+
+    fn stream_headers(
+        &self,
+        request: &Request,
+        model_id: &str,
+        config: &ResponsesConfig,
+        model_in_options: bool,
+    ) -> Result<ResponsesRequestHeaders, ProviderError> {
+        let copilot = self.policy.copilot_headers;
+        let model = self.route.models.iter().find(|model| model.id == model_id);
+        let model_headers = model.map_or(&[][..], |model| model.headers.as_slice());
+        let (call_headers, common_options) = request.callbacks.openai_responses_headers();
+        let protect_transport = request.callbacks.uses_common_responses_header_transform();
+        let managed = |name: &str| {
+            managed_option_header(name, copilot) || (protect_transport && is_transport_header(name))
+        };
+        let resolver_headers = request.callbacks.chat_resolver_headers();
+        let configured_model_headers = request.callbacks.chat_configured_model_headers();
+        if let Some((name, _)) = resolver_headers
+            .iter()
+            .chain(configured_model_headers)
+            .find(|(name, _)| managed_resolver_header(name, copilot))
+        {
+            return Err(ProviderError::RequestFailed(
+                ProviderErrorSummary::sanitized(format!("resolver header '{name}' is reserved")),
+            ));
+        }
+        validate_model_headers_for_wire(model_headers, Some(WireApi::OpenAiResponses))
+            .and_then(|()| {
+                validate_model_headers_for_wire(call_headers, Some(WireApi::OpenAiResponses))
+            })
+            .map_err(|error| {
+                ProviderError::RequestFailed(ProviderErrorSummary::sanitized(error.to_string()))
+            })?;
+        if (common_options || protect_transport)
+            && let Some((name, _)) = call_headers
+                .iter()
+                .find(|(name, _)| is_transport_header(name))
+        {
+            return Err(ProviderError::RequestFailed(
+                ProviderErrorSummary::sanitized(format!(
+                    "chat option header '{name}' is reserved for provider-managed routing"
+                )),
+            ));
+        }
+        if let Some((name, _)) = call_headers
+            .iter()
+            .find(|(name, _)| copilot && is_github_copilot_managed_header(name))
+        {
+            return Err(ProviderError::RequestFailed(
+                ProviderErrorSummary::sanitized(format!(
+                    "request header '{name}' is reserved for GitHub Copilot"
+                )),
+            ));
+        }
+        let mut defaults = Vec::new();
+        let mut route_options = Vec::new();
+        for (name, value) in self
+            .route
+            .headers
+            .configured()
+            .iter()
+            .chain(&self.route.route_headers)
+        {
+            validate_pair(name, value).map_err(|error| {
+                ProviderError::RequestFailed(ProviderErrorSummary::sanitized(error.to_string()))
+            })?;
+            if managed(name) {
+                overlay_exact_header(&mut defaults, name.clone(), Some(value.clone()));
+            } else {
+                route_options.push((name.clone(), Some(value.clone())));
+            }
+        }
+
+        // The model is also passed to the adapter. If the transform omits a
+        // model option, the adapter can still supply it from its defaults.
+        for (name, value) in model_headers.iter().cloned() {
+            overlay_exact_header(&mut defaults, name, value);
+        }
+        if copilot {
+            for (name, value) in github_copilot_route_headers(
+                request,
+                self.route.headers.configured(),
+                &self.route.route_headers,
+                model_headers,
+                config
+                    .source
+                    .supports_mid_convo_system_messages
+                    .unwrap_or(false),
+            )? {
+                overlay_exact_header(&mut defaults, name, Some(value));
+            }
+        }
+        for (name, value) in self.generated_affinity(request, model_id, config) {
+            overlay_exact_header(&mut defaults, name, value);
+        }
+
+        let mut legacy_options = Vec::new();
+        for header @ (name, value) in &request.extra_headers {
+            if is_responses_affinity_header(name) {
+                validate_pair(name, value).map_err(|error| {
+                    ProviderError::RequestFailed(ProviderErrorSummary::sanitized(error.to_string()))
+                })?;
+            } else {
+                crate::provider::validate_extra_headers(std::slice::from_ref(header))?;
+            }
+            if managed(name) {
+                // Legacy request headers can carry signing metadata. Keep
+                // those values on the wire outside the editable options.
+                defaults.retain(|(prior, _)| !prior.eq_ignore_ascii_case(name));
+                defaults.push((name.clone(), Some(value.clone())));
+            } else {
+                legacy_options.push((name.clone(), Some(value.clone())));
+            }
+        }
+        let mut options: NullableHeaderList = Vec::new();
+        let session = request.session_id.as_ref().filter(|id| !id.is_empty());
+        let base_url = model
+            .and_then(|model| model.base_url.as_deref())
+            .unwrap_or(&self.route.base_url);
+        let identity_defaults =
+            chat_identity_defaults(request, &self.route.provider_id, base_url, copilot);
+        fill_opencode_session(&mut options, opencode_session_option(request, base_url));
+        for (name, value) in route_options
+            .into_iter()
+            .chain(resolver_headers.iter().cloned())
+            .chain(
+                model_headers
+                    .iter()
+                    .filter(|(name, _)| model_in_options && !managed(name))
+                    .cloned(),
+            )
+            .chain(configured_model_headers.iter().cloned())
+            .chain(legacy_options)
+            .chain(call_headers.iter().cloned())
+        {
+            // Models re-inserts the winner with the spelling of its highest
+            // priority source. Keep removals for the later SDK overlay.
+            if model_in_options {
+                options.retain(|(prior, _)| !prior.eq_ignore_ascii_case(&name));
+            }
+            options.push((name, value));
+        }
+        Ok(ResponsesRequestHeaders {
+            defaults,
+            options,
+            identity_defaults,
+            copilot,
+            protect_transport,
+            opencode_session_fallback: session
+                .filter(|_| self.policy.opencode_session_header)
+                .cloned(),
+        })
+    }
+
+    fn generated_affinity(
+        &self,
+        request: &Request,
+        model_id: &str,
+        config: &ResponsesConfig,
+    ) -> Vec<(String, Option<String>)> {
+        if request.cache_retention == CacheRetention::Disabled
+            || !self.allows_session_affinity(config)
+        {
+            return Vec::new();
+        }
+        let Some(session_id) = request.session_id.as_deref().filter(|id| !id.is_empty()) else {
+            return Vec::new();
+        };
+        let names: &[&str] = match self.affinity_format(model_id, config) {
+            SessionAffinityFormat::OpenAi if config.send_session_id_header => {
+                &["session-id", "x-client-request-id"]
+            }
+            SessionAffinityFormat::OpenAi | SessionAffinityFormat::OpenAiNoSession => {
+                &["x-client-request-id"]
+            }
+            SessionAffinityFormat::OpenRouter => &["x-session-id"],
+        };
+        names
+            .iter()
+            .map(|name| ((*name).to_owned(), Some(session_id.to_owned())))
+            .collect()
     }
 
     fn resolve_route_path(&self, model_id: &str) -> String {
@@ -158,9 +436,6 @@ impl OpenAiResponsesConfiguredRoute {
             self.resolve_wire(model_id),
         )?;
         let transcript = projection.transcript.as_ref();
-        let system_prompt = crate::transcript::get_initial_system_message(transcript.messages())
-            .map(crate::transcript::system_message_text)
-            .unwrap_or_default();
         let wire_facts = crate::api::shared::openai_responses::compile_projected_response_tools(
             transcript.messages(),
             &projection.tools.request_tools,
@@ -256,7 +531,7 @@ impl OpenAiResponsesConfiguredRoute {
         } else {
             "system"
         };
-        let mut input = crate::api::shared::openai_responses::convert_projected_messages(
+        let input = crate::api::shared::openai_responses::convert_projected_messages(
             &replay.messages,
             &replay_route,
             &grammar_map,
@@ -264,12 +539,6 @@ impl OpenAiResponsesConfiguredRoute {
             &config.source,
             instruction_role,
         )?;
-        if !system_prompt.is_empty() {
-            input.insert(
-                0,
-                serde_json::json!({"role":instruction_role,"content":system_prompt}),
-            );
-        }
         let mut body = serde_json::json!({
             "model": model_id,
             "stream": true,
@@ -305,14 +574,11 @@ impl OpenAiResponsesConfiguredRoute {
         }
         // The cache key and retention policy are independent of transport
         // affinity headers and of one another.
-        let cache_key_enabled = request.cache_retention != CacheRetention::Disabled
-            && match self.policy.affinity_policy {
-                ResponsesAffinityPolicy::Direct => true,
-                ResponsesAffinityPolicy::CustomDisabled => false,
-                ResponsesAffinityPolicy::CustomOptIn => config.send_session_id_header,
-            };
-        if cache_key_enabled
-            && let Some(session_id) = request.session_id.as_deref().filter(|id| !id.is_empty())
+        let azure = wire == WireApi::AzureOpenAiResponses;
+        if request.cache_retention != CacheRetention::Disabled
+            && config.source.prompt_cache_key_mode != Some(PromptCacheKeyMode::Disabled)
+            && (azure || self.allows_session_affinity(&config))
+            && let Some(session_id) = request.session_id.as_deref()
         {
             body["prompt_cache_key"] =
                 serde_json::Value::String(session_id.chars().take(64).collect());
@@ -367,7 +633,7 @@ impl OpenAiResponsesConfiguredRoute {
         // request fields (model base < effective level < request, per key).
         let effective_level = requested_level.unwrap_or(crate::model_info::ThinkingLevel::None);
         if let Some(model) = self.route.models.iter().find(|model| model.id == model_id)
-            && let Some(sampling) = crate::model_info::resolve_sampling_params(
+            && let Some(sampling) = crate::request_options::resolve_sampling_params(
                 model,
                 effective_level,
                 request.sampling_params.as_ref(),
@@ -450,6 +716,7 @@ impl OpenAiResponsesConfiguredRoute {
         extra_headers: Vec<(String, String)>,
         provider_id: String,
         requested_model: String,
+        pricing: Option<ModelPricing>,
         wire_facts: Option<crate::api::shared::openai_responses::ResponsesWireTools>,
         effort_stamp: Option<String>,
         requested_service_tier: Option<crate::stream::ServiceTier>,
@@ -490,6 +757,7 @@ impl OpenAiResponsesConfiguredRoute {
             request = request.timeout(timeout);
         }
         for (name, value) in extra_headers {
+            let value = responses_header_value(&name, &value)?;
             request = request.header(name, value);
         }
         let response = request
@@ -503,30 +771,37 @@ impl OpenAiResponsesConfiguredRoute {
                     ProviderError::Network(ProviderErrorSummary::sanitized(error.to_string()))
                 }
             })?;
-        // Response observer (task 20.51): fires once the status and headers
-        // exist, before any body processing or error mapping.
-        let observed_headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_ascii_lowercase(),
-                    value.to_str().unwrap_or_default().to_string(),
-                )
-            })
-            .collect();
         let status = response.status();
         if !status.is_success() {
             let headers = response.headers().clone();
+            let body = crate::http::observe_chat_rejection(
+                response,
+                &callbacks,
+                &cancel,
+                timeout,
+                true,
+                status == reqwest::StatusCode::TOO_MANY_REQUESTS,
+            )
+            .await?;
             let cause = map_http_status(status, &headers, auth_invalid_policy, &provider_id);
-            return Err(if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                crate::http::openai_rate_limit_detail(response, cause, &cancel).await
+            let cause = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                crate::http::openai_rate_limit_detail(body.as_deref(), cause)
             } else {
                 cause
-            });
+            };
+            return Err(snapshot
+                .failure(cause)
+                .with_assistant_error_detail(crate::http::context_rejection_detail(
+                    status,
+                    body.as_deref(),
+                    false,
+                ))
+                .with_http_retry(crate::retry::HttpRetryAdvice::for_chat(
+                    status.as_u16(),
+                    Some(&headers),
+                )));
         }
-        // Response callback (V-36): fired exactly once on the successfully
-        // acquired response; rejected dispatches never masquerade.
+        let observed_headers = response.headers().clone();
         snapshot.received_response();
 
         let mut bytes = response.bytes_stream();
@@ -539,6 +814,7 @@ impl OpenAiResponsesConfiguredRoute {
             &requested_model,
         )
         .with_deferred_terminal()
+        .with_pricing(pricing)
         .with_requested_service_tier(requested_service_tier);
         // Task 20.11: the call's constrained-sampling facts ride the mapper.
         if let Some(wire) = wire_facts {
@@ -549,11 +825,15 @@ impl OpenAiResponsesConfiguredRoute {
         // Wire-native effort stamp (task 20.37): recorded on the reply for
         // configuration_update replay.
         mapper.set_provider_thinking_level(effort_stamp);
-        mapper.set_snapshot(snapshot);
-        callbacks
-            .notify_response_async(status.as_u16(), &observed_headers)
+        mapper.set_snapshot(snapshot.clone());
+        crate::http::notify_response(&callbacks, status, &observed_headers)
             .await
             .map_err(|error| mapper.failure(error))?;
+        if let Some(start) = mapper.take_start()
+            && !send_or_cancel(&cancel, &tx, Ok(start)).await?
+        {
+            return Ok(());
+        }
         let result: Result<(), ProviderError> = async {
             loop {
                 let chunk = tokio::select! {
@@ -579,6 +859,9 @@ impl OpenAiResponsesConfiguredRoute {
                 })?;
                 buffer.push_str(&decoder.push(&chunk));
                 for frame in drain_sse_frames(&mut buffer) {
+                    if cancel.is_cancelled() {
+                        return Ok(());
+                    }
                     // Raw observer (task 20.51): the frame's parsed wire JSON,
                     // strictly before normalization; failure preserves partial.
                     if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&frame.data)
@@ -588,7 +871,12 @@ impl OpenAiResponsesConfiguredRoute {
                     }
                     match mapper.decode_frame(&frame) {
                         ParsedEvent::Valid(event) => {
-                            for item in mapper.process(event) {
+                            let items = mapper.process(event);
+                            if cancel.is_cancelled() {
+                                snapshot.retain_cancelled_frame(items);
+                                return Ok(());
+                            }
+                            for item in items {
                                 let item = Self::stamp_done_duration(item, response_activated_at);
                                 if !send_or_cancel(&cancel, &tx, item).await? {
                                     return Ok(());
@@ -775,18 +1063,7 @@ impl OpenAiResponsesDeferredApi {
         };
         let status = response.status();
         let headers = response.headers().clone();
-        let observed_headers: Vec<(String, String)> = headers
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_ascii_lowercase(),
-                    value.to_str().unwrap_or_default().to_owned(),
-                )
-            })
-            .collect();
-        callbacks
-            .notify_response_async(status.as_u16(), &observed_headers)
-            .await?;
+        crate::http::notify_response(&callbacks, status, &headers).await?;
         let bytes = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
@@ -798,7 +1075,10 @@ impl OpenAiResponsesDeferredApi {
             return Err(map_http_status(
                 status,
                 &headers,
-                self.provider.policy.auth_invalid_policy,
+                self.provider
+                    .policy
+                    .auth_invalid_policy
+                    .for_copilot_source(&self.provider_id, &auth),
                 &self.provider_id,
             ));
         }
@@ -1126,7 +1406,7 @@ impl OpenAiResponsesConfiguredRoute {
     pub(crate) fn stream_prepared_with_options(
         &self,
         mut request: Request,
-        resolved: crate::auth::ResolvedAuth,
+        mut resolved: crate::auth::ResolvedAuth,
         native_options: Option<OpenAiResponsesOptions>,
     ) -> EventStream {
         let projection = /* frozen call */ match crate::provider::request_projection(self, &request, crate::WireApi::OpenAiResponses) {
@@ -1180,81 +1460,35 @@ impl OpenAiResponsesConfiguredRoute {
             }
             let default_base_url = self.route.base_url.clone();
             let provider_id = self.route.provider_id.clone();
-            let auth_invalid_policy = self.policy.auth_invalid_policy;
-            let affinity_policy = self.policy.affinity_policy;
+            let auth_invalid_policy = self
+                .policy
+                .auth_invalid_policy
+                .for_copilot_source(&provider_id, &resolved);
+            if provider_id == "github-copilot" {
+                project_copilot_auth(&mut resolved);
+            }
             let model_id = request
                 .model
                 .split_once(':')
                 .map(|(_, id)| id)
                 .unwrap_or(&request.model);
-            let model_base_url = self
-                .route
-                .models
-                .iter()
-                .find(|model| model.id == model_id)
-                .and_then(|model| model.base_url.clone());
+            let model = self.route.models.iter().find(|model| model.id == model_id);
+            let model_base_url = model.and_then(|model| model.base_url.clone());
+            let pricing = model.and_then(|model| model.pricing.clone());
             let config = self.resolve_config(model_id);
-            let affinity_format = self.affinity_format(model_id, &config);
             let route_path = self.resolve_route_path(model_id);
-            let copilot_headers = if self.policy.copilot_headers {
-                github_copilot_route_headers(&request)
-            } else {
-                Ok(Vec::new())
-            };
-            let session_id = request.session_id.as_deref().filter(|id| !id.is_empty());
-            let affinity_enabled = request.cache_retention != CacheRetention::Disabled
-                && session_id.is_some()
-                && match affinity_policy {
-                    ResponsesAffinityPolicy::Direct => true,
-                    ResponsesAffinityPolicy::CustomDisabled => false,
-                    ResponsesAffinityPolicy::CustomOptIn => config.send_session_id_header,
-                };
-            let extra_headers = copilot_headers.and_then(|copilot_headers| {
-                // Generated affinity is a default: ordinary configured, route,
-                // model and request values retain their existing precedence.
-                let mut route_headers = Vec::new();
-                if affinity_enabled && let Some(session_id) = session_id {
-                    use crate::model_info::SessionAffinityFormat;
-                    match affinity_format {
-                        SessionAffinityFormat::OpenAi => {
-                            if config.send_session_id_header {
-                                route_headers.push(("session_id".into(), session_id.to_owned()));
-                            }
-                            route_headers
-                                .push(("x-client-request-id".into(), session_id.to_owned()));
-                        }
-                        SessionAffinityFormat::OpenAiNoSession => route_headers
-                            .push(("x-client-request-id".into(), session_id.to_owned())),
-                        SessionAffinityFormat::OpenRouter => {
-                            route_headers.push(("x-session-id".into(), session_id.to_owned()))
-                        }
-                    }
-                }
-                route_headers.extend_from_slice(self.route.headers.configured());
-                route_headers.extend_from_slice(&self.route.route_headers);
-                route_headers.extend(copilot_headers);
-                ProviderHeaders::default().merge_model_request(
-                    self.route
-                        .models
-                        .iter()
-                        .find(|model| model.id == model_id)
-                        .map(|model| model.headers.as_slice())
-                        .unwrap_or_default(),
-                    &route_headers,
-                    &request.extra_headers,
-                )
-            });
+            let model_in_options = request.callbacks.is_resolver_backed_chat()
+                || native_options
+                    .as_ref()
+                    .is_none_or(OpenAiResponsesOptions::is_simple);
+            let extra_headers = self.stream_headers(&request, model_id, &config, model_in_options);
             let requested_model = request
                 .model
                 .split_once(':')
                 .map(|(_, id)| id)
                 .unwrap_or(&request.model)
                 .to_owned();
-            let (body, wire_facts, effort_stamp) =
-                match self.compile_request_body(&request, native_options.as_ref()) {
-                    Ok(compiled) => compiled,
-                    Err(error) => return Box::pin(stream::once(async move { Err(error) })),
-                };
+            let compiled = self.compile_request_body(&request, native_options.as_ref());
 
             let callbacks = request.callbacks.clone();
             let cancel = request.cancel.clone();
@@ -1276,6 +1510,10 @@ impl OpenAiResponsesConfiguredRoute {
             let telemetry = request.telemetry_context.clone();
             let timeout = request.timeout;
             let client = self.route.client.client().clone();
+            let route_managed = self
+                .policy
+                .copilot_headers
+                .then_some(is_github_copilot_managed_header as fn(&str) -> bool);
             let snapshot = crate::stream::ProducerSnapshot::with_projection(projection);
             let producer_snapshot = snapshot.clone();
             let (tx, rx) = tokio::sync::mpsc::channel(64);
@@ -1285,21 +1523,34 @@ impl OpenAiResponsesConfiguredRoute {
 
             let producer = async move {
                 let work = async {
-                    let extra_headers = match extra_headers {
+                    let headers = match extra_headers {
+                        Ok(headers) => headers.resolve(&callbacks).await,
+                        Err(error) => Err(error),
+                    };
+                    let (merged, admission_error) = match headers {
                         Ok(headers) => headers,
                         Err(error) => {
                             let _ = send_or_cancel(&producer_cancel, &tx, Err(error)).await;
                             return;
                         }
                     };
-                    let extra_headers =
-                        match callbacks.apply_header_transform_async(&extra_headers).await {
-                            Ok(headers) => headers,
-                            Err(error) => {
-                                let _ = send_or_cancel(&producer_cancel, &tx, Err(error)).await;
-                                return;
-                            }
-                        };
+                    let (body, wire_facts, effort_stamp) = match compiled {
+                        Ok(body) => body,
+                        Err(error) => {
+                            let _ = send_or_cancel(&producer_cancel, &tx, Err(error)).await;
+                            return;
+                        }
+                    };
+                    let extra_headers = match callbacks
+                        .apply_header_transform_with_policy(&merged, route_managed)
+                        .await
+                    {
+                        Ok(headers) => headers,
+                        Err(error) => {
+                            let _ = send_or_cancel(&producer_cancel, &tx, Err(error)).await;
+                            return;
+                        }
+                    };
                     let body = match callbacks
                         .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body)
                         .await
@@ -1316,6 +1567,10 @@ impl OpenAiResponsesConfiguredRoute {
                             return;
                         }
                     };
+                    if let Some(error) = admission_error {
+                        let _ = send_or_cancel(&producer_cancel, &tx, Err(error)).await;
+                        return;
+                    }
                     let base_url = crate::auth::builtin::effective_base_url(
                         &provider_id,
                         &model_base_url.unwrap_or(default_base_url),
@@ -1330,6 +1585,7 @@ impl OpenAiResponsesConfiguredRoute {
                         extra_headers,
                         provider_id,
                         requested_model,
+                        pricing,
                         wire_facts,
                         effort_stamp,
                         requested_service_tier,
@@ -1358,11 +1614,10 @@ impl OpenAiResponsesConfiguredRoute {
             } else {
                 tokio::spawn(producer);
             }
-            Box::pin(CancelAwareReceiverStream::with_snapshot(
-                rx,
-                stream_cancel,
-                snapshot,
-            ))
+            Box::pin(
+                CancelAwareReceiverStream::with_snapshot(rx, stream_cancel, snapshot)
+                    .with_cancellation_tail(crate::stream::CancellationTail::InFlightFrame),
+            )
         })
     }
 }

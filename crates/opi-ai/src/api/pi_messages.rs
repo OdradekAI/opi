@@ -18,16 +18,19 @@
 
 use futures_util::StreamExt;
 use secrecy::ExposeSecret;
-use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 
-use crate::message::{AssistantContent, Message, ToolCall, ToolDef};
+use crate::api::shared::endpoint::join_endpoint;
+use crate::api::shared::headers::{ProviderHeaders, chat::OptionsOverlay};
+use crate::api::shared::pi_transcript::{reasoning_wire, to_pi_wire_message};
+use crate::api::shared::sse::SseDataDecoder;
+use crate::message::{AssistantContent, ToolCall};
 use crate::model_info::{ThinkingLevel, WireApi};
 use crate::provider::routes::PiMessagesRouteContext;
 use crate::provider::{
     CacheRetention, EventStream, Provider, ProviderError, ProviderErrorSummary, Request,
 };
-use crate::stream::{AssistantStreamEvent, StopReason, Usage};
+use crate::stream::{AssistantStreamEvent, CostBreakdown, StopReason, Usage};
 
 /// Resolve the wire `options.cacheRetention` member (pi
 /// `resolveCacheRetention`): an explicit request value wins and maps
@@ -186,6 +189,7 @@ impl PiMessagesRouteContext {
         &self,
         request: &Request,
         native_options: Option<&PiMessagesOptions>,
+        auth_env: &crate::auth::AuthEnv,
     ) -> Result<serde_json::Value, ProviderError> {
         let model = self
             .resolve_model(&request.model)
@@ -222,7 +226,13 @@ impl PiMessagesRouteContext {
         if let Some(level) = reasoning {
             wire_options.insert("reasoning".into(), serde_json::json!(reasoning_wire(level)));
         }
-        let env_retention = crate::api::shared::env::provider_env_value("PI_CACHE_RETENTION", None);
+        let env_retention = auth_env
+            .get("PI_CACHE_RETENTION")
+            .or_else(|| request.callbacks.auth_env().get("PI_CACHE_RETENTION"))
+            .map(|value| value.expose_secret())
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| crate::api::shared::env::provider_env_value("PI_CACHE_RETENTION", None));
         if let Some(retention) =
             resolve_wire_cache_retention(request.cache_retention, env_retention.as_deref())
         {
@@ -247,283 +257,6 @@ impl PiMessagesRouteContext {
     }
 }
 
-fn reasoning_wire(level: ThinkingLevel) -> &'static str {
-    match level {
-        ThinkingLevel::None => "off",
-        ThinkingLevel::Minimal => "minimal",
-        ThinkingLevel::Low => "low",
-        ThinkingLevel::Medium => "medium",
-        ThinkingLevel::High => "high",
-        ThinkingLevel::XHigh => "xhigh",
-        ThinkingLevel::Max => "max",
-    }
-}
-
-fn tool_def_value(tool: &ToolDef) -> serde_json::Value {
-    let mut value = serde_json::json!({
-        "name": tool.name,
-        "description": tool.description,
-        "parameters": tool.input_schema,
-    });
-    if let Some(constrained) = &tool.constrained_sampling {
-        value["constrainedSampling"] =
-            serde_json::to_value(constrained).unwrap_or(serde_json::Value::Null);
-    }
-    value
-}
-
-fn input_content_value(content: &crate::message::InputContent) -> serde_json::Value {
-    match content {
-        crate::message::InputContent::Text { text } => {
-            serde_json::json!({"type": "text", "text": text})
-        }
-        crate::message::InputContent::Image { source, media_type } => {
-            serde_json::json!({
-                "type": "image",
-                "data": image_data(source),
-                "mimeType": media_type.as_str(),
-            })
-        }
-    }
-}
-
-fn image_data(source: &crate::message::ImageSource) -> String {
-    match source {
-        crate::message::ImageSource::Base64 { data } => data.clone(),
-        crate::message::ImageSource::Url { url } => url.clone(),
-        crate::message::ImageSource::Bytes { data } => {
-            use base64::Engine;
-            base64::engine::general_purpose::STANDARD.encode(data)
-        }
-    }
-}
-
-fn output_content_value(content: &crate::message::OutputContent) -> serde_json::Value {
-    match content {
-        crate::message::OutputContent::Text { text } => {
-            serde_json::json!({"type": "text", "text": text})
-        }
-        crate::message::OutputContent::Image { source, media_type } => {
-            serde_json::json!({
-                "type": "image",
-                "data": image_data(source),
-                "mimeType": media_type.as_str(),
-            })
-        }
-    }
-}
-
-fn stop_reason_wire(reason: StopReason) -> &'static str {
-    match reason {
-        StopReason::Pending => "pending",
-        StopReason::Stop => "stop",
-        StopReason::Length => "length",
-        StopReason::ToolUse => "toolUse",
-        StopReason::Error => "error",
-        StopReason::Aborted => "aborted",
-        // Deferred pending turns serialize with pi's stopReason vocabulary;
-        // radius wire support for pending handles is a future adapter slice.
-        StopReason::Deferred => "deferred",
-    }
-}
-
-fn usage_wire(usage: &Usage) -> serde_json::Value {
-    let mut value = serde_json::json!({
-        "input": usage.input_tokens,
-        "output": usage.output_tokens,
-        "cacheRead": usage.cache_read_tokens,
-        "cacheWrite": usage.cache_write_tokens,
-    });
-    if let Some(cache_write_1h) = usage.cache_write_1h_tokens {
-        value["cacheWrite1h"] = serde_json::json!(cache_write_1h);
-    }
-    if let Some(reasoning) = usage.reasoning_tokens {
-        value["reasoning"] = serde_json::json!(reasoning);
-    }
-    if let Some(total) = usage.total_tokens {
-        value["totalTokens"] = serde_json::json!(total);
-    }
-    value
-}
-
-fn assistant_content_value(content: &AssistantContent) -> serde_json::Value {
-    match content {
-        AssistantContent::Text { text, signature } => {
-            let mut value = serde_json::json!({"type": "text", "text": text});
-            if let Some(signature) = signature {
-                value["textSignature"] = serde_json::json!(signature);
-            }
-            value
-        }
-        AssistantContent::Thinking {
-            thinking,
-            signature,
-        } => {
-            let mut value = serde_json::json!({"type": "thinking", "thinking": thinking});
-            if let Some(signature) = signature {
-                value["thinkingSignature"] = serde_json::json!(signature);
-            }
-            value
-        }
-        AssistantContent::RedactedThinking { data } => serde_json::json!({
-            "type": "thinking",
-            "thinking": "",
-            "thinkingSignature": data,
-            "redacted": true,
-        }),
-        AssistantContent::ToolCall { tool_call } => {
-            let (arguments, arguments_error) = tool_arguments_value(tool_call);
-            let mut value = serde_json::json!({
-                "type": "toolCall",
-                "id": tool_call.id,
-                "name": tool_call.name,
-                "arguments": arguments,
-            });
-            if let Some(signature) = &tool_call.signature {
-                value["thoughtSignature"] = serde_json::json!(signature);
-            }
-            if let Some(error) = arguments_error {
-                value["argumentsError"] = serde_json::json!(error);
-            }
-            value
-        }
-    }
-}
-
-fn tool_arguments_value(tool_call: &ToolCall) -> (serde_json::Value, Option<String>) {
-    match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&tool_call.arguments) {
-        Ok(map) => (serde_json::Value::Object(map), None),
-        Err(_) => (
-            serde_json::json!({}),
-            tool_call
-                .arguments_error
-                .clone()
-                .or_else(|| Some("tool arguments were not a JSON object".to_owned())),
-        ),
-    }
-}
-
-fn assistant_api_wire(message: &crate::message::AssistantMessage) -> String {
-    if let Some(wire) = &message.wire {
-        return wire.as_str().to_owned();
-    }
-    match message.api {
-        crate::ApiKind::Anthropic => "anthropic-messages".to_owned(),
-        crate::ApiKind::OpenAi => "openai-completions".to_owned(),
-        crate::ApiKind::Google => "google-generative-ai".to_owned(),
-        crate::ApiKind::Mistral => "mistral-conversations".to_owned(),
-    }
-}
-
-/// Project one canonical chronology message into pi's camelCase wire JSON.
-fn to_pi_wire_message(message: &Message) -> serde_json::Value {
-    match message {
-        Message::System(system) => {
-            let mut value = serde_json::json!({
-                "role": "system",
-                "content": system.content,
-            });
-            if !system.sections.is_empty() {
-                let mut sections = serde_json::Map::new();
-                for section in &system.sections {
-                    sections.insert(
-                        section.name.clone(),
-                        section
-                            .value
-                            .clone()
-                            .map(serde_json::Value::String)
-                            .unwrap_or(serde_json::Value::Null),
-                    );
-                }
-                value["sections"] = serde_json::Value::Object(sections);
-            }
-            if !system.tools_added.is_empty() {
-                value["toolsAdded"] = serde_json::Value::Array(
-                    system.tools_added.iter().map(tool_def_value).collect(),
-                );
-            }
-            if !system.tools_removed.is_empty() {
-                value["toolsRemoved"] = serde_json::Value::Array(
-                    system
-                        .tools_removed
-                        .iter()
-                        .map(|tool| serde_json::json!(tool.name))
-                        .collect(),
-                );
-            }
-            value["timestamp"] = serde_json::json!(system.timestamp_ms);
-            value
-        }
-        Message::User(user) => {
-            let content = if user.content.len() == 1
-                && matches!(user.content[0], crate::message::InputContent::Text { .. })
-            {
-                let crate::message::InputContent::Text { text } = &user.content[0] else {
-                    unreachable!("single text content checked above");
-                };
-                serde_json::json!(text)
-            } else {
-                serde_json::Value::Array(user.content.iter().map(input_content_value).collect())
-            };
-            serde_json::json!({
-                "role": "user",
-                "content": content,
-                "timestamp": user.timestamp_ms,
-            })
-        }
-        Message::Assistant(assistant) => {
-            let mut value = serde_json::json!({
-                "role": "assistant",
-                "content": assistant
-                    .content
-                    .iter()
-                    .map(assistant_content_value)
-                    .collect::<Vec<_>>(),
-                "api": assistant_api_wire(assistant),
-                "provider": assistant.provider,
-                "model": assistant.model,
-                "usage": usage_wire(&assistant.usage),
-                "stopReason": stop_reason_wire(assistant.stop_reason),
-                "timestamp": assistant.timestamp_ms,
-            });
-            if let Some(model) = &assistant.response_model {
-                value["responseModel"] = serde_json::json!(model);
-            }
-            if let Some(id) = &assistant.response_id {
-                value["responseId"] = serde_json::json!(id);
-            }
-            if let Some(reason) = &assistant.raw_stop_reason {
-                value["rawStopReason"] = serde_json::json!(reason);
-            }
-            if let Some(level) = &assistant.provider_thinking_level {
-                value["providerThinkingLevel"] = serde_json::json!(level);
-            }
-            if let Some(error) = &assistant.error_message {
-                value["errorMessage"] = serde_json::json!(error);
-            }
-            value
-        }
-        Message::ToolResult(tool) => {
-            let mut value = serde_json::json!({
-                "role": "toolResult",
-                "toolCallId": tool.tool_call_id,
-                "toolName": tool.tool_name,
-                "content": tool
-                    .content
-                    .iter()
-                    .map(output_content_value)
-                    .collect::<Vec<_>>(),
-                "isError": tool.is_error,
-                "timestamp": tool.timestamp_ms,
-            });
-            if let Some(details) = &tool.details {
-                value["details"] = details.clone();
-            }
-            value
-        }
-    }
-}
-
 impl PiMessagesRouteContext {
     fn stream_prepared_with_options(
         &self,
@@ -539,8 +272,14 @@ impl PiMessagesRouteContext {
         crate::stream::project_call(event_projection, || -> EventStream {
             request.callbacks = request.callbacks.ensure_call_scope();
             let bearer = match auth.scheme {
-                crate::auth::AuthScheme::Bearer => {
+                crate::auth::AuthScheme::Bearer if !auth.secret.expose_secret().is_empty() => {
                     format!("Bearer {}", auth.secret.expose_secret())
+                }
+                crate::auth::AuthScheme::Bearer => {
+                    let provider_id = self.id().to_owned();
+                    return Box::pin(futures_util::stream::once(async move {
+                        Err(ProviderError::CredentialNeeded { provider_id })
+                    }));
                 }
                 crate::auth::AuthScheme::ApiKey
                 | crate::auth::AuthScheme::AwsSigV4(_)
@@ -559,39 +298,41 @@ impl PiMessagesRouteContext {
                     return Box::pin(futures_util::stream::iter(vec![Err(error)]));
                 }
             };
-            let body = match self.build_request_body_with_options(&request, native_options.as_ref())
-            {
+            if let Err(error) = self.validate_model_origin(&model) {
+                return Box::pin(futures_util::stream::once(async move { Err(error) }));
+            }
+            let body = match self.build_request_body_with_options(
+                &request,
+                native_options.as_ref(),
+                &auth.env,
+            ) {
                 Ok(body) => body,
                 Err(error) => return Box::pin(futures_util::stream::iter(vec![Err(error)])),
             };
 
-            let base = model
-                .base_url
-                .as_deref()
-                .unwrap_or(&self.base_url)
-                .trim_end_matches('/');
-            let path = if self.uses_debug(native_options.as_ref()) {
-                format!("{base}/messages?debug=1")
+            let base = model.base_url.as_deref().unwrap_or(&self.base_url);
+            let suffix = if self.uses_debug(native_options.as_ref()) {
+                "messages?debug=1"
             } else {
-                format!("{base}/messages")
+                "messages"
             };
-            let headers = match crate::api::shared::headers::ProviderHeaders::default()
-                .merge_model_request(
-                    &model.headers,
-                    &[
-                        ("authorization".into(), bearer),
-                        ("accept".into(), "text/event-stream".into()),
-                        ("content-type".into(), "application/json".into()),
-                    ],
-                    &request.extra_headers,
-                ) {
-                Ok(headers) => headers,
-                Err(error) => return Box::pin(futures_util::stream::iter(vec![Err(error)])),
-            };
-            let mut req = self.client.client().post(&path);
-            for (name, value) in &headers {
-                req = req.header(name.as_str(), value.as_str());
-            }
+            let req = self.client.client().post(join_endpoint(base, suffix));
+            request
+                .callbacks
+                .client_identity
+                .get_or_insert_with(Default::default);
+            let headers = ProviderHeaders::default().prepare_chat_headers(
+                Some(&model),
+                (self.id(), base),
+                &[
+                    ("authorization".into(), bearer),
+                    ("accept".into(), "text/event-stream".into()),
+                    ("content-type".into(), "application/json".into()),
+                ],
+                &request,
+                OptionsOverlay::Folded,
+                None,
+            );
 
             let requested_model = model.id.clone();
             let callbacks = request.callbacks.clone();
@@ -606,6 +347,12 @@ impl PiMessagesRouteContext {
             let producer = async move {
                 let run = async {
                     let result = async {
+                        let req = headers
+                            .resolve(&callbacks)
+                            .await?
+                            .transform_assembled(&callbacks, &[])
+                            .await?
+                            .apply(req)?;
                         let body = callbacks
                             .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body)
                             .await?;
@@ -670,111 +417,68 @@ async fn stream_pi_messages_http(
         }
     })?;
 
-    let observed_headers: Vec<(String, String)> = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_ascii_lowercase(),
-                value.to_str().unwrap_or_default().to_string(),
-            )
-        })
-        .collect();
     let status = response.status();
-    // The response observer fires before the success check and before any
+    if status.is_success() {
+        snapshot.received_response();
+    }
+    // The response observer fires before the status failure and before any
     // body processing (pi onResponse ordering).
-    callbacks
-        .notify_response_async(status.as_u16(), &observed_headers)
-        .await?;
+    crate::http::notify_response(&callbacks, status, response.headers()).await?;
     if !status.is_success() {
         let body_text = response.text().await.unwrap_or_default();
         return Err(map_pi_messages_status(status, &body_text));
     }
-    snapshot.received_response();
+    if matches!(status.as_u16(), 204 | 205) {
+        return Err(ProviderError::StreamError(
+            ProviderErrorSummary::attested_static("pi-messages response has no body"),
+        ));
+    }
 
     let mut mapper = PiMessagesSseMapper::new(requested_model);
     snapshot.record(&mapper.partial());
     let mut byte_stream = response.bytes_stream();
-    let mut buffer = String::new();
-    let mut decoder = crate::api::shared::text_decode::StreamTextDecoder::new();
-    let mut received_bytes = false;
+    let mut decoder = SseDataDecoder::default();
     loop {
         let chunk = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
             chunk = byte_stream.next() => chunk,
         };
-        let Some(chunk) = chunk else { break };
-        let chunk = chunk.map_err(|error| {
-            ProviderError::Network(ProviderErrorSummary::sanitized(error.to_string()))
-        })?;
-        received_bytes = !chunk.is_empty() || received_bytes;
-        buffer.push_str(&decoder.push(&chunk));
-        // pi's reader normalizes CRLF before splitting frames; a trailing
-        // lone CR waits for its LF in the next chunk.
-        buffer = buffer.replace("\r\n", "\n");
-        for frame in extract_sse_frames(&mut buffer) {
-            if frame.trim().is_empty() {
+        let eof = chunk.is_none();
+        let frames = match chunk {
+            Some(Ok(bytes)) => decoder.push(&bytes),
+            Some(Err(error)) => {
+                return Err(ProviderError::Network(ProviderErrorSummary::sanitized(
+                    error.to_string(),
+                )));
+            }
+            None => decoder.finish(),
+        };
+        for frame in frames {
+            let Some(event) = parse_pi_messages_data(&frame)? else {
                 continue;
-            }
-            let event = parse_pi_messages_frame(&frame)?;
-            if let Some(event) = event {
-                // Raw observer: each parsed provider event, before
-                // normalization, read-only (annex raw-observer row).
-                callbacks.notify_raw_async(&event).await?;
-                let outgoing = mapper.convert(event);
-                snapshot.record(&mapper.partial());
-                for outgoing in outgoing? {
-                    crate::stream::send_or_cancel(&cancel, tx, Ok(outgoing)).await?;
-                }
-                if let Some(error) = mapper.terminal_error.take() {
-                    crate::stream::send_or_cancel(&cancel, tx, Err(snapshot.failure(error)))
-                        .await?;
-                }
-                if mapper.finished {
-                    return Ok(());
-                }
-            }
-        }
-    }
-    buffer.push_str(&decoder.finish());
-    buffer = buffer.replace("\r\n", "\n");
-    if !buffer.trim().is_empty() {
-        let event = parse_pi_messages_frame(&buffer)?;
-        if let Some(event) = event {
+            };
             callbacks.notify_raw_async(&event).await?;
             let outgoing = mapper.convert(event);
-            snapshot.record(&mapper.partial());
-            for outgoing in outgoing? {
-                crate::stream::send_or_cancel(&cancel, tx, Ok(outgoing)).await?;
+            snapshot.record_partial(mapper.partial_snapshot());
+            let outgoing = outgoing?;
+            if outgoing.is_terminal() {
+                // A terminal frame owns the result even while the remote response stays open.
+                drop(byte_stream);
+                return crate::stream::send_or_cancel(&cancel, tx, Ok(outgoing))
+                    .await
+                    .map(|_| ());
             }
-            if let Some(error) = mapper.terminal_error.take() {
-                crate::stream::send_or_cancel(&cancel, tx, Err(snapshot.failure(error))).await?;
-            }
+            crate::stream::send_or_cancel(&cancel, tx, Ok(outgoing)).await?;
+        }
+        if eof {
+            return Err(ProviderError::StreamError(
+                ProviderErrorSummary::attested_static(
+                    "pi-messages stream ended without a terminal event",
+                ),
+            ));
         }
     }
-    mapper.received_bytes = received_bytes || !buffer.trim().is_empty();
-    if !mapper.finished {
-        return Err(ProviderError::StreamError(
-            ProviderErrorSummary::attested_static(if mapper.received_bytes {
-                "pi-messages stream ended without a terminal event"
-            } else {
-                "pi-messages response has no body"
-            }),
-        ));
-    }
-    Ok(())
-}
-
-/// Split complete `\n\n`-delimited frames off the buffer (CRLF was already
-/// normalized, matching pi's stream reader).
-fn extract_sse_frames(buffer: &mut String) -> Vec<String> {
-    let mut frames = Vec::new();
-    while let Some(index) = buffer.find("\n\n") {
-        let frame: String = buffer.drain(..index + 2).collect();
-        frames.push(frame);
-    }
-    frames
 }
 
 fn invalid_event(reason: &str) -> ProviderError {
@@ -783,23 +487,21 @@ fn invalid_event(reason: &str) -> ProviderError {
     )))
 }
 
-/// Parse one SSE frame into its `data:` JSON payload. `data: [DONE]` and
-/// frames without a data line are ignored (`None`); malformed JSON is a
-/// typed failure (pi's reader would throw into an error event).
-fn parse_pi_messages_frame(frame: &str) -> Result<Option<serde_json::Value>, ProviderError> {
-    let data = frame
-        .split('\n')
-        .find_map(|line| line.strip_prefix("data:"))
-        .map(str::trim);
-    let Some(data) = data else {
-        return Ok(None);
-    };
-    if data == "[DONE]" {
+/// Decode the joined data lines. Pi skips empty and falsy payloads, and uses
+/// its own structured `done` or `error` to terminate the call.
+fn parse_pi_messages_data(data: &str) -> Result<Option<serde_json::Value>, ProviderError> {
+    let data = crate::schema::ecma_number::js_trim(data);
+    if data.is_empty() || data == "[DONE]" {
         return Ok(None);
     }
-    serde_json::from_str::<serde_json::Value>(data)
-        .map(Some)
-        .map_err(|_| invalid_event("frame payload is not JSON"))
+    let event: serde_json::Value =
+        serde_json::from_str(data).map_err(|_| invalid_event("frame payload is not JSON"))?;
+    Ok(match &event {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => None,
+        serde_json::Value::Number(number) if number.as_f64() == Some(0.0) => None,
+        serde_json::Value::String(text) if text.is_empty() => None,
+        _ => Some(event),
+    })
 }
 
 fn map_pi_messages_status(status: reqwest::StatusCode, body: &str) -> ProviderError {
@@ -825,17 +527,16 @@ fn map_pi_messages_status(status: reqwest::StatusCode, body: &str) -> ProviderEr
 /// the fallback suffix.
 fn format_pi_messages_http_error(status: reqwest::StatusCode, body: &str) -> String {
     let status_text = status.canonical_reason().unwrap_or_default();
-    let mut suffix = body.to_owned();
-    let mut code_suffix = String::new();
-    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body)
-        && let Some(error) = parsed.get("error").filter(|error| error.is_object())
-        && let Some(message) = error.get("message").and_then(|value| value.as_str())
-    {
-        suffix = message.to_owned();
-        if let Some(code) = error.get("code").and_then(|value| value.as_str()) {
-            code_suffix = format!(" ({code})");
-        }
-    }
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+    let error = parsed.as_ref().and_then(|value| value.get("error"));
+    let suffix = error
+        .and_then(|value| value["message"].as_str())
+        .unwrap_or(body);
+    let code_suffix = error
+        .and_then(|value| value["code"].as_str())
+        .filter(|code| !code.is_empty())
+        .map(|code| format!(" ({code})"))
+        .unwrap_or_default();
     format!("{} {status_text}: {suffix}{code_suffix}", status.as_u16())
 }
 
@@ -850,16 +551,9 @@ fn empty_usage() -> Usage {
 /// malformed terminal never trusts the server).
 struct PiMessagesSseMapper {
     message: crate::message::AssistantMessage,
-    /// Sparse content blocks keyed by wire index; finalized in index order
-    /// with unstarted holes dropped (pi's sparse array keeps holes, which
-    /// are not content).
-    blocks: BTreeMap<usize, AssistantContent>,
-    tool_json: std::collections::HashMap<usize, String>,
-    finished: bool,
-    /// Terminal failure carried by an `error` event: sent after the
-    /// converted events so the stream's last item is the typed error.
-    terminal_error: Option<ProviderError>,
-    received_bytes: bool,
+    /// Contiguous content blocks so emitted indices also index the partial.
+    blocks: Vec<AssistantContent>,
+    tool_json: std::collections::HashMap<usize, crate::streaming_json::ToolCallArgumentsStream>,
 }
 
 impl Provider for PiMessagesRouteContext {
@@ -868,7 +562,19 @@ impl Provider for PiMessagesRouteContext {
         model: &crate::provider::ModelInfo,
         _options: &crate::api::contract::SimpleOptions,
     ) -> Result<(), ProviderError> {
+        self.validate_model_origin(model)?;
         PiMessagesChatApi::new(self.clone(), model.clone()).map(|_| ())
+    }
+
+    fn replace_model_catalog(
+        &mut self,
+        models: Vec<crate::provider::ModelInfo>,
+    ) -> Result<(), ProviderError> {
+        for model in &models {
+            self.validate_simple_options(model, &crate::api::contract::SimpleOptions::default())?;
+        }
+        self.models = models;
+        Ok(())
     }
 
     fn prepare_simple_request(&self, _model: &crate::provider::ModelInfo, _request: &mut Request) {
@@ -966,22 +672,25 @@ impl PiMessagesSseMapper {
         };
         Self {
             message,
-            blocks: BTreeMap::new(),
+            blocks: Vec::new(),
             tool_json: std::collections::HashMap::new(),
-            finished: false,
-            terminal_error: None,
-            received_bytes: false,
         }
     }
 
     fn partial(&self) -> crate::message::AssistantMessage {
-        let mut partial = self.message.clone();
-        partial.content = self.ordered_content();
-        partial
+        self.partial_snapshot().into_message()
     }
 
-    fn ordered_content(&self) -> Vec<AssistantContent> {
-        self.blocks.values().cloned().collect()
+    fn partial_snapshot(&self) -> crate::stream::ToolCallDeltaPartial {
+        let mut partial = self.message.clone();
+        partial.content.clone_from(&self.blocks);
+        crate::stream::ToolCallDeltaPartial::with_arguments(
+            partial,
+            self.tool_json
+                .iter()
+                .map(|(index, json)| (*index, json.preview()))
+                .collect(),
+        )
     }
 
     fn content_index(event: &serde_json::Value) -> Result<usize, ProviderError> {
@@ -992,99 +701,107 @@ impl PiMessagesSseMapper {
             .ok_or_else(|| invalid_event("event contentIndex is not a valid index"))
     }
 
-    fn convert(
+    fn start_block(
         &mut self,
-        event: serde_json::Value,
-    ) -> Result<Vec<AssistantStreamEvent>, ProviderError> {
+        event: &serde_json::Value,
+        content: AssistantContent,
+    ) -> Result<usize, ProviderError> {
+        let index = Self::content_index(event)?;
+        if index == self.blocks.len() {
+            self.blocks.push(content);
+        } else if let Some(block) = self.blocks.get_mut(index) {
+            *block = content;
+        } else {
+            return Err(invalid_event("contentIndex skips an unstarted block"));
+        }
+        self.tool_json.remove(&index);
+        Ok(index)
+    }
+
+    fn convert(&mut self, event: serde_json::Value) -> Result<AssistantStreamEvent, ProviderError> {
         let kind = event
             .get("type")
             .and_then(|value| value.as_str())
             .ok_or_else(|| invalid_event("event has no type"))?;
-        let mut outgoing = Vec::new();
-        match kind {
-            "start" => {
-                outgoing.push(AssistantStreamEvent::Start {
-                    partial: self.partial(),
-                });
-            }
+        let outgoing = match kind {
+            "start" => AssistantStreamEvent::Start {
+                partial: self.partial(),
+            },
             "text_start" => {
-                let index = Self::content_index(&event)?;
-                self.blocks.insert(
-                    index,
+                let index = self.start_block(
+                    &event,
                     AssistantContent::Text {
                         text: String::new(),
                         signature: None,
                     },
-                );
-                outgoing.push(AssistantStreamEvent::TextStart {
+                )?;
+                AssistantStreamEvent::TextStart {
                     content_index: index,
                     partial: self.partial(),
-                });
+                }
             }
             "text_delta" => {
                 let index = Self::content_index(&event)?;
                 let delta = string_member(&event, "delta")?;
                 let block = self
                     .blocks
-                    .get_mut(&index)
+                    .get_mut(index)
                     .ok_or_else(|| invalid_event("text_delta arrived before its text_start"))?;
                 let AssistantContent::Text { text, .. } = block else {
                     return Err(invalid_event("text delta on a non-text block"));
                 };
                 text.push_str(&delta);
-                outgoing.push(AssistantStreamEvent::TextDelta {
+                AssistantStreamEvent::TextDelta {
                     content_index: index,
                     delta,
                     partial: self.partial(),
-                });
+                }
             }
             "text_end" => {
                 let index = Self::content_index(&event)?;
                 let content = string_member(&event, "content")?;
                 let signature = optional_string_member(&event, "contentSignature");
-                let block = self
-                    .blocks
-                    .get_mut(&index)
-                    .ok_or_else(|| invalid_event("text_end arrived before its text_start"))?;
+                let Some(block @ AssistantContent::Text { .. }) = self.blocks.get_mut(index) else {
+                    return Err(invalid_event("text_end arrived before its text_start"));
+                };
                 *block = AssistantContent::Text {
                     text: content.clone(),
                     signature: signature.clone(),
                 };
-                outgoing.push(AssistantStreamEvent::TextEnd {
+                AssistantStreamEvent::TextEnd {
                     content_index: index,
                     content,
                     partial: self.partial(),
-                });
+                }
             }
             "thinking_start" => {
-                let index = Self::content_index(&event)?;
-                self.blocks.insert(
-                    index,
+                let index = self.start_block(
+                    &event,
                     AssistantContent::Thinking {
                         thinking: String::new(),
                         signature: None,
                     },
-                );
-                outgoing.push(AssistantStreamEvent::ThinkingStart {
+                )?;
+                AssistantStreamEvent::ThinkingStart {
                     content_index: index,
                     partial: self.partial(),
-                });
+                }
             }
             "thinking_delta" => {
                 let index = Self::content_index(&event)?;
                 let delta = string_member(&event, "delta")?;
-                let block = self.blocks.get_mut(&index).ok_or_else(|| {
+                let block = self.blocks.get_mut(index).ok_or_else(|| {
                     invalid_event("thinking_delta arrived before its thinking_start")
                 })?;
                 let AssistantContent::Thinking { thinking, .. } = block else {
                     return Err(invalid_event("thinking delta on a non-thinking block"));
                 };
                 thinking.push_str(&delta);
-                outgoing.push(AssistantStreamEvent::ThinkingDelta {
+                AssistantStreamEvent::ThinkingDelta {
                     content_index: index,
                     delta,
                     partial: self.partial(),
-                });
+                }
             }
             "thinking_end" => {
                 let index = Self::content_index(&event)?;
@@ -1094,9 +811,12 @@ impl PiMessagesSseMapper {
                     .get("redacted")
                     .and_then(|value| value.as_bool())
                     .unwrap_or(false);
-                let block = self.blocks.get_mut(&index).ok_or_else(|| {
-                    invalid_event("thinking_end arrived before its thinking_start")
-                })?;
+                let Some(block @ AssistantContent::Thinking { .. }) = self.blocks.get_mut(index)
+                else {
+                    return Err(invalid_event(
+                        "thinking_end arrived before its thinking_start",
+                    ));
+                };
                 *block = if redacted {
                     // pi stores the redacted payload in thinkingSignature and
                     // keeps an empty thinking string.
@@ -1109,33 +829,34 @@ impl PiMessagesSseMapper {
                         signature: signature.clone(),
                     }
                 };
-                outgoing.push(AssistantStreamEvent::ThinkingEnd {
+                AssistantStreamEvent::ThinkingEnd {
                     content_index: index,
                     content,
                     partial: self.partial(),
-                });
+                }
             }
             "toolcall_start" => {
-                let index = Self::content_index(&event)?;
                 let id = string_member(&event, "id")?;
                 let tool_name = string_member(&event, "toolName")?;
-                self.blocks.insert(
-                    index,
+                let index = self.start_block(
+                    &event,
                     AssistantContent::ToolCall {
                         tool_call: ToolCall {
                             id,
                             name: tool_name,
-                            arguments: String::new(),
+                            arguments: "{}".to_owned(),
+                            namespace: None,
                             arguments_error: None,
                             signature: None,
                         },
                     },
-                );
-                self.tool_json.insert(index, String::new());
-                outgoing.push(AssistantStreamEvent::ToolCallStart {
+                )?;
+                self.tool_json
+                    .insert(index, crate::streaming_json::ToolCallArgumentsStream::new());
+                AssistantStreamEvent::ToolCallStart {
                     content_index: index,
                     partial: self.partial(),
-                });
+                }
             }
             "toolcall_delta" => {
                 let index = Self::content_index(&event)?;
@@ -1144,21 +865,23 @@ impl PiMessagesSseMapper {
                     .tool_json
                     .get_mut(&index)
                     .ok_or_else(|| invalid_event("toolcall_delta arrived before its start"))?;
-                json.push_str(&delta);
-                let parsed = crate::message::parse_streaming_json(json);
-                if let Some(AssistantContent::ToolCall { tool_call, .. }) =
-                    self.blocks.get_mut(&index)
-                {
-                    tool_call.arguments = parsed.to_string();
-                }
-                outgoing.push(AssistantStreamEvent::ToolCallDelta {
+                json.append(&delta);
+                json.update_preview();
+                AssistantStreamEvent::ToolCallDelta {
                     content_index: index,
                     delta,
-                    partial: self.partial(),
-                });
+                    partial: self.partial_snapshot(),
+                }
             }
             "toolcall_end" => {
                 let index = Self::content_index(&event)?;
+                let Some(AssistantContent::ToolCall { tool_call: block }) =
+                    self.blocks.get_mut(index)
+                else {
+                    return Err(invalid_event(
+                        "toolcall_end arrived before its toolcall_start",
+                    ));
+                };
                 let tool_call = event
                     .get("toolCall")
                     .ok_or_else(|| invalid_event("toolcall_end has no toolCall"))?;
@@ -1184,25 +907,30 @@ impl PiMessagesSseMapper {
                     id,
                     name,
                     arguments: serde_json::Value::Object(arguments.clone()).to_string(),
-                    arguments_error: None,
+                    namespace: optional_string_member(tool_call, "namespace"),
+                    arguments_error: optional_string_member(tool_call, "argumentsError")
+                        .map(|_| "provider reported invalid tool arguments".to_owned()),
                     signature,
                 };
                 // The end event is authoritative, even when no deltas were
                 // sent or its arguments differ from the streamed preview.
+                *block = finalized.clone();
                 self.tool_json.remove(&index);
-                self.blocks.insert(
-                    index,
-                    AssistantContent::ToolCall {
-                        tool_call: finalized.clone(),
-                    },
-                );
-                outgoing.push(AssistantStreamEvent::ToolCallEnd {
+                AssistantStreamEvent::ToolCallEnd {
                     content_index: index,
                     tool_call: finalized,
                     partial: self.partial(),
-                });
+                }
             }
             "done" | "error" => {
+                let reason = match (kind, event["reason"].as_str()) {
+                    ("done", Some("stop")) => StopReason::Stop,
+                    ("done", Some("length")) => StopReason::Length,
+                    ("done", Some("toolUse")) => StopReason::ToolUse,
+                    ("error", Some("aborted")) => StopReason::Aborted,
+                    ("error", Some("error")) => StopReason::Error,
+                    _ => return Err(invalid_event("invalid terminal stop reason")),
+                };
                 self.message.usage = parse_usage(&event)?;
                 if let Some(id) = optional_string_member(&event, "responseId") {
                     self.message.response_id = Some(id);
@@ -1216,54 +944,36 @@ impl PiMessagesSseMapper {
                 if let Some(rewrite) = event.get("rewrite") {
                     self.append_rewrite_diagnostic(rewrite)?;
                 }
-                self.message.content = self.ordered_content();
+                self.message.stop_reason = reason;
                 if kind == "done" {
-                    let reason = match event
-                        .get("reason")
-                        .and_then(|value| value.as_str())
-                        .ok_or_else(|| invalid_event("done event has no reason"))?
+                    if matches!(reason, StopReason::Stop | StopReason::ToolUse)
+                        && !self.tool_json.is_empty()
                     {
-                        "stop" => StopReason::Stop,
-                        "length" => StopReason::Length,
-                        "toolUse" => StopReason::ToolUse,
-                        other => {
-                            return Err(invalid_event(&format!(
-                                "done reason '{other}' is not a success stop reason"
-                            )));
-                        }
-                    };
-                    self.message.stop_reason = reason;
-                    self.finished = true;
-                    outgoing.push(AssistantStreamEvent::Done {
+                        return Err(invalid_event(
+                            "pi-messages completed with an unfinished tool call",
+                        ));
+                    }
+                    AssistantStreamEvent::Done {
                         reason,
-                        message: self.message.clone(),
-                    });
+                        message: self.partial(),
+                    }
                 } else {
-                    let aborted =
-                        event.get("reason").and_then(|value| value.as_str()) == Some("aborted");
-                    self.message.stop_reason = if aborted {
-                        StopReason::Aborted
-                    } else {
-                        StopReason::Error
-                    };
-                    self.message.error_message = optional_string_member(&event, "errorMessage");
-                    self.finished = true;
-                    self.terminal_error = Some(if aborted {
+                    let detail = optional_string_member(&event, "errorMessage")
+                        .map(ProviderErrorSummary::sanitized);
+                    self.message.error_message = detail.as_ref().map(ToString::to_string);
+                    return Err(if reason == StopReason::Aborted {
                         ProviderError::Cancelled
                     } else {
-                        ProviderError::StreamError(ProviderErrorSummary::sanitized(
-                            self.message
-                                .error_message
-                                .clone()
-                                .unwrap_or_else(|| "pi-messages error event".to_owned()),
-                        ))
+                        ProviderError::StreamError(detail.unwrap_or_else(|| {
+                            ProviderErrorSummary::attested_static("pi-messages error event")
+                        }))
                     });
                 }
             }
             other => {
                 return Err(invalid_event(&format!("unknown event type '{other}'")));
             }
-        }
+        };
         Ok(outgoing)
     }
 
@@ -1334,8 +1044,28 @@ fn parse_usage(event: &serde_json::Value) -> Result<Usage, ProviderError> {
         total_tokens: optional("totalTokens")?,
         service_tier: None,
         effective_service_tier: None,
-        cost: crate::types::usage::CostBreakdown::default(),
+        cost: parse_cost(usage.get("cost"))?,
         reported: true,
+    })
+}
+
+fn parse_cost(value: Option<&serde_json::Value>) -> Result<CostBreakdown, ProviderError> {
+    let Some(cost) = value.filter(|value| !value.is_null()) else {
+        return Ok(CostBreakdown::default());
+    };
+    let amount = |name: &str| {
+        cost[name]
+            .as_f64()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .ok_or_else(|| invalid_event(&format!("usage cost '{name}' is not a valid amount")))
+    };
+    Ok(CostBreakdown {
+        input_cost: amount("input")?,
+        output_cost: amount("output")?,
+        cache_read_cost: amount("cacheRead")?,
+        cache_write_cost: amount("cacheWrite")?,
+        total: amount("total")?,
+        total_from_provider: cost["totalFromProvider"].as_bool().unwrap_or(false),
     })
 }
 
@@ -1439,6 +1169,7 @@ impl crate::api::contract::ChatApi<PiMessagesOptions> for PiMessagesChatApi {
                 ),
             ));
         }
+        self.provider.validate_model_origin(model)?;
         crate::provider::validate_request_structure_for_model(
             self.provider_id(),
             Some(model),

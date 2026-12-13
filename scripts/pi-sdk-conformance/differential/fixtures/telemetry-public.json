@@ -1,0 +1,54 @@
+{
+  "ids": [
+    "trace-01", "trace-02", "trace-03", "trace-04", "trace-05", "trace-06", "trace-07",
+    "trace-08", "trace-09", "trace-10", "trace-11", "trace-12", "trace-13", "trace-14",
+    "trace-15", "trace-16", "trace-17", "trace-18", "trace-19", "trace-20", "\ud800\udc00", "\ue000"
+  ],
+  "clock": {
+    "epoch": 1700000000000,
+    "samples": [[1.125, 1], [2.125, 11], [3, 13], [4, 15], [7.25, 18], [8, 0]],
+    "expected": [1.125, 2.125, 3, 15, 18.25, 0]
+  },
+  "render": {
+    "empty": [],
+    "round": [
+      {
+        "id": "round", "traceId": "t", "name": "round", "startedMs": 0, "endedMs": -0.0015,
+        "attributes": {}, "events": [{"name": "round", "timeMs": -0.0005, "attributes": {}}],
+        "links": [], "status": {"status": "ok"}
+      }
+    ],
+    "order": [
+      {
+        "id": "sequence", "traceId": "t", "name": "keys", "startedMs": 1, "endedMs": 2,
+        "attributes": {"z": 2, "10": 10, "2": 2, "4294967294": 4, "4294967295": 5, "00": 0, "a": 1},
+        "events": [{"name": "keys", "timeMs": 0, "attributes": {"z": [true,false], "a": ["x","y"]}}],
+        "links": [{"traceId": "some\u0085trace", "spanId": "some\u001bspan", "attributes": {"z": "v\n", "a": 1}}],
+        "status": {"status": "error"}
+      }
+    ],
+    "forest": [
+      {
+        "id": "duplicate", "traceId": "t", "name": "stale", "startedMs": 0, "endedMs": 1,
+        "attributes": {}, "events": [], "links": [], "status": {"status": "ok"}
+      },
+      {
+        "id": "other", "traceId": "t", "name": "second", "parentId": "missing", "startedMs": -0.0, "endedMs": 1,
+        "attributes": {}, "events": [], "links": [], "status": {"status": "ok"}
+      },
+      {
+        "id": "duplicate", "traceId": "t", "name": "first", "startedMs": 0.0, "endedMs": 1,
+        "attributes": {}, "events": [], "links": [], "status": {"status": "ok"}
+      },
+      {
+        "id": "child", "traceId": "t", "name": "child\ncontinued", "parentId": "duplicate", "startedMs": 1, "endedMs": 1.5,
+        "attributes": {}, "events": [], "links": [],
+        "status": {"status": "error", "error": {"name": "Error\u007f", "message": "controlled\nmessage"}}
+      },
+      {
+        "id": "cycle", "traceId": "t", "name": "unreachable", "parentId": "cycle", "startedMs": 1, "endedMs": 2,
+        "attributes": {}, "events": [], "links": [], "status": {"status": "ok"}
+      }
+    ]
+  }
+}

@@ -37,6 +37,7 @@
 pub(crate) use std::collections::{BTreeSet, HashMap};
 pub(crate) use std::future::Future;
 use std::sync::Arc;
+use std::task::{Poll, ready};
 use std::time::Duration;
 
 #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
@@ -105,6 +106,7 @@ pub struct Models {
     compat: HashMap<String, CompatMetadata>,
     catalog_owner: CatalogOwner,
     operation_owner: OperationOwner,
+    chat_identity: Option<Arc<crate::identity::ClientIdentity>>,
 }
 
 /// Validate a candidate dynamic catalog before it can replace the live
@@ -157,7 +159,7 @@ pub async fn drain_to_completion(
 // ---------------------------------------------------------------------------
 
 mod prepared_call;
-use prepared_call::PreparedDispatch;
+use prepared_call::{PreparedDispatch, PreparedOperation};
 pub use prepared_call::{PreparedProviderCall, PreparedRoute};
 
 /// Drive ordinary and direct calls with the same per-call acquisition owner
@@ -177,33 +179,43 @@ pub(crate) fn drive_resolved_call(
     Box::pin(
         stream::once(async move {
             let mut request = request;
-            request.callbacks = request.callbacks.for_call();
+            request.callbacks = request.callbacks.for_adapter_acquisition();
             let resources = provider
                 .session_resources()
                 .and_then(|owner| owner.register_call(&request));
-            drive_resolved_call_registered(
-                provider,
-                request,
-                auth,
-                resources,
-                None,
-                None,
-                SimpleOptions::default(),
-            )
+            drive_resolved_call_registered(provider, request, auth, resources, None, None).await
         })
         .flatten(),
     )
 }
 
-fn drive_resolved_call_registered(
+struct PreparedSelection {
+    model: ModelInfo,
+    options: SimpleOptions,
+    projection: Option<crate::transcript::ProjectionFacts>,
+}
+
+async fn drive_resolved_call_registered(
     provider: Arc<dyn Provider>,
     mut request: Request,
     auth: ResolvedAuth,
     resources: Option<crate::codex_resources::CallResourceLease>,
     resource_owner: Option<Arc<dyn crate::codex_resources::SessionResourceOwner>>,
-    selected_model: Option<ModelInfo>,
-    simple_options: SimpleOptions,
+    selected: Option<PreparedSelection>,
 ) -> EventStream {
+    // Ordinary Models calls already attach their frozen projection in the
+    // collector. Direct adapter calls still need the projection on the attempt.
+    let project_attempt = selected.is_none();
+    let (selected_model, simple_options, projection) = selected.map_or_else(
+        || (None, SimpleOptions::default(), None),
+        |selection| {
+            (
+                Some(selection.model),
+                selection.options,
+                selection.projection,
+            )
+        },
+    );
     request.callbacks = request.callbacks.ensure_call_scope();
     request.cancel = resources
         .as_ref()
@@ -221,14 +233,28 @@ fn drive_resolved_call_registered(
         .map(|model| model.wire_api)
         .or_else(|| provider.models().first().map(|model| model.wire_api))
         .unwrap_or_else(|| provider.default_wire_api());
-    let projection = match crate::transcript::compile_request_projection(
-        &request,
-        provider.id(),
-        record,
-        wire_api,
-    ) {
-        Ok(projection) => projection.facts,
-        Err(error) => return Box::pin(futures_util::stream::once(async move { Err(error) })),
+    let projection = match projection {
+        Some(facts) => facts,
+        None => match crate::transcript::compile_request_projection(
+            &request,
+            provider.id(),
+            record,
+            wire_api,
+        ) {
+            Ok(projection) => projection.facts,
+            Err(error) => return Box::pin(futures_util::stream::once(async move { Err(error) })),
+        },
+    };
+    let policy = match resolve_call_acquisition_policy(
+        provider.as_ref(),
+        &auth,
+        &request.cancel,
+        &projection,
+    )
+    .await
+    {
+        Ok(policy) => policy,
+        Err(error) => return Box::pin(stream::once(async move { Err(error) })),
     };
     let route = PreparedRoute {
         projection,
@@ -240,10 +266,9 @@ fn drive_resolved_call_registered(
             .to_owned(),
         wire_api,
     };
-    let policy = provider.acquisition_policy_default();
-    let prepared = PreparedProviderCall::new(
+    let mut prepared = Some(PreparedProviderCall::new(
         PreparedDispatch {
-            provider,
+            operation: PreparedOperation::Chat(provider),
             selected_model: selected_model.map(Box::new),
             simple_options,
         },
@@ -253,63 +278,147 @@ fn drive_resolved_call_registered(
         policy,
         resources,
         resource_owner,
-    );
-    Box::pin(stream::unfold(
-        (prepared, None::<EventStream>, false),
-        |(prepared, mut current, finished)| async move {
-            use futures_util::StreamExt;
-            if finished {
-                // A business terminal seals delivery, not source settlement.
-                // Drain only this attempt; tail items must never re-enter retry
-                // admission or replace the collector's first terminal outcome.
-                if let Some(mut source) = current {
-                    while source.next().await.is_some() {}
-                }
-                return None;
+    ));
+    let mut current: Option<EventStream> = None;
+    let mut backoff: Option<BoxFuture<'static, bool>> = None;
+    let mut retry_partial = None;
+    let mut finished = false;
+    Box::pin(stream::poll_fn(move |cx| {
+        if finished {
+            // Tail items can settle the source but cannot re-enter retry
+            // admission or replace the collector's first terminal outcome.
+            if let Some(source) = current.as_mut() {
+                while ready!(source.as_mut().poll_next(cx)).is_some() {}
+                current = None;
             }
-            loop {
-                if current.is_none() {
-                    current = match prepared.start_attempt() {
-                        Ok(attempt) => Some(attempt),
-                        Err(error) => {
-                            return Some((Err(models_error_cause(error)), (prepared, None, true)));
-                        }
-                    };
+            prepared = None;
+            return Poll::Ready(None);
+        }
+        loop {
+            if let Some(wait) = backoff.as_mut() {
+                let cancelled = ready!(wait.as_mut().poll(cx));
+                backoff = None;
+                current = None;
+                if cancelled {
+                    finished = true;
+                    return Poll::Ready(Some(Err(with_retry_diagnostics(
+                        ProviderError::Cancelled,
+                        retry_partial.take(),
+                    ))));
                 }
-                match current.as_mut().expect("attempt initialized").next().await {
-                    Some(Err(error)) => {
-                        if prepared.strict_variant_admission().is_some() {
-                            current = None;
-                            continue;
-                        }
-                        if let Some(admission) = prepared.retry_admission() {
-                            let cancellation = prepared.cancellation_token();
+            }
+            if current.is_none() {
+                let prepared = prepared.as_ref().expect("active prepared call");
+                let attempt = if project_attempt {
+                    prepared.start_attempt()
+                } else {
+                    prepared.start_attempt_unprojected()
+                };
+                match attempt {
+                    Ok(attempt) => current = Some(attempt),
+                    Err(error) => {
+                        finished = true;
+                        return Poll::Ready(Some(Err(with_retry_diagnostics(
+                            models_error_cause(error),
+                            retry_partial.take(),
+                        ))));
+                    }
+                }
+            }
+            let source = current.as_mut().expect("attempt initialized");
+            let item = source.as_mut().poll_next(cx);
+            match item {
+                Poll::Ready(Some(Err(cause))) => {
+                    let prepared = prepared.as_ref().expect("active prepared call");
+                    if prepared.strict_variant_admission().is_some() {
+                        current = None;
+                        continue;
+                    }
+                    if let Some(admission) = prepared.retry_admission() {
+                        // Keep pre-stream diagnostics across the cancellable wait. No
+                        // public partial has reached the collector yet.
+                        retry_partial = cause
+                            .into_stream_parts()
+                            .0
+                            .filter(|message| !message.diagnostics.is_empty());
+                        let cancellation = prepared.cancellation_token();
+                        backoff = Some(Box::pin(async move {
                             tokio::select! {
                                 biased;
-                                _ = cancellation.cancelled() => {
-                                    return Some((Err(ProviderError::Cancelled), (prepared, None, true)));
-                                }
-                                _ = tokio::time::sleep(Duration::from_millis(admission.delay_ms)) => {}
+                                _ = cancellation.cancelled() => true,
+                                _ = tokio::time::sleep(Duration::from_millis(admission.delay_ms)) => false,
                             }
-                            current = None;
-                            continue;
-                        }
-                        return Some((Err(error), (prepared, None, true)));
+                        }));
+                        continue;
                     }
-                    Some(Ok(event)) => {
-                        let terminal = event.is_terminal();
-                        return Some((Ok(event), (prepared, current, terminal)));
-                    }
-                    None => return None,
+                    finished = true;
+                    current = None;
+                    return Poll::Ready(Some(Err(with_retry_diagnostics(
+                        cause,
+                        retry_partial.take(),
+                    ))));
                 }
+                Poll::Ready(Some(Ok(event))) => {
+                    finished = event.is_terminal();
+                    return Poll::Ready(Some(Ok(event)));
+                }
+                Poll::Ready(None) => {
+                    finished = true;
+                    current = None;
+                    prepared = None;
+                    return Poll::Ready(None);
+                }
+                Poll::Pending => return Poll::Pending,
             }
-        },
-    ))
+        }
+    }))
+}
+
+fn with_retry_diagnostics(
+    cause: ProviderError,
+    retry_partial: Option<AssistantMessage>,
+) -> ProviderError {
+    match (cause, retry_partial) {
+        (ProviderError::Cancelled, Some(mut partial)) => {
+            // The earlier failure explains the diagnostic, while the terminal
+            // error text and typed cause describe the cancellation.
+            partial.error_message = None;
+            ProviderError::Cancelled.with_partial(partial)
+        }
+        (cause, _) => cause,
+    }
+}
+
+async fn resolve_call_acquisition_policy(
+    provider: &dyn Provider,
+    auth: &ResolvedAuth,
+    cancel: &CancellationToken,
+    projection: &crate::transcript::ProjectionFacts,
+) -> Result<crate::retry::AcquisitionPolicy, ProviderError> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(ProviderError::Cancelled
+            .with_projection(projection)
+            .with_call_cancellation()),
+        policy = provider.resolve_acquisition_policy_for_call(auth) =>
+            policy.map_err(|error| error.with_projection(projection)),
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Shared compiler and auth resolution (the sole state machine)
+// Shared request compiler
 // ---------------------------------------------------------------------------
+
+fn normalize_simple_request(
+    provider: &dyn Provider,
+    model: &ModelInfo,
+    request: &mut Request,
+    options: &SimpleOptions,
+) -> Result<(), ProviderError> {
+    provider.validate_simple_options(model, options)?;
+    provider.prepare_simple_request(model, request);
+    Ok(())
+}
 
 /// Request preparation for neutral calls and the advanced entry: output and
 /// thinking resolution, model/context clamping, and capability/wire validation,
@@ -342,54 +451,12 @@ fn compile_prepared_request(
         }
         request.max_tokens = Some(limit);
     }
-    let context_limit = model.capabilities.context_window;
-    let context_available = if context_limit > 0 {
-        // Canonical system/tool declarations carry chronology and timestamp
-        // facts needed to validate an anchor and estimate its tail. Passing
-        // replayed current values separately would lose those facts or count
-        // the same declaration twice.
-        let occupied =
-            crate::context::estimate_context_tokens(None, request.context.messages(), &[]).tokens;
-        let available = context_limit
-            .saturating_sub(occupied)
-            .saturating_sub(4_096)
-            .max(1);
-        request.max_tokens = request.max_tokens.map(|limit| limit.min(available));
-        Some(available)
-    } else {
-        None
-    };
+    let context_available = crate::request_options::context_output_room(model, &request.context);
+    request.max_tokens = request
+        .max_tokens
+        .map(|limit| crate::request_options::fit_output_tokens(limit, context_available));
     provider.prepare_thinking_request(model, request, context_available);
     crate::provider::validate_request_for_model(provider.id(), Some(model), request)
-}
-
-/// The one auth resolution shared by advanced preparation and every ordinary
-/// entry: cancellation has priority over resolution, and a resolver that
-/// reported no provenance decision inherits the registered route source.
-async fn resolve_route_auth(
-    resolver: &Arc<dyn AuthResolver>,
-    source: AuthProvenanceSource,
-    cancel: &CancellationToken,
-) -> Result<ResolvedAuth, ModelsError> {
-    if cancel.is_cancelled() {
-        return Err(ModelsError::CallCancelled);
-    }
-    let mut auth = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Err(ModelsError::CallCancelled),
-        resolved = resolver.resolve() => resolved?,
-    };
-    // Static/legacy resolvers return the default and rely on route assembly
-    // for their non-secret source classification. A resolver that made a
-    // real source/fallback decision reports it directly and must not have
-    // that truthful result overwritten by route defaults.
-    if auth.provenance == AuthProvenance::default() {
-        auth.provenance = AuthProvenance {
-            source,
-            fallback: AuthFallback::NotAttempted,
-        };
-    }
-    Ok(auth)
 }
 
 /// Map a preparation failure onto the typed cause a [`CallFailure`] carries

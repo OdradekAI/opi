@@ -1,7 +1,8 @@
 //! Per-request auth resolution and store-owned OAuth coordination.
 //!
 //! The SDK owns source/flow mechanisms and injectable store coordination.
-//! Product policy, native keychain backends and terminal presentation live
+//! The `opi-ai` executable supplies a development login presenter.
+//! Product policy, native keychain backends and the product's presenter live
 //! in `opi-coding-agent`. Object-safe contracts let `Models`
 //! resolve authentication once per prepared logical call and reuse it for
 //! sequential retries without depending on a concrete backend or making
@@ -38,13 +39,13 @@ pub use credential::{
 };
 pub use mutation::{InMemoryCredentialStore, MutationQueue};
 pub use oauth_contract::{LoginPresenter, OAuthCredential, OAuthLoginMethod, OAuthProvider};
-pub use resolver::{AuthResolver, StaticAuthResolver};
+pub use resolver::{AuthEnv, AuthResolver, ChatAuthOptions, ResolvedChatAuth, StaticAuthResolver};
 pub use values::*;
 
 /// Store-owned OAuth refresh and request identity assembly.
 pub mod store_oauth;
 
-#[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
+#[cfg(feature = "provider-anthropic")]
 pub(crate) mod anthropic_federation;
 #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
 pub(crate) mod builtin;
@@ -72,6 +73,7 @@ pub mod adc {
     /// ADC native credential families (service account, authorized user,
     /// external account authorized user) and the chain coordinator.
     pub mod native;
+    mod proxy;
     /// Subject-token suppliers (file/URL/certificate/aws1).
     pub mod subject;
 }
@@ -87,6 +89,8 @@ pub mod aws {
     pub mod metadata;
     /// Injectable `credential_process` execution seam.
     pub mod process;
+    #[cfg(feature = "builtins")]
+    pub(crate) mod proxy;
     /// STS `AssumeRole` exchange and pinned Query/XML codecs.
     pub mod role;
     /// AWS SigV4 signing shared by cloud credential exchanges and Bedrock.

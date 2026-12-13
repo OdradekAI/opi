@@ -2,7 +2,7 @@
 //!
 //! The builtin bundle embeds opi's model records and manifest. Loading
 //! verifies both schemas, the artifact and structure digests, and every
-//! entry locally. [`Catalog::from_bytes`] also reads legacy Pi bundles.
+//! entry locally.
 //!
 //! Callers hold an owned [`std::sync::Arc<Catalog>`]; installing a new
 //! revision through [`CatalogHandle`] swaps the handle atomically and never
@@ -37,7 +37,8 @@ pub use http_source::HttpCatalogSource;
 pub(crate) use source::AuthenticatedCatalog;
 pub use source::{CatalogRefreshContext, DynamicCatalogSource};
 pub use store::{
-    ModelsStore, ModelsStoreError, RefreshGuard, StoreCommit, StoreCommitError, StoreSnapshot,
+    InMemoryModelsStore, ModelsStore, ModelsStoreError, RefreshGuard, StoreCommit,
+    StoreCommitError, StoreSnapshot,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,14 +48,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// Current opi bundle format version. The reader also accepts legacy v1 bundles.
+/// Current opi bundle format version.
 pub const BUNDLE_SCHEMA_VERSION: u32 = 2;
 
 /// Model-data schema version carried by current opi bundles.
 pub const DATA_SCHEMA_VERSION: u32 = 1;
-
-const LEGACY_BUNDLE_SCHEMA_VERSION: u32 = 1;
-const LEGACY_DATA_SCHEMA_VERSION: u32 = 6;
 
 // ---------------------------------------------------------------------------
 // Operation identity
@@ -161,38 +159,6 @@ pub enum CatalogError {
 // Provenance
 // ---------------------------------------------------------------------------
 
-/// Generator metadata recorded in legacy Pi catalog bundles.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct CatalogGeneratorDigests {
-    /// SHA-256 of the Pi model-data validator.
-    pub pi_model_data_ts_sha256: String,
-    /// SHA-256 of the Pi catalog hydrator.
-    pub pi_hydrate_model_catalog_ts_sha256: String,
-    /// Path of the opi packer that staged and emitted the bundle.
-    pub packer: String,
-    /// SHA-256 of the packer at packaging time.
-    pub packer_sha256: String,
-}
-
-/// Declared origin of a catalog bundle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum CatalogOrigin {
-    /// Bundle produced from opi model data.
-    Opi,
-    /// Catalog packaged from a Pi release using the legacy bundle format.
-    PiPublished {
-        /// Publication URL recorded in the legacy manifest.
-        source_url: String,
-        /// Pi package and version.
-        pi_package: String,
-        /// Local tree where the publication pin was read.
-        local_origin: String,
-        /// Tool paths and digests recorded at packaging time.
-        generator: CatalogGeneratorDigests,
-    },
-}
-
 /// Entry counts by operation, computed at load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogCounts {
@@ -206,15 +172,13 @@ pub struct CatalogCounts {
     pub classifier: usize,
 }
 
-/// Content identity and source metadata of a loaded catalog.
+/// Content identity and inventory of a loaded catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogProvenance {
-    /// SHA-256 revision of an opi bundle or the publication revision recorded in a legacy bundle.
+    /// Content revision, formatted as `sha256-<artifact digest>`.
     pub revision: String,
     /// Verified hex SHA-256 of the artifact bytes.
     pub artifact_sha256: String,
-    /// Source associated with this bundle.
-    pub origin: CatalogOrigin,
     /// Model-data schema version declared by the bundle.
     pub data_schema_version: u32,
     /// Bundle format version of the packaged resources.
@@ -283,6 +247,8 @@ pub struct CatalogModel {
 impl CatalogModel {
     /// Project this owned chat entry into the complete executable model record.
     /// Image/classifier entries are rejected instead of being treated as chat.
+    /// Built-in Chat Completions records use the source provider's default
+    /// instruction role when they do not declare one explicitly.
     pub fn to_chat_model_info(&self) -> Result<crate::ModelInfo, CatalogError> {
         if self.operation != CatalogOperation::Chat {
             return Err(CatalogError::InvalidEntry {
@@ -298,6 +264,20 @@ impl CatalogModel {
                 detail,
             })?;
         info.capabilities.supports_streaming = true;
+        if let crate::WireCompat::OpenAiCompletions(compat) = &mut info.compat
+            && compat.instruction_role.is_none()
+            && self.raw.get("x-opi").is_none()
+            && crate::providers::builtin_profile(&self.provider).is_some()
+        {
+            use crate::model_info::ChatInstructionRole;
+            let openai_host = url::Url::parse(&self.base_url)
+                .is_ok_and(|url| url.host_str() == Some("api.openai.com"));
+            compat.instruction_role = Some(if self.provider == "openai" || openai_host {
+                ChatInstructionRole::DeveloperForReasoning
+            } else {
+                ChatInstructionRole::System
+            });
+        }
         Ok(info)
     }
 
@@ -339,7 +319,7 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Validate and build a catalog from current opi or legacy Pi bundle bytes.
+    /// Validate and build a catalog from an opi bundle.
     ///
     /// Checks, in order: manifest shape, bundle/data schema and reader versions, artifact
     /// digest, provider set, per-entry contract, duplicate `type:id`
@@ -349,20 +329,19 @@ impl Catalog {
         catalog_bytes: &[u8],
         manifest_bytes: &[u8],
     ) -> Result<Arc<Catalog>, CatalogError> {
-        let manifest: Manifest = parse_manifest(manifest_bytes)?;
-        let expected_data_version = match manifest.bundle_schema_version {
-            BUNDLE_SCHEMA_VERSION => DATA_SCHEMA_VERSION,
-            LEGACY_BUNDLE_SCHEMA_VERSION => LEGACY_DATA_SCHEMA_VERSION,
-            found => {
-                return Err(CatalogError::BundleSchemaVersion {
-                    supported: BUNDLE_SCHEMA_VERSION,
-                    found,
-                });
-            }
-        };
-        if manifest.data_schema_version != expected_data_version {
+        let manifest: Manifest =
+            serde_json::from_slice(manifest_bytes).map_err(|error| CatalogError::Json {
+                detail: format!("manifest: {error}"),
+            })?;
+        if manifest.bundle_schema_version != BUNDLE_SCHEMA_VERSION {
+            return Err(CatalogError::BundleSchemaVersion {
+                supported: BUNDLE_SCHEMA_VERSION,
+                found: manifest.bundle_schema_version,
+            });
+        }
+        if manifest.data_schema_version != DATA_SCHEMA_VERSION {
             return Err(CatalogError::DataSchemaVersion {
-                supported: expected_data_version,
+                supported: DATA_SCHEMA_VERSION,
                 found: manifest.data_schema_version,
             });
         }
@@ -381,40 +360,21 @@ impl Catalog {
             });
         }
 
-        let (revision, origin) = if manifest.bundle_schema_version == LEGACY_BUNDLE_SCHEMA_VERSION {
-            let LegacyManifest {
-                artifact,
-                source,
-                generator,
-            } = parse_manifest(manifest_bytes)?;
-            (
-                artifact.revision,
-                CatalogOrigin::PiPublished {
-                    source_url: artifact.url,
-                    pi_package: source.pi_package,
-                    local_origin: source.local_origin,
-                    generator,
-                },
-            )
-        } else {
-            let OpiManifest {
-                source: OpiSource::Opi,
-            } = parse_manifest(manifest_bytes)?;
-            (format!("sha256-{digest}"), CatalogOrigin::Opi)
-        };
-
+        if manifest.source.as_str() != Some("opi") {
+            return Err(CatalogError::Json {
+                detail: "manifest: source must be \"opi\"".into(),
+            });
+        }
         let entries: BTreeMap<String, Vec<Value>> =
             serde_json::from_slice(catalog_bytes).map_err(|error| CatalogError::Json {
                 detail: format!("catalog: {error}"),
             })?;
-        Catalog::build(manifest, entries, revision, origin)
+        Catalog::build(manifest, entries)
     }
 
     fn build(
         manifest: Manifest,
         entries: BTreeMap<String, Vec<Value>>,
-        revision: String,
-        origin: CatalogOrigin,
     ) -> Result<Arc<Catalog>, CatalogError> {
         let mut expected = BTreeSet::new();
         for provider in &manifest.providers {
@@ -502,9 +462,8 @@ impl Catalog {
         }
 
         let provenance = CatalogProvenance {
-            revision,
+            revision: format!("sha256-{}", manifest.artifact.sha256),
             artifact_sha256: manifest.artifact.sha256,
-            origin,
             data_schema_version: manifest.data_schema_version,
             bundle_schema_version: manifest.bundle_schema_version,
             structure_sha256: manifest.structure_sha256,
@@ -517,7 +476,7 @@ impl Catalog {
         }))
     }
 
-    /// Content identity and origin metadata of this revision.
+    /// Content identity, schema versions and inventory of this revision.
     pub fn provenance(&self) -> &CatalogProvenance {
         &self.provenance
     }
@@ -601,6 +560,7 @@ impl CatalogHandle {
 #[derive(Debug, Deserialize)]
 struct Manifest {
     bundle_schema_version: u32,
+    source: Value,
     artifact: ManifestArtifact,
     data_schema_version: u32,
     min_reader: MinimumReader,
@@ -618,44 +578,11 @@ struct ManifestArtifact {
     sha256: String,
 }
 
-#[derive(Deserialize)]
-struct OpiManifest {
-    source: OpiSource,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum OpiSource {
-    Opi,
-}
-
-#[derive(Deserialize)]
-struct LegacyManifest {
-    artifact: LegacyArtifact,
-    source: LegacySource,
-    generator: CatalogGeneratorDigests,
-}
-
-#[derive(Deserialize)]
-struct LegacyArtifact {
-    revision: String,
-    url: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct LegacySource {
-    pi_package: String,
-    local_origin: String,
-}
-
-fn parse_manifest<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, CatalogError> {
-    serde_json::from_slice(bytes).map_err(|error| CatalogError::Json {
-        detail: format!("manifest: {error}"),
-    })
-}
-
 impl CatalogModel {
-    pub(crate) fn parse(provider_id: &str, raw: &Value) -> Result<CatalogModel, CatalogError> {
+    /// Validate one complete catalog row under its source provider ID.
+    /// This preserves the raw fields for catalog transformations and does not
+    /// register an API or create a dispatch route.
+    pub fn parse(provider_id: &str, raw: &Value) -> Result<CatalogModel, CatalogError> {
         let invalid = |identity: String, detail: String| CatalogError::InvalidEntry {
             provider: provider_id.to_string(),
             identity,

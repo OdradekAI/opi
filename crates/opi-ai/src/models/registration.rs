@@ -4,7 +4,7 @@ use super::*;
 
 use std::any::{Any, TypeId};
 use std::marker::PhantomData;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use futures_util::StreamExt;
 use futures_util::stream;
@@ -13,9 +13,11 @@ use crate::api::contract::{
     ChatApi, DeferredApi, DeferredCancelCall, DeferredFetchCall, SimpleOptions,
 };
 use crate::auth::{AuthResolver, ResolvedAuth};
+use crate::credential::BoxAuthFuture;
 use crate::provider::{
     EventStream, ModelInfo, Provider, ProviderError, ProviderErrorSummary, Request,
 };
+use crate::retry::AcquisitionPolicy;
 use crate::types::{ApiId, deferred::DeferredHandle};
 
 /// Handle to one registered [`crate::api::ImageApi`]; the only way to create
@@ -226,6 +228,7 @@ impl<O: Send + 'static> std::fmt::Debug for ClassifierNativeOptions<O> {
 #[derive(Clone)]
 pub(crate) struct ClassifierApiRegistration {
     pub(super) builtin_auth: bool,
+    pub(super) copilot_v1: bool,
     pub(super) provider_id: String,
     pub(super) options_type: TypeId,
     pub(super) dispatch: Arc<dyn ClassifierApiDispatch>,
@@ -236,9 +239,34 @@ pub(crate) struct ClassifierApiRegistration {
 pub(crate) struct DeferredApiRegistration {
     pub(super) api_id: ApiId,
     pub(super) provider_id: String,
-    pub(super) model_id: String,
+    model_id: String,
+    additional_models: Vec<String>,
     pub(super) dispatch: Arc<dyn DeferredApiDispatch>,
     pub(super) resolver: Arc<dyn AuthResolver>,
+}
+
+impl DeferredApiRegistration {
+    fn select_model(&self, id: &str) -> Option<&str> {
+        if self.model_id == id {
+            Some(&self.model_id)
+        } else {
+            self.additional_models
+                .iter()
+                .find(|model| model.as_str() == id)
+                .map(String::as_str)
+        }
+    }
+}
+
+async fn resolve_submission_auth(
+    resolver: &dyn AuthResolver,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<ResolvedAuth, ProviderError> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+        auth = resolver.resolve() => auth,
+    }
 }
 
 /// Object-safe dispatch over one fixed deferred options type.
@@ -402,9 +430,12 @@ pub(super) fn no_classifier_api_result(
 
 /// Type-erased storage for one registered adapter.
 pub(crate) struct ChatApiRegistration {
-    pub(super) provider_id: String,
     pub(super) options_type: TypeId,
     pub(super) dispatch: Arc<dyn ChatApiDispatch>,
+    pub(super) route: Arc<dyn Provider>,
+    // Only the active catalog route carries the provider's merged inventory.
+    pub(super) catalog_route: Weak<dyn Provider>,
+    pub(super) wire: crate::WireApi,
     // The namespace follows this exact adapter revision, independently of a
     // later provider-route replacement under the same provider id.
     pub(super) resource_owner: Option<Arc<dyn crate::codex_resources::SessionResourceOwner>>,
@@ -412,9 +443,9 @@ pub(crate) struct ChatApiRegistration {
 
 /// The registration snapshot captured by a call at creation.
 pub(super) struct ChatApiEntry {
-    pub(super) provider_id: String,
     pub(super) options_type: TypeId,
     pub(super) dispatch: Arc<dyn ChatApiDispatch>,
+    pub(super) wire: crate::WireApi,
 }
 
 /// Object-safe dispatch over one fixed options type.
@@ -427,6 +458,10 @@ pub(super) trait ChatApiDispatch: Send + Sync {
     fn prepare_simple_erased(&self, model: &ModelInfo, request: &mut Request);
     fn skips_shared_request_preparation(&self, model: &ModelInfo) -> bool;
     fn simple_options_erased(&self, options: &SimpleOptions) -> Box<dyn Any + Send>;
+    fn resolve_acquisition_policy_for_call<'a>(
+        &'a self,
+        auth: &'a ResolvedAuth,
+    ) -> BoxAuthFuture<'a, Result<AcquisitionPolicy, ProviderError>>;
     fn validate_native_erased(
         &self,
         model: &ModelInfo,
@@ -463,6 +498,13 @@ impl<O: Send + 'static> ChatApiDispatch for TypedChatApi<O> {
     }
     fn simple_options_erased(&self, options: &SimpleOptions) -> Box<dyn Any + Send> {
         Box::new(self.api.simple_options_for(options))
+    }
+
+    fn resolve_acquisition_policy_for_call<'a>(
+        &'a self,
+        auth: &'a ResolvedAuth,
+    ) -> BoxAuthFuture<'a, Result<AcquisitionPolicy, ProviderError>> {
+        self.api.resolve_acquisition_policy_for_call(auth)
     }
 
     fn validate_native_erased(
@@ -502,12 +544,12 @@ impl<O: Send + 'static> ChatApiDispatch for TypedChatApi<O> {
     }
 }
 
-/// Catalog-invisible provider route serving one registered adapter through
-/// provider-route entries (the simple entry dispatches here and the adapter's
-/// `simple_options` mapping supplies its typed options).
+/// Provider route serving a typed adapter through its simple-options mapping.
+/// The active registry view carries the provider's published records.
 pub(super) struct ChatApiRouteProvider {
     pub(super) provider_id: String,
     pub(super) dispatch: Arc<dyn ChatApiDispatch>,
+    models: Vec<ModelInfo>,
 }
 
 impl Provider for ChatApiRouteProvider {
@@ -531,8 +573,14 @@ impl Provider for ChatApiRouteProvider {
     }
 
     fn models(&self) -> &[ModelInfo] {
-        // Catalog-invisible by contract: no records are listed or resolvable.
-        &[]
+        &self.models
+    }
+
+    fn resolve_acquisition_policy_for_call<'a>(
+        &'a self,
+        auth: &'a ResolvedAuth,
+    ) -> BoxAuthFuture<'a, Result<AcquisitionPolicy, ProviderError>> {
+        self.dispatch.resolve_acquisition_policy_for_call(auth)
     }
 
     fn stream_prepared(&self, _request: Request, _auth: ResolvedAuth) -> EventStream {
@@ -591,6 +639,7 @@ impl Models {
         self.auth_owner.probed.remove(&id);
         self.auth_owner.auth.insert(id.clone(), auth);
         self.compat.insert(id, compat);
+        self.registry.prune_resource_owners();
         Ok(())
     }
 
@@ -626,20 +675,21 @@ impl Models {
         self.auth_owner.resolvers.insert(id.clone(), resolver);
         self.auth_owner.sources.insert(id.clone(), source);
         self.compat.insert(id, compat);
+        self.registry.prune_resource_owners();
         Ok(())
     }
 
     /// Register one typed custom chat adapter (AIR-045).
     ///
-    /// The adapter is keyed by its exact [`ApiId`] with its fixed options type
-    /// `O`; empty and whitespace identities remain distinct valid keys.
-    /// Registration installs a **catalog-invisible** provider route (the
-    /// adapter's complete record never appears in `get_model`/`all_models`)
-    /// plus the route's [`AuthResolver`], so every entry — native, simple,
-    /// direct — reaches the same frozen binding and collector. Registering
-    /// again with the same ApiId replaces the entry (compatible upsert);
-    /// options created before the upsert keep working when the options type is
-    /// unchanged and fail a typed pre-auth check when it is not.
+    /// The adapter is keyed by its provider and exact [`ApiId`] with its fixed
+    /// options type `O`. Empty and whitespace API IDs remain distinct keys.
+    /// The adapter's complete record stays out of the catalog. With an
+    /// active typed provider, sibling APIs keep their published models.
+    /// A neutral record can select an exact adapter with
+    /// [`ModelInfo::with_api_id`]. Untagged records use the provider's wire
+    /// routing. Registering the same provider and API replaces that entry
+    /// and the provider's resolver. Previously created options keep working
+    /// when the options type is unchanged.
     ///
     /// # Errors
     ///
@@ -650,21 +700,76 @@ impl Models {
         resolver: Arc<dyn AuthResolver>,
         source: AuthProvenanceSource,
     ) -> Result<ChatApiHandle<O>, RegistrationError> {
+        self.install_chat_api(api, resolver, source, Vec::new())
+    }
+
+    /// Register a typed chat API and publish its complete model as a selectable
+    /// `provider:model` route for prepared calls, including Agent. The
+    /// adapter's simple options supply the per-call options on this path.
+    ///
+    /// Like [`Self::register_chat_api`], this registers the provider's exact
+    /// API ID for explicit-record calls. The published record carries that
+    /// ID. Re-registering an API removes its previous published records.
+    /// Within the active typed catalog a model ID names the last publication
+    /// of that ID. A separately installed provider replaces the catalog.
+    pub fn register_chat_api_route<O: Send + 'static>(
+        &mut self,
+        api: Arc<dyn ChatApi<O>>,
+        resolver: Arc<dyn AuthResolver>,
+        source: AuthProvenanceSource,
+    ) -> Result<ChatApiHandle<O>, RegistrationError> {
+        let model = api.complete_record();
+        self.install_chat_api(api, resolver, source, vec![model])
+    }
+
+    pub(crate) fn install_chat_api<O: Send + 'static>(
+        &mut self,
+        api: Arc<dyn ChatApi<O>>,
+        resolver: Arc<dyn AuthResolver>,
+        source: AuthProvenanceSource,
+        models: Vec<ModelInfo>,
+    ) -> Result<ChatApiHandle<O>, RegistrationError> {
         let api_id = api.api_id().clone();
         let provider_id = api.provider_id().to_owned();
         if provider_id.trim().is_empty() {
             return Err(RegistrationError::EmptyProviderId);
         }
+        let wire = models
+            .first()
+            .map_or_else(|| api.complete_record().wire_api, |model| model.wire_api);
         let resource_owner = api.session_resources().map(|owner| owner.new_namespace());
         let dispatch: Arc<dyn ChatApiDispatch> = Arc::new(TypedChatApi { api });
-        // Catalog-invisible route: a Provider with no models keeps the adapter
-        // dispatchable through provider-route entries without listing it.
+        let mut catalog_models: Vec<_> = self
+            .registry
+            .registry
+            .get_provider_arc(&provider_id)
+            .filter(|current| self.active_chat_api(current).is_some())
+            .iter()
+            .flat_map(|current| current.models())
+            .filter(|record| {
+                record.api_id() != Some(&api_id)
+                    && !models.iter().any(|model| model.id == record.id)
+            })
+            .cloned()
+            .collect();
+        catalog_models.extend(
+            models
+                .into_iter()
+                .map(|model| model.with_api_id(api_id.clone())),
+        );
+        let catalog_route: Arc<dyn Provider> = Arc::new(ChatApiRouteProvider {
+            provider_id: provider_id.clone(),
+            dispatch: Arc::clone(&dispatch),
+            models: catalog_models,
+        });
+        let route: Arc<dyn Provider> = Arc::new(ChatApiRouteProvider {
+            provider_id: provider_id.clone(),
+            dispatch: Arc::clone(&dispatch),
+            models: Vec::new(),
+        });
         self.registry
             .registry
-            .register_provider(Box::new(ChatApiRouteProvider {
-                provider_id: provider_id.clone(),
-                dispatch: Arc::clone(&dispatch),
-            }))?;
+            .register_provider_arc(catalog_route.clone())?;
         self.clear_catalog_entry(&provider_id);
         self.replace_resource_owner(&provider_id, resource_owner.clone());
         self.auth_owner.builtin_default_auth.remove(&provider_id);
@@ -676,15 +781,22 @@ impl Models {
             .insert(provider_id.clone(), resolver);
         self.auth_owner.sources.insert(provider_id.clone(), source);
         self.compat.remove(&provider_id);
-        self.operation_owner.chat_apis.insert(
-            api_id.clone(),
-            ChatApiRegistration {
-                provider_id,
-                options_type: TypeId::of::<O>(),
-                dispatch,
-                resource_owner,
-            },
-        );
+        self.operation_owner
+            .chat_apis
+            .entry(provider_id)
+            .or_default()
+            .insert(
+                api_id.clone(),
+                ChatApiRegistration {
+                    options_type: TypeId::of::<O>(),
+                    dispatch,
+                    route,
+                    catalog_route: Arc::downgrade(&catalog_route),
+                    wire,
+                    resource_owner,
+                },
+            );
+        self.registry.prune_resource_owners();
         Ok(ChatApiHandle::new(api_id))
     }
 
@@ -700,13 +812,25 @@ impl Models {
         resolver: std::sync::Arc<dyn AuthResolver>,
         source: AuthProvenanceSource,
     ) -> Result<ImageApiHandle<O>, RegistrationError> {
+        let records = vec![api.complete_record().clone()];
+        self.install_image_api(api, resolver, Some(source), records)
+    }
+
+    pub(crate) fn install_image_api<O: Send + 'static>(
+        &mut self,
+        api: std::sync::Arc<dyn crate::api::ImageApi<O>>,
+        resolver: std::sync::Arc<dyn AuthResolver>,
+        source: Option<AuthProvenanceSource>,
+        records: Vec<crate::images::ImageModelRecord>,
+    ) -> Result<ImageApiHandle<O>, RegistrationError> {
         let api_id = api.api_id().clone();
         let provider_id = api.provider_id().to_owned();
         if provider_id.trim().is_empty() {
             return Err(RegistrationError::EmptyProviderId);
         }
-        let record = api.complete_record().clone();
-        self.auth_owner.sources.insert(provider_id.clone(), source);
+        if let Some(source) = source {
+            self.auth_owner.sources.insert(provider_id.clone(), source);
+        }
         self.catalog_owner.publication_generation = Arc::new(());
         self.operation_owner.image_apis.insert(
             (provider_id.clone(), api_id.clone()),
@@ -716,7 +840,7 @@ impl Models {
                 options_type: std::any::TypeId::of::<O>(),
                 dispatch: Arc::new(TypedImageApi { api }),
                 resolver,
-                records: vec![record],
+                records,
             },
         );
         Ok(ImageApiHandle {
@@ -764,23 +888,37 @@ impl Models {
         resolver: std::sync::Arc<dyn AuthResolver>,
         source: AuthProvenanceSource,
     ) -> Result<ClassifierApiHandle<O>, RegistrationError> {
+        let records = vec![api.complete_record().clone()];
+        self.install_classifier_api(api, resolver, Some(source), records, false)
+    }
+
+    pub(crate) fn install_classifier_api<O: Send + 'static>(
+        &mut self,
+        api: std::sync::Arc<dyn crate::api::ClassifierApi<O>>,
+        resolver: std::sync::Arc<dyn AuthResolver>,
+        source: Option<AuthProvenanceSource>,
+        records: Vec<crate::classifier::ClassifierModelRecord>,
+        copilot_v1: bool,
+    ) -> Result<ClassifierApiHandle<O>, RegistrationError> {
         let api_id = api.api_id().clone();
         let provider_id = api.provider_id().to_owned();
         if provider_id.trim().is_empty() {
             return Err(RegistrationError::EmptyProviderId);
         }
-        let record = api.complete_record().clone();
-        self.auth_owner.sources.insert(provider_id.clone(), source);
+        if let Some(source) = source {
+            self.auth_owner.sources.insert(provider_id.clone(), source);
+        }
         self.catalog_owner.publication_generation = Arc::new(());
         self.operation_owner.classifier_apis.insert(
             (provider_id.clone(), api_id.clone()),
             ClassifierApiRegistration {
                 builtin_auth: false,
+                copilot_v1,
                 provider_id,
                 options_type: std::any::TypeId::of::<O>(),
                 dispatch: Arc::new(TypedClassifierApi { api }),
                 resolver,
-                records: vec![record],
+                records,
             },
         );
         Ok(ClassifierApiHandle {
@@ -821,21 +959,47 @@ impl Models {
         Ok(())
     }
 
+    /// Preflight a provider installation that must preserve other providers' deferred routes.
+    pub(crate) fn ensure_deferred_api_owner(
+        &self,
+        api: &ApiId,
+        provider: &str,
+    ) -> Result<(), RegistrationError> {
+        if let Some(existing) = self.operation_owner.deferred_apis.get(api)
+            && existing.provider_id != provider
+        {
+            return Err(RegistrationError::DeferredApiInUse {
+                api: api.as_str().to_owned(),
+                provider: existing.provider_id.clone(),
+            });
+        }
+        Ok(())
+    }
+
     /// Register one typed deferred-response backend (task 20.50): the
     /// fixed-`O` [`DeferredApi`] implementation, its provider auth resolver
     /// and provenance source. The registration owns the backend's route
     /// identity (`ApiId`, provider, model); an upsert with the same exact
     /// [`ApiId`] replaces the previous registration wholesale.
     ///
-    /// Deferred submission stays a normal generation through the chat
-    /// surface; only the explicit fetch/cancel operations resolve here,
-    /// after validating the handle's route identity against this
-    /// registration.
+    /// Explicit submission selects the request's model on this registration.
+    /// Fetch and cancel check the handle against the same registration.
     pub fn register_deferred_api<O: Send + 'static>(
         &mut self,
         api: std::sync::Arc<dyn DeferredApi<O>>,
         resolver: std::sync::Arc<dyn AuthResolver>,
         source: AuthProvenanceSource,
+    ) -> Result<DeferredApiHandle<O>, RegistrationError> {
+        self.register_deferred_api_for_models(api, resolver, source, Vec::new())
+    }
+
+    /// Install a backend that serves additional models under the same API.
+    pub(crate) fn register_deferred_api_for_models<O: Send + 'static>(
+        &mut self,
+        api: Arc<dyn DeferredApi<O>>,
+        resolver: Arc<dyn AuthResolver>,
+        source: AuthProvenanceSource,
+        additional_models: Vec<String>,
     ) -> Result<DeferredApiHandle<O>, RegistrationError> {
         let api_id = api.api_id().clone();
         let provider_id = api.provider_id().to_owned();
@@ -851,6 +1015,7 @@ impl Models {
                 api_id: api_id.clone(),
                 provider_id,
                 model_id,
+                additional_models,
                 dispatch: Arc::new(TypedDeferredApi { api }),
                 resolver,
             },
@@ -858,68 +1023,130 @@ impl Models {
         Ok(DeferredApiHandle::new(api_id))
     }
 
+    fn deferred_submission_registration(
+        &self,
+        api: &ApiId,
+        request: &Request,
+    ) -> Result<(&DeferredApiRegistration, &str), ProviderError> {
+        let registration = self.operation_owner.deferred_apis.get(api).ok_or_else(|| {
+            ProviderError::Config(ProviderErrorSummary::sanitized(format!(
+                "no deferred backend is registered for API '{}'",
+                api.as_str()
+            )))
+        })?;
+        let (provider, model_id) = request
+            .model
+            .split_once(':')
+            .unwrap_or((&registration.provider_id, &request.model));
+        if provider == registration.provider_id
+            && let Some(model) = registration.select_model(model_id)
+        {
+            return Ok((registration, model));
+        }
+        let expected = format!("{}:{}", registration.provider_id, registration.model_id);
+        Err(ProviderError::Config(ProviderErrorSummary::sanitized(
+            format!("deferred submit request model does not match registered route '{expected}'"),
+        )))
+    }
+
+    /// Prepare one explicit deferred submission for a catalog model, with
+    /// frozen route, projection, credentials and default backend options.
+    /// Hosts can observe the prepared route before dispatching the submission.
+    /// No implicit retry or polling is admitted.
+    pub async fn prepare_deferred_submit(
+        &self,
+        api: &ApiId,
+        mut request: Request,
+    ) -> Result<PreparedProviderCall, ModelsError> {
+        let (registration, model_id) = self.deferred_submission_registration(api, &request)?;
+        let provider_id = registration.provider_id.clone();
+        let model_id = model_id.to_owned();
+        let model = self.get_model(&provider_id, &model_id).ok_or_else(|| {
+            ModelsError::RouteNotDispatchable {
+                provider: provider_id.clone(),
+            }
+        })?;
+        let wire_api = model.wire_api;
+        let projection = crate::transcript::compile_request_projection(
+            &request,
+            &provider_id,
+            Some(&model),
+            wire_api,
+        )?
+        .facts;
+        request.callbacks = request.callbacks.for_call();
+        request.model = format!("{provider_id}:{model_id}");
+        let auth = resolve_submission_auth(registration.resolver.as_ref(), &request.cancel)
+            .await
+            .map_err(|error| match error {
+                ProviderError::Cancelled => ModelsError::CallCancelled,
+                other => ModelsError::Provider(other.with_projection(&projection)),
+            })?;
+        Ok(PreparedProviderCall::new(
+            PreparedDispatch {
+                operation: PreparedOperation::Deferred {
+                    api: api.clone(),
+                    adapter: registration.dispatch.clone(),
+                },
+                selected_model: Some(Box::new(model)),
+                simple_options: SimpleOptions::default(),
+            },
+            request,
+            auth,
+            PreparedRoute {
+                projection,
+                provider_id,
+                model_id,
+                wire_api,
+            },
+            AcquisitionPolicy::with_max_retries(0),
+            None,
+            None,
+        ))
+    }
+
     /// Submit one explicit asynchronous generation through a registered
-    /// deferred backend. The request is validated against the backend's fixed
-    /// provider/model identity before authentication; no implicit polling or
+    /// deferred backend. The request must name a model served by the backend's
+    /// registered provider before authentication. No implicit polling or
     /// ordinary-route fallback occurs.
     pub fn stream_deferred_submit(
         &self,
         api: &ApiId,
         request: Request,
     ) -> crate::stream::ChatStream {
-        let Some(registration) = self.operation_owner.deferred_apis.get(api) else {
-            let api = api.as_str().to_owned();
-            return crate::stream::ChatStream::new(Box::pin(stream::once(async move {
-                Err::<AssistantStreamEvent, ProviderError>(ProviderError::Config(
-                    ProviderErrorSummary::sanitized(format!(
-                        "no deferred backend is registered for API '{}'",
-                        api
-                    )),
-                ))
-            })));
+        let (registration, model_id) = match self.deferred_submission_registration(api, &request) {
+            Ok(registration) => registration,
+            Err(error) => {
+                let (provider, model) = request
+                    .model
+                    .split_once(':')
+                    .unwrap_or(("", &request.model));
+                return crate::stream::ChatStream::new(Box::pin(stream::once(async move {
+                    Err(error)
+                })))
+                .with_requested_model(
+                    provider.to_owned(),
+                    model.to_owned(),
+                    api.as_str().parse().ok(),
+                    Some(api.clone()),
+                );
+            }
         };
-        let model_id = request
-            .model
-            .split_once(':')
-            .map(|(_, model)| model)
-            .unwrap_or(&request.model);
-        if request
-            .model
-            .split_once(':')
-            .is_some_and(|(provider, _)| provider != registration.provider_id)
-            || model_id != registration.model_id
-        {
-            let expected = format!("{}:{}", registration.provider_id, registration.model_id);
-            return crate::stream::ChatStream::new(Box::pin(stream::once(async move {
-                Err::<AssistantStreamEvent, ProviderError>(ProviderError::Config(
-                    ProviderErrorSummary::sanitized(format!(
-                        "deferred submit request model does not match registered route '{expected}'"
-                    )),
-                ))
-            })));
-        }
-        let options = registration.dispatch.default_options_erased();
         let resolver = Arc::clone(&registration.resolver);
         let dispatch = Arc::clone(&registration.dispatch);
         let telemetry_context = request.telemetry_context.clone();
-        let stream = stream::once(async move {
-            match resolver.resolve().await {
+        let stream = crate::stream::lazy_event_stream(async move {
+            match resolve_submission_auth(resolver.as_ref(), &request.cancel).await {
                 Ok(auth) => {
-                    let mut events = dispatch.submit_erased(request, options.as_ref(), auth);
-                    let mut collected = Vec::new();
-                    while let Some(event) = events.next().await {
-                        collected.push(event);
-                    }
-                    collected
+                    let options = dispatch.default_options_erased();
+                    dispatch.submit_erased(request, options.as_ref(), auth)
                 }
-                Err(error) => vec![Err(error)],
+                Err(error) => Box::pin(stream::once(async move { Err(error) })) as EventStream,
             }
-        })
-        .flat_map(stream::iter);
-        let stream = Box::pin(stream) as EventStream;
+        });
         let attributes = crate::telemetry::AiRequestAttributes::new(
             registration.provider_id.clone(),
-            registration.model_id.clone(),
+            model_id.to_owned(),
             registration.api_id.as_str().to_owned(),
         );
         crate::stream::ChatStream::new_with_telemetry(
@@ -927,9 +1154,11 @@ impl Models {
             telemetry_context.as_ref(),
             attributes,
         )
-        .with_requested_route(
+        .with_requested_model(
             registration.provider_id.clone(),
-            registration.model_id.clone(),
+            model_id.to_owned(),
+            api.as_str().parse().ok(),
+            Some(api.clone()),
         )
     }
 
@@ -953,64 +1182,57 @@ impl Models {
         handle: &DeferredHandle,
         now_ms: Option<u64>,
     ) -> Result<(), DeferredError> {
-        let registration = self.deferred_registration(handle)?;
-        handle.validate_identity(
-            &registration.provider_id,
-            &registration.model_id,
-            registration.api_id.as_str(),
-        )?;
-        if let Some(now_ms) = now_ms {
-            handle.validate_expiry(now_ms)?;
-        }
-        Ok(())
+        self.deferred_registration(handle, now_ms).map(|_| ())
     }
 
-    /// Fetch one deferred response as a [`crate::ChatStream`]: validate the handle
+    /// Fetch one deferred response as a [`ChatCall`]: validate the handle
     /// (identity, then expiry), resolve authentication through the
     /// backend's registered resolver, and dispatch exactly one fetch.
     ///
     /// Pre-dispatch failures (missing provider/API registration, route mismatch,
     /// expiry, missing credential) surface as one typed `Err` stream item,
-    /// which [`crate::ChatStream`] converts into the canonical `CallFailure`.
+    /// carrying a canonical [`CallFailure`].
     /// A missing registration diagnostic identifies the requested provider and API.
     /// When it synthesizes a failure message without a partial, it uses the
     /// handle's provider and model IDs.
     /// `wait_ms = 0` (pi wait0) performs a single status check; the SDK
     /// never polls implicitly. When the call carries a telemetry context,
-    /// the SDK installs the Pi-shaped `pi.ai.poll` observer at this boundary
-    /// and completes it with the same result that [`crate::ChatStream::result`]
-    /// returns.
+    /// the SDK installs a `pi.ai.poll` observer.
     ///
-    /// Direct iteration delivers the terminal as soon as it is cached.
-    /// The next read drives the retained source to EOF, releases it and
-    /// settles the poll observer before returning public EOF. Cancelling a
-    /// pending tail releases the source and preserves the delivered outcome.
-    /// Dropping the direct collector after a successful `Done` releases the
-    /// source immediately and settles its poll observer with the cached result.
+    /// The fetch runs independently of consumption. The first terminal
+    /// delivers the result and ends public iteration. The task continues to
+    /// drain and release the source, then settles the poll observer with the
+    /// committed outcome. Use [`ChatCall::result_after_cleanup`] to join
+    /// that work. Cancelling the call token releases a pending tail and
+    /// preserves an already delivered outcome. Dropping the consumer leaves
+    /// the task running. Use [`Self::cancel_deferred`] to cancel the remote job.
     ///
-    /// [`crate::ChatStream::start`] schedules the fetch independently of the
-    /// consumer and forwards a successful `Done` before draining the source.
-    /// Public EOF and the result await source release and poll settlement.
-    /// The task continues driving the source after consumer Drop.
-    pub fn stream_deferred(
-        &self,
-        handle: &DeferredHandle,
-        call: DeferredFetchCall,
-    ) -> crate::stream::ChatStream {
-        let telemetry_context = call.telemetry_context.clone();
-        let attributes = crate::telemetry::AiRequestAttributes::new(
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
+    pub fn stream_deferred(&self, handle: &DeferredHandle, call: DeferredFetchCall) -> ChatCall {
+        let observer = crate::telemetry::SharedAiRequestObserver::start(
+            call.telemetry_context.as_ref(),
+            || {
+                crate::telemetry::AiRequestAttributes::new(
+                    handle.provider.clone(),
+                    handle.model_id.clone(),
+                    handle.api.clone(),
+                )
+                .as_poll(true)
+            },
+        );
+        let source = crate::stream::ChatStream::with_shared_telemetry(
+            self.stream_deferred_source(handle, call),
+            observer.clone(),
+        )
+        .with_requested_model(
             handle.provider.clone(),
             handle.model_id.clone(),
-            handle.api.clone(),
-        )
-        .as_poll(true);
-        crate::stream::ChatStream::new_with_telemetry(
-            self.stream_deferred_source(handle, call),
-            telemetry_context.as_ref(),
-            attributes,
-        )
-        .with_requested_route(handle.provider.clone(), handle.model_id.clone())
-        .with_tail_drain_on_completion()
+            handle.api.parse().ok(),
+            Some(ApiId::new(handle.api.clone())),
+        );
+        ChatCall::from_deferred(source, observer)
     }
 
     fn stream_deferred_source(
@@ -1018,21 +1240,7 @@ impl Models {
         handle: &DeferredHandle,
         call: DeferredFetchCall,
     ) -> EventStream {
-        let validated = self
-            .deferred_registration(handle)
-            .and_then(|registration| {
-                handle
-                    .validate_identity(
-                        &registration.provider_id,
-                        &registration.model_id,
-                        registration.api_id.as_str(),
-                    )
-                    .map(|()| registration)
-            })
-            .and_then(|registration| match call.now_ms {
-                Some(now_ms) => handle.validate_expiry(now_ms).map(|()| registration),
-                None => Ok(registration),
-            });
+        let validated = self.deferred_registration(handle, call.now_ms);
         let (registration, options) = match validated {
             Ok(registration) => {
                 let options = registration.dispatch.default_options_erased();
@@ -1095,44 +1303,23 @@ impl Models {
     /// results are `Ok` with [`crate::stream::StopReason::Deferred`] and the
     /// handle on the returned message; ready results deliver the final
     /// assistant message; every failure is one `Err(CallFailure)`.
-    /// The returned future drives source release and poll settlement. Use
-    /// [`Self::fetch_deferred_ready`] to receive the outcome as soon as the
-    /// first terminal is normalized.
+    /// First poll schedules one fetch. The future returns the first normalized
+    /// outcome while the task continues through source release and poll
+    /// settlement. Dropping the waiter after first poll leaves the task
+    /// running. To join cleanup, use [`Self::stream_deferred`] with
+    /// [`ChatCall::result_after_cleanup`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when polled outside a Tokio runtime. A source panic before the
+    /// terminal is resumed in this future. A tail panic reaches Tokio's panic
+    /// hook and can be observed by joining the stream's cleanup.
     pub async fn fetch_deferred(
         &self,
         handle: &DeferredHandle,
         call: DeferredFetchCall,
     ) -> Result<crate::message::AssistantMessage, CallFailure> {
         self.stream_deferred(handle, call).result().await
-    }
-
-    /// Fetch once and return the first normalized outcome while the execution
-    /// task drives source release and poll settlement independently.
-    ///
-    /// Routing, authentication and provider wait use [`Self::stream_deferred`].
-    /// A still-pending response returns `Ok` with
-    /// [`crate::stream::StopReason::Deferred`] and its handle. A caller
-    /// schedules any subsequent fetch. Failures return a typed [`CallFailure`].
-    ///
-    /// The first poll starts the task. Dropping the waiter after that leaves
-    /// the task running until it finishes or its runtime shuts down. The
-    /// request's token can stop an in-flight fetch or its tail locally. After the
-    /// outcome is cached, local cancellation of the tail preserves that
-    /// outcome. Remote cancellation uses [`Self::cancel_deferred`]. Use
-    /// [`Self::fetch_deferred`] when the caller needs to await source release
-    /// and poll settlement or observe a panic during the drain.
-    ///
-    /// # Panics
-    ///
-    /// Panics if polled outside a Tokio runtime. A source panic before the
-    /// terminal is resumed in this future. Once the terminal is cached, a
-    /// tail panic reaches Tokio's panic hook.
-    pub async fn fetch_deferred_ready(
-        &self,
-        handle: &DeferredHandle,
-        call: DeferredFetchCall,
-    ) -> Result<crate::message::AssistantMessage, CallFailure> {
-        self.stream_deferred(handle, call).first_outcome().await
     }
 
     /// Cancel one deferred response remotely, best effort (AIR-043/AIR-044).
@@ -1147,14 +1334,7 @@ impl Models {
         call: DeferredCancelCall,
     ) -> Result<(), ProviderError> {
         let registration = self
-            .deferred_registration(handle)
-            .map_err(|error| error.into_provider_error(&handle.api))?;
-        handle
-            .validate_identity(
-                &registration.provider_id,
-                &registration.model_id,
-                registration.api_id.as_str(),
-            )
+            .deferred_registration(handle, None)
             .map_err(|error| error.into_provider_error(&handle.api))?;
         if call.cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
@@ -1177,13 +1357,27 @@ impl Models {
     fn deferred_registration(
         &self,
         handle: &DeferredHandle,
+        now_ms: Option<u64>,
     ) -> Result<&DeferredApiRegistration, DeferredError> {
-        self.operation_owner
+        let registration = self
+            .operation_owner
             .deferred_apis
             .get(&ApiId::new(handle.api.clone()))
             .filter(|registration| registration.provider_id == handle.provider)
             .ok_or_else(|| DeferredError::Unsupported {
                 provider: handle.provider.clone(),
-            })
+            })?;
+        let model = registration
+            .select_model(&handle.model_id)
+            .unwrap_or(&registration.model_id);
+        handle.validate_identity(
+            &registration.provider_id,
+            model,
+            registration.api_id.as_str(),
+        )?;
+        if let Some(now_ms) = now_ms {
+            handle.validate_expiry(now_ms)?;
+        }
+        Ok(registration)
     }
 }

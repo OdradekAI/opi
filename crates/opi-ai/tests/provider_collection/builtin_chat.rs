@@ -143,7 +143,7 @@ async fn builtin_mistral_projects_catalog_effort_on_the_public_simple_route() {
     )
     .unwrap();
     assert!(models.get_model("mistral", "mistral-nemo").is_none());
-    let model = models.get_model("mistral", "mistral-large-4").unwrap();
+    let model = models.get_model("mistral", "mistral-large-latest").unwrap();
     let mut request = minimal_request(&model.id);
     request.thinking.enabled = true;
     request.thinking.level = opi_ai::ThinkingLevel::Low;
@@ -156,7 +156,7 @@ async fn builtin_mistral_projects_catalog_effort_on_the_public_simple_route() {
         .await
         .unwrap();
     assert_eq!(assistant_text(&result), "hi");
-    let added = models.get_model("mistral", "mistral-large-4-0-8").unwrap();
+    let added = models.get_model("mistral", "ministral-14b-latest").unwrap();
     let mut request = minimal_request(&added.id);
     request.thinking.enabled = false;
     models
@@ -169,11 +169,11 @@ async fn builtin_mistral_projects_catalog_effort_on_the_public_simple_route() {
         .unwrap();
     let sent = server.received_requests().await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&sent[0].body).unwrap();
-    assert_eq!(body["model"], "mistral-large-4");
+    assert_eq!(body["model"], "mistral-large-latest");
     assert_eq!(body["reasoning_effort"], "low");
     assert!(body.get("prompt_mode").is_none());
     let body: serde_json::Value = serde_json::from_slice(&sent[1].body).unwrap();
-    assert_eq!(body["model"], "mistral-large-4-0-8");
+    assert_eq!(body["model"], "ministral-14b-latest");
     assert!(body.get("reasoning_effort").is_none());
     assert!(body.get("prompt_mode").is_none());
 }
@@ -382,6 +382,7 @@ async fn builtin_source_profiles_reach_their_registered_wires() {
                     client_id: None,
                     enterprise_domain: None,
                     available_model_ids: None,
+                    available_classifier_model_ids: None,
                     scopes: None,
                 }
             } else {
@@ -509,7 +510,7 @@ async fn builtin_source_profiles_reach_their_registered_wires() {
             checked.insert(profile.id);
         }
     }
-    assert_eq!(checked.len(), 38);
+    assert_eq!(checked.len(), 39);
 }
 
 #[tokio::test]

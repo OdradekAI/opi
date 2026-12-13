@@ -20,6 +20,7 @@ use crate::provider::{
     CacheRetention, EventStream, ModelInfo, Provider, ProviderError, ProviderErrorSummary, Request,
     TransportPreference,
 };
+use crate::retry::{CodexSseRetryLimits, HttpRetryAdvice};
 use crate::transport::codex as ws_transport;
 
 mod native;
@@ -90,9 +91,6 @@ impl OpenAiCodexRouteContext {
             crate::WireApi::OpenAiCodexResponses,
         )?;
         let transcript = projection.transcript.as_ref();
-        let system_prompt = crate::transcript::get_initial_system_message(transcript.messages())
-            .map(crate::transcript::system_message_text)
-            .unwrap_or_default();
         let source = selected_model
             .and_then(|model| match &model.compat {
                 crate::WireCompat::OpenAiCodexResponses(compat) => Some(&compat.source),
@@ -120,19 +118,20 @@ impl OpenAiCodexRouteContext {
             .as_ref()
             .map(|wire| wire.grammar_input_properties.clone())
             .unwrap_or_default();
+        let instruction_role = if source.supports_developer_role.unwrap_or(true)
+            && selected_model.is_some_and(|model| model.capabilities.supports_thinking)
+        {
+            "developer"
+        } else {
+            "system"
+        };
         let input = convert_projected_messages(
             &replay.messages,
             &replay_route,
             &grammar_map,
             None,
             &source,
-            if source.supports_developer_role.unwrap_or(true)
-                && selected_model.is_some_and(|model| model.capabilities.supports_thinking)
-            {
-                "developer"
-            } else {
-                "system"
-            },
+            instruction_role,
         )?;
         let session_id = if request.cache_retention != CacheRetention::Disabled {
             request.session_id.as_deref().filter(|id| !id.is_empty())
@@ -143,11 +142,6 @@ impl OpenAiCodexRouteContext {
             "model": model_id,
             "store": false,
             "stream": true,
-            "instructions": if system_prompt.is_empty() {
-                "You are a helpful assistant."
-            } else {
-                &system_prompt
-            },
             "input": input,
             "tool_choice": "auto",
             "parallel_tool_calls": true,
@@ -157,6 +151,11 @@ impl OpenAiCodexRouteContext {
         if let Some(session_id) = session_id {
             body["prompt_cache_key"] =
                 serde_json::Value::String(session_id.chars().take(64).collect());
+        }
+        if source.supports_max_output_tokens.unwrap_or(true)
+            && let Some(limit) = request.max_tokens.filter(|limit| *limit > 0)
+        {
+            body["max_output_tokens"] = serde_json::json!(limit.max(16));
         }
         if let Some(wire) = &wire_facts
             && !wire.tools.is_empty()
@@ -180,7 +179,8 @@ impl OpenAiCodexRouteContext {
     #[allow(clippy::too_many_arguments)]
     async fn stream_http(
         client: reqwest::Client,
-        resolved: ResolvedAuth,
+        account_id: &str,
+        bearer: String,
         wire_facts: Option<crate::api::shared::openai_responses::ResponsesWireTools>,
         base_url: String,
         requested_model: String,
@@ -191,28 +191,12 @@ impl OpenAiCodexRouteContext {
         timeout: Option<std::time::Duration>,
         session_id: Option<String>,
         request_id: Option<String>,
+        start_emitted: bool,
+        retry_limits: Option<CodexSseRetryLimits>,
         callbacks: crate::callbacks::RequestCallbacks,
         snapshot: crate::stream::ProducerSnapshot,
         tx: tokio::sync::mpsc::Sender<Result<AssistantStreamEvent, ProviderError>>,
     ) -> Result<(), ProviderError> {
-        let account_id = resolved
-            .account_id
-            .as_deref()
-            .filter(|account_id| !account_id.trim().is_empty())
-            .ok_or_else(|| ProviderError::AccountIdMissing {
-                provider_id: PROVIDER_ID.into(),
-            })?;
-        let secret = resolved.secret.expose_secret();
-        let bearer = match resolved.scheme {
-            AuthScheme::Bearer => format!("Bearer {secret}"),
-            AuthScheme::ApiKey | AuthScheme::AwsSigV4(_) | AuthScheme::AnthropicFederation => {
-                return Err(ProviderError::Config(
-                    ProviderErrorSummary::attested_static(
-                        "OpenAI Codex Responses accepts only Bearer authentication",
-                    ),
-                ));
-            }
-        };
         let url = crate::api::shared::endpoint::join_endpoint(&base_url, RESPONSES_PATH);
         let mut request = client
             .post(url)
@@ -241,48 +225,6 @@ impl OpenAiCodexRouteContext {
         for (name, value) in extra_headers {
             request = request.header(name, value);
         }
-        let response = request
-            .body(serde_json::to_string(&body).unwrap_or_default())
-            .send()
-            .await
-            .map_err(|error| {
-                if error.is_timeout() {
-                    ProviderError::Timeout
-                } else {
-                    ProviderError::Network(ProviderErrorSummary::sanitized(error.to_string()))
-                }
-            })?;
-        // Response observer (task 20.51): status and headers exist, before
-        // any body processing or error mapping.
-        let observed_headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_ascii_lowercase(),
-                    value.to_str().unwrap_or_default().to_string(),
-                )
-            })
-            .collect();
-        let status = response.status();
-        if status.is_success() {
-            snapshot.received_response();
-        }
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(snapshot.failure(ProviderError::Cancelled)),
-            result = callbacks.notify_response_async(status.as_u16(), &observed_headers) => {
-                result.map_err(|error| snapshot.failure(error))?;
-            }
-        }
-        if !status.is_success() {
-            let headers = response.headers().clone();
-            return Err(map_http_status(status, &headers));
-        }
-
-        let mut bytes = response.bytes_stream();
-        let mut buffer = String::new();
-        let mut decoder = crate::api::shared::text_decode::StreamTextDecoder::new();
         let mut mapper = ResponsesMapper::new(
             PROVIDER_ID,
             crate::model_info::WireApi::OpenAiCodexResponses,
@@ -295,8 +237,26 @@ impl OpenAiCodexRouteContext {
             mapper.set_strict_tools(wire.strict_tools);
             mapper.seed_diagnostics(wire.diagnostics);
         }
-        mapper.set_snapshot(snapshot);
+        mapper.set_snapshot(snapshot.clone());
+        let response = acquire_sse_response(
+            request.body(body.to_string()),
+            &cancel,
+            &callbacks,
+            &snapshot,
+            retry_limits,
+            timeout,
+        )
+        .await?;
+        let mut bytes = response.bytes_stream();
+        let mut buffer = String::new();
+        let mut decoder = crate::api::shared::text_decode::StreamTextDecoder::new();
         let result: Result<(), ProviderError> = async {
+            if let Some(start) = mapper.take_start()
+                && !start_emitted
+                && !send_or_cancel(&cancel, &tx, Ok(start)).await?
+            {
+                return Ok(());
+            }
             loop {
                 let chunk = tokio::select! {
                     _ = cancel.cancelled() => return Err(mapper.failure(ProviderError::Cancelled)),
@@ -401,8 +361,7 @@ impl Drop for CodexResourceOwner {
     fn drop(&mut self) {
         self.state.registry().cleanup(None);
         // Drop initiates local IO release; an explicit cleanup owns the await.
-        drop(self.state.take_cleanup_connections(None));
-        self.state.drop_pending_closes();
+        self.state.discard_cached_resources();
     }
 }
 
@@ -419,6 +378,10 @@ impl crate::codex_resources::SessionResourceOwner for CodexResourceOwner {
     ) -> Option<crate::codex_resources::CallResourceLease> {
         (request.transport != TransportPreference::Sse)
             .then(|| crate::codex_resources::CallResourceLease::new(self.state.clone(), request))
+    }
+
+    fn has_cleanup_work(&self) -> bool {
+        self.state.has_cleanup_work()
     }
 
     fn cleanup_session_resources(
@@ -438,11 +401,14 @@ fn cleanup_state(
             crate::codex_resources::CleanupError::EmptySessionId,
         );
     }
-    let (cancelled, pending, (close_jobs, cleared_markers)) = state
+    let (cancelled, pending, (close_jobs, cleared_markers, fallback_timer)) = state
         .registry()
         .cleanup_with(session, || state.prepare_cleanup(session));
     crate::codex_resources::CleanupHandle::from_future(async move {
         state.registry().await_exits(&pending).await;
+        if let Some(timer) = fallback_timer {
+            timer.wait().await;
+        }
         let mut report = crate::codex_resources::CleanupReport {
             cancelled_generations: cancelled,
             closed_connections: 0,
@@ -490,6 +456,12 @@ impl Provider for OpenAiCodexRouteContext {
 
     fn models(&self) -> &[ModelInfo] {
         &self.models
+    }
+
+    fn replace_model_catalog(&mut self, models: Vec<ModelInfo>) -> Result<(), ProviderError> {
+        models.iter().try_for_each(validate_simple_model)?;
+        self.models = models;
+        Ok(())
     }
 
     fn stream_prepared(
@@ -648,7 +620,11 @@ impl OpenAiCodexRouteContext {
             };
             let request_id: Option<String> = if request.cache_retention != CacheRetention::Disabled
             {
-                Some(uuid::Uuid::now_v7().to_string())
+                Some(
+                    session_key
+                        .clone()
+                        .unwrap_or_else(|| uuid::Uuid::now_v7().to_string()),
+                )
             } else {
                 None
             };
@@ -702,6 +678,13 @@ impl OpenAiCodexRouteContext {
                 let owner_cancel = producer_cancel.clone();
                 let release_snapshot = producer_snapshot.clone();
                 let work = async {
+                    let (account_id, bearer) = match bearer_parts(&resolved) {
+                        Ok(auth) => auth,
+                        Err(error) => {
+                            let _ = send_or_cancel(&producer_cancel, &tx, Err(error)).await;
+                            return;
+                        }
+                    };
                     let extra_headers = match extra_headers {
                         Ok(headers) => headers,
                         Err(error) => {
@@ -712,7 +695,7 @@ impl OpenAiCodexRouteContext {
                     let transformed = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => Err(ProviderError::Cancelled),
-                        result = callbacks.apply_header_transform_async(&extra_headers) => result,
+                        result = callbacks.apply_header_transform_with_policy(&extra_headers, Some(is_managed_header)) => result,
                     };
                     let extra_headers = match transformed {
                         Ok(headers) => headers,
@@ -743,7 +726,8 @@ impl OpenAiCodexRouteContext {
                     if transport == TransportPreference::Sse {
                         stream_sse(
                             client,
-                            resolved,
+                            account_id,
+                            bearer,
                             wire_facts,
                             base_url,
                             requested_model,
@@ -754,6 +738,8 @@ impl OpenAiCodexRouteContext {
                             timeout,
                             session_id,
                             request_id,
+                            false,
+                            None,
                             callbacks,
                             producer_snapshot,
                             tx.clone(),
@@ -767,7 +753,8 @@ impl OpenAiCodexRouteContext {
                             transport,
                             session_key,
                             &base_url,
-                            &resolved,
+                            account_id,
+                            &bearer,
                             body.clone(),
                             requested_service_tier,
                             extra_headers.clone(),
@@ -783,7 +770,10 @@ impl OpenAiCodexRouteContext {
                         .await;
                         match outcome {
                             ws_transport::WsLoopOutcome::Done => {}
-                            ws_transport::WsLoopOutcome::Fallback(reason) => {
+                            ws_transport::WsLoopOutcome::Fallback {
+                                reason,
+                                start_emitted,
+                            } => {
                                 let guard = lease.as_ref().expect("ws-family call registered");
                                 if guard.token().is_cancelled() {
                                     // Cutoff forbids a late SSE leg.
@@ -816,7 +806,8 @@ impl OpenAiCodexRouteContext {
                                     });
                                 stream_sse(
                                     client,
-                                    resolved,
+                                    account_id,
+                                    bearer,
                                     Some(wire_facts),
                                     base_url,
                                     requested_model,
@@ -827,6 +818,8 @@ impl OpenAiCodexRouteContext {
                                     timeout,
                                     session_id,
                                     request_id,
+                                    start_emitted,
+                                    Some(callbacks.codex_sse_retry_limits()),
                                     callbacks,
                                     producer_snapshot,
                                     tx.clone(),
@@ -873,7 +866,8 @@ impl OpenAiCodexRouteContext {
 #[allow(clippy::too_many_arguments)]
 async fn stream_sse(
     client: reqwest::Client,
-    resolved: crate::auth::ResolvedAuth,
+    account_id: &str,
+    bearer: String,
     wire_facts: Option<crate::api::shared::openai_responses::ResponsesWireTools>,
     base_url: String,
     requested_model: String,
@@ -884,6 +878,8 @@ async fn stream_sse(
     timeout: Option<std::time::Duration>,
     session_id: Option<String>,
     request_id: Option<String>,
+    start_emitted: bool,
+    retry_limits: Option<CodexSseRetryLimits>,
     callbacks: crate::callbacks::RequestCallbacks,
     snapshot: crate::stream::ProducerSnapshot,
     tx: tokio::sync::mpsc::Sender<Result<AssistantStreamEvent, ProviderError>>,
@@ -892,7 +888,8 @@ async fn stream_sse(
     let failure_snapshot = snapshot.clone();
     if let Err(error) = OpenAiCodexRouteContext::stream_http(
         client,
-        resolved,
+        account_id,
+        bearer,
         wire_facts,
         base_url,
         requested_model,
@@ -903,6 +900,8 @@ async fn stream_sse(
         timeout,
         session_id,
         request_id,
+        start_emitted,
+        retry_limits,
         callbacks,
         snapshot,
         tx.clone(),
@@ -913,12 +912,127 @@ async fn stream_sse(
     }
 }
 
+/// Acquire only the response head. WS-family calls own this bounded SSE
+/// episode after fallback; explicit SSE calls still expose retry admissions
+/// to the prepared-call scheduler. Both use the same wire classification.
+async fn acquire_sse_response(
+    mut request: reqwest::RequestBuilder,
+    cancel: &CancellationToken,
+    callbacks: &crate::callbacks::RequestCallbacks,
+    snapshot: &crate::stream::ProducerSnapshot,
+    retry_limits: Option<CodexSseRetryLimits>,
+    timeout: Option<std::time::Duration>,
+) -> Result<reqwest::Response, ProviderError> {
+    let replay = retry_limits
+        .filter(|limits| limits.has_retries())
+        .and_then(|_| request.try_clone());
+    let mut attempt = 0;
+    loop {
+        let response = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            response = request.send() => response,
+        };
+        let error = match response {
+            Ok(response) => {
+                let status = response.status();
+                if status.is_success() {
+                    snapshot.received_response();
+                }
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+                    result = crate::http::notify_response(callbacks, status, response.headers()) => result?,
+                }
+                if status.is_success() {
+                    return Ok(response);
+                }
+                let advice = HttpRetryAdvice::for_codex(status.as_u16(), response.headers());
+                let error = snapshot.failure(map_http_status(status, advice));
+                if status.as_u16() == 429 {
+                    // Only known usage-limit text affects admission. Keep the
+                    // original body and arbitrary account details private.
+                    match crate::http::read_bounded_error_body(response, cancel, timeout).await {
+                        Ok(Some(body))
+                            if crate::retry::non_retryable_limit_pattern()
+                                .is_match(&String::from_utf8_lossy(&body)) =>
+                        {
+                            return Err(error
+                                .with_assistant_error_detail(Some(
+                                    "Codex usage limit: quota exceeded",
+                                ))
+                                .with_http_retry(HttpRetryAdvice::NO_RETRY));
+                        }
+                        Err(ProviderError::Cancelled) => return Err(ProviderError::Cancelled),
+                        _ => {}
+                    }
+                }
+                error.with_http_retry(advice)
+            }
+            Err(error) if error.is_builder() => {
+                return Err(ProviderError::Config(
+                    ProviderErrorSummary::attested_static("Codex SSE request could not be built"),
+                ));
+            }
+            Err(error) if error.is_timeout() => ProviderError::Timeout,
+            Err(error) => {
+                ProviderError::Network(ProviderErrorSummary::sanitized(error.to_string()))
+            }
+        };
+        let next = retry_limits.and_then(|limits| {
+            let delay = limits.delay(attempt, &error)?;
+            Some((delay, replay.as_ref()?.try_clone()?))
+        });
+        let Some((delay, next_request)) = next else {
+            return Err(if retry_limits.is_some() {
+                snapshot
+                    .failure(error)
+                    .with_http_retry(HttpRetryAdvice::NO_RETRY)
+            } else {
+                error
+            });
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            _ = tokio::time::sleep(delay) => {},
+        }
+        request = next_request;
+        attempt += 1;
+    }
+}
+
+fn bearer_parts(resolved: &ResolvedAuth) -> Result<(&str, String), ProviderError> {
+    let account_id = resolved
+        .account_id
+        .as_deref()
+        .filter(|account_id| !account_id.trim().is_empty())
+        .ok_or_else(|| ProviderError::AccountIdMissing {
+            provider_id: PROVIDER_ID.into(),
+        })?;
+    let secret = resolved.secret.expose_secret();
+    let bearer = match resolved.scheme {
+        AuthScheme::Bearer => format!("Bearer {secret}"),
+        AuthScheme::ApiKey | AuthScheme::AwsSigV4(_) | AuthScheme::AnthropicFederation => {
+            return Err(ProviderError::Config(
+                ProviderErrorSummary::attested_static(
+                    "OpenAI Codex Responses accepts only Bearer authentication",
+                ),
+            ));
+        }
+    };
+    Ok((account_id, bearer))
+}
+
+fn is_managed_header(name: &str) -> bool {
+    MANAGED_HEADERS
+        .iter()
+        .any(|managed| name.eq_ignore_ascii_case(managed))
+}
+
 fn validate_headers(headers: &[(String, String)]) -> Result<Vec<(String, String)>, ProviderError> {
     crate::provider::validate_extra_headers(headers)?;
-    if let Some((name, _)) = headers
-        .iter()
-        .find(|(name, _)| MANAGED_HEADERS.contains(&name.to_ascii_lowercase().as_str()))
-    {
+    if let Some((name, _)) = headers.iter().find(|(name, _)| is_managed_header(name)) {
         return Err(ProviderError::RequestFailed(
             ProviderErrorSummary::sanitized(format!(
                 "request header '{name}' is reserved for OpenAI Codex"
@@ -928,16 +1042,13 @@ fn validate_headers(headers: &[(String, String)]) -> Result<Vec<(String, String)
     Ok(headers.to_vec())
 }
 
-fn map_http_status(
-    status: reqwest::StatusCode,
-    headers: &reqwest::header::HeaderMap,
-) -> ProviderError {
+fn map_http_status(status: reqwest::StatusCode, advice: HttpRetryAdvice) -> ProviderError {
     match status.as_u16() {
         401 | 403 => ProviderError::CredentialRevoked {
             provider_id: PROVIDER_ID.into(),
         },
         429 => ProviderError::RateLimited {
-            retry_after_ms: crate::retry::parse_retry_after(headers),
+            retry_after_ms: advice.codex_retry_after_ms(),
         },
         408 | 504 => ProviderError::Timeout,
         code => ProviderError::ProviderSide(ProviderErrorSummary::from_http_response(code)),

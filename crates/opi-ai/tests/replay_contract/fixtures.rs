@@ -47,6 +47,7 @@ pub(super) fn call(id: &str, name: &str) -> AssistantContent {
             id: id.into(),
             name: name.into(),
             arguments: "{\"path\":\"a.rs\"}".into(),
+            namespace: None,
             arguments_error: None,
             signature: None,
         },

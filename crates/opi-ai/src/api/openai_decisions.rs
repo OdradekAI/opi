@@ -11,8 +11,8 @@
 //! Decisions `predicate` are not interchangeable. Answers come back as an
 //! array matched by name; refusals, missing answers, mistyped shapes and
 //! non-finite required numbers are typed errors that keep the billed usage
-//! (source-required validations only). Usage prices chat-style through the
-//! record's catalog tiers.
+//! (source-required validations only). Cached reads and writes are split
+//! from the reported input total before applying the catalog price tiers.
 //!
 //! Cloudflare in front of `api.openai.com` answers 504 with an HTML page
 //! when a request runs longer than about five seconds; retrying the same
@@ -20,27 +20,25 @@
 //! the gateway limit instead of surfacing the page. Everything else rides
 //! the shared classifier retry policy: two extra retries by default,
 //! Retry-After-aware capped delays and fresh per-attempt body-inclusive
-//! timeouts. Only OpenAI API keys work on this route: an empty key fails
+//! timeouts. Response callbacks run after headers on each attempt, before
+//! reading either a success or error body. Only OpenAI API keys work on this route: an empty key fails
 //! typed before any request. `temperature` exists on the pi
 //! `ClassifierOptions` type but the Decisions request never reads it, so
 //! the typed options here carry the retry knobs only.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
-use crate::api::system_one::{
-    AttemptFailure, cap_ms, format_http_error, map_status_error, retry_delay_ms,
-    server_retry_delay_ms,
+use crate::api::classifier_http::{
+    AttemptFailure, ClassifierHttpPolicy, check_decision_auth, post_decision, required_number,
 };
 use crate::api::{ApiId, ClassifierApi, ClassifierFuture};
-use crate::auth::{AuthScheme, ResolvedAuth};
+use crate::auth::ResolvedAuth;
 use crate::classifier::{
     ClassifierAnswer, ClassifierCall, ClassifierContext, ClassifierImage, ClassifierModelRecord,
     ClassifierQuestion, ClassifierResult, ClassifierStopReason,
 };
 use crate::http::HttpClient;
 use crate::provider::{ProviderError, ProviderErrorSummary};
-use secrecy::ExposeSecret;
 
 /// Exact classifier API identity: pi `openai-decisions`.
 pub const OPENAI_DECISIONS_API_ID: &str = "openai-decisions";
@@ -53,10 +51,6 @@ const LABEL: &str = "OpenAI Decisions";
 
 /// The endpoint accepts at most this many image parts per request.
 const MAX_IMAGES: usize = 128;
-
-/// HTTP statuses that fail at once although the policy would retry them:
-/// a gateway 504 re-runs the same oversized input and times out again.
-const NO_RETRY_STATUSES: [u16; 1] = [504];
 
 /// The 504 replacement message: the source explains the gateway limit
 /// instead of surfacing Cloudflare's HTML page.
@@ -155,61 +149,16 @@ impl ClassifierApi<OpenAiDecisionsOptions> for OpenAiDecisionsApi {
         context: ClassifierContext,
         options: OpenAiDecisionsOptions,
         auth: ResolvedAuth,
-        mut call: ClassifierCall,
+        call: ClassifierCall,
     ) -> ClassifierFuture<'a> {
         Box::pin(async move {
-            call.callbacks = call.callbacks.for_call();
             if let Err(error) = self.validate_request(&record, &context, &options, &call) {
-                return failure_from_error(&record, &call, error);
+                return AttemptFailure::local(error).into_result(&record, &call);
             }
-            let label = LABEL;
-            // Pre-dispatch rejections: the transport guard, Bearer-only
-            // wire, the API-key requirement, unsupported callback families.
-            if record.api.as_str() != OPENAI_DECISIONS_API_ID {
-                let message = format!("Unsupported classifier API: {}", record.api.as_str());
-                return ClassifierResult::failure(
-                    &record,
-                    ClassifierStopReason::Error,
-                    ProviderError::Config(ProviderErrorSummary::sanitized(message.clone())),
-                    message,
-                );
-            }
-            if auth.scheme != AuthScheme::Bearer {
-                let message = format!("{label} requires Bearer auth scheme");
-                return ClassifierResult::failure(
-                    &record,
-                    ClassifierStopReason::Error,
-                    ProviderError::Config(ProviderErrorSummary::sanitized(format!(
-                        "{label} requires Bearer auth scheme, got {:?}",
-                        auth.scheme
-                    ))),
-                    message,
-                );
-            }
-            let secret = auth.secret.expose_secret().to_owned();
-            if secret.is_empty() {
-                // Only OpenAI API keys work on this route; the source fails
-                // a missing key before any request.
-                let message = format!("No API key for provider: {}", record.provider_id);
-                return ClassifierResult::failure(
-                    &record,
-                    ClassifierStopReason::Error,
-                    ProviderError::CredentialNeeded {
-                        provider_id: record.provider_id.clone(),
-                    },
-                    message,
-                );
-            }
-            if call.callbacks.has_on_raw() || call.callbacks.has_header_transform() {
-                let message = format!("{label} supports payload and response observers only");
-                return ClassifierResult::failure(
-                    &record,
-                    ClassifierStopReason::Error,
-                    ProviderError::UnsupportedCapability(ProviderErrorSummary::sanitized(
-                        message.clone(),
-                    )),
-                    message,
-                );
+            if let Err(failure) =
+                check_decision_auth(LABEL, OPENAI_DECISIONS_API_ID, &record, &auth, &call)
+            {
+                return failure.into_result(&record, &call);
             }
             // The image cap rejects before any request, like the source
             // `wireInput`.
@@ -237,258 +186,17 @@ impl ClassifierApi<OpenAiDecisionsOptions> for OpenAiDecisionsApi {
                 "input": input,
                 "questions": questions,
             });
-            // The payload observer runs once per logical call; an ordinary
-            // retry reuses the frozen body byte-for-byte.
-            let body = match call
-                .callbacks
-                .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body)
-                .await
-            {
-                Ok(replaced) => replaced,
-                Err(error) => return failure_from_error(&record, &call, error),
-            };
-
             let url = format!("{}/decisions", record.base_url.trim_end_matches('/'));
-            let headers = match crate::api::shared::headers::ProviderHeaders::default()
-                .merge_model_request(&record.headers, &[], &call.extra_headers)
-            {
-                Ok(headers) => headers,
-                Err(error) => return failure_from_error(&record, &call, error),
+            let policy = ClassifierHttpPolicy {
+                label: LABEL,
+                max_retries: options.max_retries,
+                max_retry_delay_ms: options.max_retry_delay_ms,
+                retry_network_errors: true,
+                gateway_timeout_explanation: Some(GATEWAY_TIMEOUT_MESSAGE),
             };
-
-            let attempt = async {
-                let mut retries_remaining = options.max_retries;
-                let mut attempt_index: u32 = 0;
-                loop {
-                    // A fresh per-attempt timeout when the caller set one;
-                    // no default (the source leaves `timeoutMs` undefined).
-                    let deadline = call
-                        .timeout
-                        .map(|timeout| tokio::time::Instant::now() + timeout);
-                    let request = self
-                        .http
-                        .client()
-                        .post(&url)
-                        .bearer_auth(&secret)
-                        .json(&body);
-                    let request = headers.iter().fold(request, |builder, (name, value)| {
-                        builder.header(name, value)
-                    });
-                    let send = async {
-                        let response = request.send().await.map_err(|error| {
-                            if error.is_timeout() {
-                                AttemptFailure {
-                                    status: None,
-                                    x_should_retry: None,
-                                    server_retry_delay_ms: None,
-                                    error: ProviderError::Timeout,
-                                    message: "request timed out".to_owned(),
-                                }
-                            } else {
-                                AttemptFailure {
-                                    status: None,
-                                    x_should_retry: None,
-                                    server_retry_delay_ms: None,
-                                    error: ProviderError::Network(ProviderErrorSummary::sanitized(
-                                        error.to_string(),
-                                    )),
-                                    message: error.to_string(),
-                                }
-                            }
-                        })?;
-                        let status = response.status();
-                        let headers = response.headers().clone();
-                        let x_should_retry = headers
-                            .get("x-should-retry")
-                            .and_then(|value| value.to_str().ok())
-                            .and_then(|value| match value.trim() {
-                                "true" => Some(true),
-                                "false" => Some(false),
-                                _ => None,
-                            });
-                        if !status.is_success() {
-                            let read_timeout = call.timeout.unwrap_or(Duration::from_secs(30));
-                            let body_bytes = crate::http::read_bounded_error_body(
-                                response,
-                                &call.cancel,
-                                Some(read_timeout),
-                            )
-                            .await
-                            .unwrap_or_default();
-                            let body_text = body_bytes
-                                .as_deref()
-                                .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-                                .unwrap_or_default();
-                            let code = status.as_u16();
-                            // The gateway 504 explains itself instead of
-                            // surfacing the HTML page.
-                            let message = if NO_RETRY_STATUSES.contains(&code) {
-                                GATEWAY_TIMEOUT_MESSAGE.to_owned()
-                            } else {
-                                format_http_error(label, status, &body_text)
-                            };
-                            return Err(AttemptFailure {
-                                status: Some(code),
-                                x_should_retry,
-                                server_retry_delay_ms: server_retry_delay_ms(&headers),
-                                error: map_status_error(label, status, &headers, &body_text),
-                                message,
-                            });
-                        }
-                        let observed_headers: Vec<(String, String)> = headers
-                            .iter()
-                            .map(|(name, value)| {
-                                (
-                                    name.as_str().to_ascii_lowercase(),
-                                    value.to_str().unwrap_or_default().to_string(),
-                                )
-                            })
-                            .collect();
-                        let body_text = response.text().await.map_err(|error| AttemptFailure {
-                            status: None,
-                            x_should_retry: None,
-                            server_retry_delay_ms: None,
-                            error: ProviderError::Network(ProviderErrorSummary::sanitized(
-                                error.to_string(),
-                            )),
-                            message: error.to_string(),
-                        })?;
-                        let parsed: serde_json::Value =
-                            serde_json::from_str(&body_text).map_err(|error| {
-                                let message =
-                                    format!("{label} returned an unexpected response: {error}");
-                                AttemptFailure {
-                                    status: None,
-                                    x_should_retry: None,
-                                    server_retry_delay_ms: None,
-                                    error: ProviderError::StreamError(
-                                        ProviderErrorSummary::sanitized(message.clone()),
-                                    ),
-                                    message,
-                                }
-                            })?;
-                        Ok((parsed, status.as_u16(), observed_headers))
-                    };
-                    let attempt_result = match deadline {
-                        Some(deadline) => {
-                            tokio::select! {
-                                biased;
-                                _ = call.cancel.cancelled() => {
-                                    return ClassifierResult::failure(
-                                        &record,
-                                        ClassifierStopReason::Aborted,
-                                        ProviderError::Cancelled,
-                                        "Request aborted".to_owned(),
-                                    );
-                                }
-                                result = tokio::time::timeout_at(deadline, send) => result,
-                            }
-                        }
-                        None => {
-                            tokio::select! {
-                                biased;
-                                _ = call.cancel.cancelled() => {
-                                    return ClassifierResult::failure(
-                                        &record,
-                                        ClassifierStopReason::Aborted,
-                                        ProviderError::Cancelled,
-                                        "Request aborted".to_owned(),
-                                    );
-                                }
-                                result = send => Ok(result),
-                            }
-                        }
-                    };
-                    match attempt_result {
-                        Ok(Ok((parsed, status, headers))) => {
-                            // Response observers run after complete JSON acquisition,
-                            // outside its retry and timeout ownership.
-                            let observed = tokio::select! {
-                                biased;
-                                _ = call.cancel.cancelled() => Err(ProviderError::Cancelled),
-                                result = call.callbacks.notify_response_async(status, &headers) => result,
-                            };
-                            if let Err(error) = observed {
-                                return failure_from_error(&record, &call, error);
-                            }
-                            return parse_decisions_response(&record, &context, &parsed);
-                        }
-                        Ok(Err(failure)) => {
-                            // A listed no-retry status fails at once even
-                            // though the shared policy would retry it.
-                            let no_retry = failure
-                                .status
-                                .is_some_and(|status| NO_RETRY_STATUSES.contains(&status));
-                            if retries_remaining == 0 || no_retry || !failure.is_retryable() {
-                                return failure_result(&record, &call, failure);
-                            }
-                            retries_remaining -= 1;
-                            let delay_ms = match retry_delay_ms(
-                                &failure,
-                                attempt_index,
-                                options.max_retry_delay_ms,
-                            ) {
-                                Ok(delay) => delay,
-                                Err(capped) => {
-                                    let message = format!(
-                                        "Server requested {}s retry delay (max: {}s). {}",
-                                        capped.div_ceil(1000),
-                                        cap_ms(options.max_retry_delay_ms).div_ceil(1000),
-                                        failure.message
-                                    );
-                                    return ClassifierResult::failure(
-                                        &record,
-                                        ClassifierStopReason::Error,
-                                        failure.error,
-                                        message,
-                                    );
-                                }
-                            };
-                            let sleep = tokio::time::sleep(Duration::from_millis(delay_ms));
-                            tokio::select! {
-                                biased;
-                                _ = call.cancel.cancelled() => {
-                                    return ClassifierResult::failure(
-                                        &record,
-                                        ClassifierStopReason::Aborted,
-                                        ProviderError::Cancelled,
-                                        "Request aborted".to_owned(),
-                                    );
-                                }
-                                _ = sleep => {}
-                            }
-                            attempt_index += 1;
-                        }
-                        Err(_elapsed) => {
-                            // A caller timeout is retryable (the source
-                            // timeout error carries no status) and reports
-                            // the source message with the configured
-                            // milliseconds.
-                            let failure = AttemptFailure {
-                                status: None,
-                                x_should_retry: None,
-                                server_retry_delay_ms: None,
-                                error: ProviderError::Timeout,
-                                message: format!(
-                                    "Request timed out after {}ms",
-                                    call.timeout
-                                        .map(|timeout| timeout.as_millis())
-                                        .unwrap_or_default()
-                                ),
-                            };
-                            if retries_remaining == 0 {
-                                return failure_result(&record, &call, failure);
-                            }
-                            retries_remaining -= 1;
-                            attempt_index += 1;
-                        }
-                    }
-                }
-            };
-
-            match call.telemetry_context.clone() {
-                Some(context) => context.instrument(attempt).await,
-                None => attempt.await,
+            match post_decision(&self.http, &record, &url, &auth, &call, body, policy).await {
+                Ok(parsed) => parse_decisions_response(&record, &context, &parsed),
+                Err(failure) => failure.into_result(&record, &call),
             }
         })
     }
@@ -621,18 +329,6 @@ fn predicate_instructions(question: &ClassifierQuestion) -> String {
     } else {
         format!("{instructions}\n\n{}", meanings.join("\n"))
     }
-}
-
-/// A required finite number (pi `requiredNumber`).
-fn required_number(
-    label: &str,
-    value: Option<&serde_json::Value>,
-    field: &str,
-) -> Result<f64, String> {
-    value
-        .and_then(|value| value.as_f64())
-        .filter(|number| number.is_finite())
-        .ok_or_else(|| format!("{label} returned an invalid {field}"))
 }
 
 /// A choice answer's probabilities: `[{value, probability}]` entries keyed
@@ -789,42 +485,4 @@ fn unexpected_response(record: &ClassifierModelRecord) -> ClassifierResult {
         ProviderError::StreamError(ProviderErrorSummary::sanitized(message.clone())),
         message,
     )
-}
-
-fn failure_result(
-    record: &ClassifierModelRecord,
-    call: &ClassifierCall,
-    failure: AttemptFailure,
-) -> ClassifierResult {
-    if call.cancel.is_cancelled() {
-        return ClassifierResult::failure(
-            record,
-            ClassifierStopReason::Aborted,
-            ProviderError::Cancelled,
-            "Request aborted".to_owned(),
-        );
-    }
-    ClassifierResult::failure(
-        record,
-        ClassifierStopReason::Error,
-        failure.error,
-        failure.message,
-    )
-}
-
-fn failure_from_error(
-    record: &ClassifierModelRecord,
-    call: &ClassifierCall,
-    error: ProviderError,
-) -> ClassifierResult {
-    if call.cancel.is_cancelled() {
-        return ClassifierResult::failure(
-            record,
-            ClassifierStopReason::Aborted,
-            ProviderError::Cancelled,
-            "Request aborted".to_owned(),
-        );
-    }
-    let message = error.to_string();
-    ClassifierResult::failure(record, ClassifierStopReason::Error, error, message)
 }

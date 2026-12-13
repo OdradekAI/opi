@@ -372,7 +372,8 @@ mod anthropic_complete_metadata {
 
         let model = decode(entry(Some(json!({
             "sendSessionAffinityHeaders": null,
-            "sessionAffinityFormat": null, "allowedFallbackModels": null
+            "sessionAffinityFormat": null, "allowedFallbackModels": null,
+            "supportsMessageThreads": null
         }))))
         .unwrap();
         assert_eq!(compat(&model), &AnthropicMessagesCompat::default());
@@ -393,6 +394,7 @@ mod anthropic_complete_metadata {
                 "supportsMidConvoEffort": enabled,
                 "supportsMidConvoSystemMessages": enabled,
                 "supportsMidConvoToolChanges": enabled,
+                "supportsMessageThreads": enabled,
                 "sendSessionAffinityHeaders": enabled,
                 "sessionAffinityFormat": "openrouter",
                 "allowedFallbackModels": [fallback()]
@@ -415,8 +417,13 @@ mod anthropic_complete_metadata {
                 [enabled; 10]
             );
             assert_eq!(c.send_session_affinity_headers, Some(enabled));
+            assert_eq!(c.supports_message_threads, Some(enabled));
             assert_eq!(c.allowed_fallback_models.as_ref().unwrap().len(), 1);
-            persist(model).await;
+            let (document, _) = persist(model).await;
+            assert_eq!(
+                document["providers"]["anthropic"]["models"][0]["x-opi"]["compat"]["supportsMessageThreads"],
+                enabled
+            );
 
             let mut value = entry(Some(source));
             value["x-opi"]["compat"] = old_owned_compat();

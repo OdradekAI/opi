@@ -18,15 +18,15 @@
 //! in its `model` field; single-model servers ignore it.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::try_join_all;
+use sha2::{Digest, Sha256};
+use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
-use crate::api::system_one::{
-    AttemptFailure, cap_ms, format_http_error, map_status_error, retry_delay_ms,
-    server_retry_delay_ms,
-};
+use crate::api::classifier_http::{AttemptFailure, ClassifierHttpPolicy, post_classifier_json};
 use crate::api::{ApiId, ClassifierApi, ClassifierFuture};
 use crate::auth::{AuthScheme, ResolvedAuth};
 use crate::classifier::{
@@ -94,14 +94,17 @@ pub struct LabeledQuestion {
 }
 
 /// The llama.cpp classifier adapter: one registration per llama-server.
+///
+/// Successful label IDs are cached by server root, model, label and resolved
+/// credential (including any account ID) for the lifetime of this adapter.
+/// Concurrent lookups share a successful result. Failed or cancelled
+/// tokenizations can be retried. Replace the adapter or its registration to
+/// reread labels after a vocabulary change at the same address and model ID.
 pub struct LlamaCppClassifyApi {
     http: HttpClient,
     record: ClassifierModelRecord,
     api_id: ApiId,
-    /// Label token IDs per server root, model and label; resolved tokens are
-    /// cached for the adapter's lifetime, failed lookups stay uncached so a
-    /// later call retries them (pi `labelTokenCache`).
-    label_tokens: Mutex<HashMap<(String, String, String), u64>>,
+    label_tokens: LabelTokenCache,
 }
 
 impl LlamaCppClassifyApi {
@@ -113,7 +116,7 @@ impl LlamaCppClassifyApi {
             http,
             record,
             api_id,
-            label_tokens: Mutex::new(HashMap::new()),
+            label_tokens: LabelTokenCache::new(),
         }
     }
 }
@@ -232,12 +235,104 @@ pub fn peak_confidence(probabilities: &[f64]) -> f64 {
     ((n as f64 * peak - 1.0) / (n as f64 - 1.0)).clamp(0.0, 1.0)
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LabelCredential {
+    account: Option<String>,
+    bearer_hash: [u8; 32],
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LabelTokenKey {
+    root: String,
+    model: String,
+    label: String,
+    credential: LabelCredential,
+}
+
+struct LabelTokenEntry {
+    id: Arc<OnceCell<Option<u64>>>,
+    lookups: usize,
+}
+
+struct LabelTokenCache {
+    salt: [u8; 32],
+    entries: Mutex<HashMap<LabelTokenKey, LabelTokenEntry>>,
+}
+
+impl LabelTokenCache {
+    fn new() -> Self {
+        Self {
+            salt: rand::random(),
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn credential(&self, account: Option<String>, bearer: &str) -> LabelCredential {
+        LabelCredential {
+            account,
+            bearer_hash: Sha256::new()
+                .chain_update(self.salt)
+                .chain_update(bearer)
+                .finalize()
+                .into(),
+        }
+    }
+
+    async fn lookup(&self, wire: &Wire<'_>, label: &str) -> Result<Option<u64>, AttemptFailure> {
+        let key = LabelTokenKey {
+            root: wire.root.clone(),
+            model: wire.model.clone(),
+            label: label.to_owned(),
+            credential: wire.label_credential.clone(),
+        };
+        let id = {
+            let mut entries = self.entries.lock().expect("label token cache");
+            let entry = entries
+                .entry(key.clone())
+                .or_insert_with(|| LabelTokenEntry {
+                    id: Arc::new(OnceCell::new()),
+                    lookups: 0,
+                });
+            if let Some(id) = entry.id.get() {
+                return Ok(*id);
+            }
+            entry.lookups += 1;
+            entry.id.clone()
+        };
+        let _lookup = PendingLabelLookup { cache: self, key };
+        tokio::select! {
+            biased;
+            _ = wire.cancel.cancelled() => Err(AttemptFailure::local(ProviderError::Cancelled)),
+            result = id.get_or_try_init(|| resolve_label_token(wire, label)) => result.copied(),
+        }
+    }
+}
+
+struct PendingLabelLookup<'a> {
+    cache: &'a LabelTokenCache,
+    key: LabelTokenKey,
+}
+
+impl Drop for PendingLabelLookup<'_> {
+    fn drop(&mut self) {
+        let mut entries = self.cache.entries.lock().expect("label token cache");
+        let entry = entries.get_mut(&self.key).expect("active label lookup");
+        entry.lookups -= 1;
+        // A split label can satisfy concurrent waiters, then expires with
+        // the last lookup so a later call can try the tokenizer again.
+        if entry.lookups == 0 && !matches!(entry.id.get(), Some(Some(_))) {
+            entries.remove(&self.key);
+        }
+    }
+}
+
 /// One request's transport plumbing, shared by every server endpoint post.
 struct Wire<'a> {
     client: reqwest::Client,
     root: String,
     model: String,
     bearer: Option<String>,
+    label_credential: LabelCredential,
     extra_headers: Vec<(String, String)>,
     timeout: Option<Duration>,
     cancel: CancellationToken,
@@ -250,8 +345,8 @@ impl Wire<'_> {
     /// One endpoint post under the shared classifier retry policy. Only the
     /// completion readout is observed: the payload observer freezes the body
     /// once per completion readout, including a new depth or question. Its
-    /// acquisition retries reuse that payload. Response observation follows
-    /// successful JSON acquisition and has no transport retry or timeout.
+    /// acquisition retries reuse that payload. Each completion attempt reports
+    /// its response headers before the body.
     async fn post(
         &self,
         endpoint: &str,
@@ -260,243 +355,38 @@ impl Wire<'_> {
     ) -> Result<serde_json::Value, AttemptFailure> {
         let url = format!("{}{}", self.root, endpoint);
         let callbacks = self.callbacks.for_call();
-        let mut body = body;
-        if observe {
-            match callbacks
-                .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body.clone())
+        let body = if observe {
+            callbacks
+                .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body)
                 .await
-            {
-                Ok(replaced) => body = replaced,
-                Err(error) => {
-                    return Err(AttemptFailure {
-                        status: None,
-                        x_should_retry: None,
-                        server_retry_delay_ms: None,
-                        error: error.clone(),
-                        message: error.to_string(),
-                    });
-                }
-            }
-        }
-
-        let mut retries_remaining = self.max_retries;
-        let mut attempt_index: u32 = 0;
-        loop {
-            // A fresh per-attempt timeout when the caller set one; no
-            // default (the source leaves `timeoutMs` undefined).
-            let deadline = self
-                .timeout
-                .map(|timeout| tokio::time::Instant::now() + timeout);
-            let send = async {
+                .map_err(AttemptFailure::local)?
+        } else {
+            body
+        };
+        post_classifier_json(
+            || {
                 let mut request = self.client.post(&url).json(&body);
                 if let Some(bearer) = self.bearer.as_deref() {
                     request = request.bearer_auth(bearer);
                 }
-                let request = self
-                    .extra_headers
+                self.extra_headers
                     .iter()
                     .fold(request, |builder, (name, value)| {
                         builder.header(name, value)
-                    });
-                let response = request.send().await.map_err(|error| {
-                    if error.is_timeout() {
-                        AttemptFailure {
-                            status: None,
-                            x_should_retry: None,
-                            server_retry_delay_ms: None,
-                            error: ProviderError::Timeout,
-                            message: "request timed out".to_owned(),
-                        }
-                    } else {
-                        AttemptFailure {
-                            status: None,
-                            x_should_retry: None,
-                            server_retry_delay_ms: None,
-                            error: ProviderError::Network(ProviderErrorSummary::sanitized(
-                                error.to_string(),
-                            )),
-                            message: error.to_string(),
-                        }
-                    }
-                })?;
-                let status = response.status();
-                let headers = response.headers().clone();
-                let x_should_retry = headers
-                    .get("x-should-retry")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| match value.trim() {
-                        "true" => Some(true),
-                        "false" => Some(false),
-                        _ => None,
-                    });
-                if !status.is_success() {
-                    let read_timeout = self.timeout.unwrap_or(Duration::from_secs(30));
-                    let body_bytes = crate::http::read_bounded_error_body(
-                        response,
-                        &self.cancel,
-                        Some(read_timeout),
-                    )
-                    .await
-                    .unwrap_or_default();
-                    let body_text = body_bytes
-                        .as_deref()
-                        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-                        .unwrap_or_default();
-                    let message = format_http_error(LABEL, status, &body_text);
-                    return Err(AttemptFailure {
-                        status: Some(status.as_u16()),
-                        x_should_retry,
-                        server_retry_delay_ms: server_retry_delay_ms(&headers),
-                        error: map_status_error(LABEL, status, &headers, &body_text),
-                        message,
-                    });
-                }
-                let observed_headers: Vec<(String, String)> = headers
-                    .iter()
-                    .map(|(name, value)| {
-                        (
-                            name.as_str().to_owned(),
-                            value.to_str().unwrap_or_default().to_owned(),
-                        )
                     })
-                    .collect();
-                let body_text = response.text().await.map_err(|error| AttemptFailure {
-                    status: None,
-                    x_should_retry: None,
-                    server_retry_delay_ms: None,
-                    error: ProviderError::Network(ProviderErrorSummary::sanitized(
-                        error.to_string(),
-                    )),
-                    message: error.to_string(),
-                })?;
-                let parsed: serde_json::Value =
-                    serde_json::from_str(&body_text).map_err(|error| AttemptFailure {
-                        status: None,
-                        x_should_retry: None,
-                        server_retry_delay_ms: None,
-                        error: ProviderError::StreamError(ProviderErrorSummary::sanitized(
-                            error.to_string(),
-                        )),
-                        message: error.to_string(),
-                    })?;
-                Ok((parsed, status.as_u16(), observed_headers))
-            };
-            let attempt_result = match deadline {
-                Some(deadline) => {
-                    tokio::select! {
-                        biased;
-                        _ = self.cancel.cancelled() => {
-                            return Err(AttemptFailure {
-                                status: None,
-                                x_should_retry: None,
-                                server_retry_delay_ms: None,
-                                error: ProviderError::Cancelled,
-                                message: "Request aborted".to_owned(),
-                            });
-                        }
-                        result = tokio::time::timeout_at(deadline, send) => result,
-                    }
-                }
-                None => {
-                    tokio::select! {
-                        biased;
-                        _ = self.cancel.cancelled() => {
-                            return Err(AttemptFailure {
-                                status: None,
-                                x_should_retry: None,
-                                server_retry_delay_ms: None,
-                                error: ProviderError::Cancelled,
-                                message: "Request aborted".to_owned(),
-                            });
-                        }
-                        result = send => Ok(result),
-                    }
-                }
-            };
-            match attempt_result {
-                Ok(Ok((body, status, headers))) => {
-                    if observe {
-                        let observed = tokio::select! {
-                            biased;
-                            _ = self.cancel.cancelled() => Err(ProviderError::Cancelled),
-                            result = callbacks.notify_response_async(status, &headers) => result,
-                        };
-                        if let Err(error) = observed {
-                            return Err(AttemptFailure {
-                                status: Some(status),
-                                x_should_retry: None,
-                                server_retry_delay_ms: None,
-                                message: error.to_string(),
-                                error,
-                            });
-                        }
-                    }
-                    return Ok(body);
-                }
-                Ok(Err(failure)) => {
-                    if retries_remaining == 0 || !failure.is_retryable() {
-                        return Err(failure);
-                    }
-                    retries_remaining -= 1;
-                    let delay_ms =
-                        match retry_delay_ms(&failure, attempt_index, self.max_retry_delay_ms) {
-                            Ok(delay) => delay,
-                            Err(capped) => {
-                                let message = format!(
-                                    "Server requested {}s retry delay (max: {}s). {}",
-                                    capped.div_ceil(1000),
-                                    cap_ms(self.max_retry_delay_ms).div_ceil(1000),
-                                    failure.message
-                                );
-                                return Err(AttemptFailure {
-                                    status: failure.status,
-                                    x_should_retry: failure.x_should_retry,
-                                    server_retry_delay_ms: failure.server_retry_delay_ms,
-                                    error: failure.error,
-                                    message,
-                                });
-                            }
-                        };
-                    let sleep = tokio::time::sleep(Duration::from_millis(delay_ms));
-                    tokio::select! {
-                        biased;
-                        _ = self.cancel.cancelled() => {
-                            return Err(AttemptFailure {
-                                status: None,
-                                x_should_retry: None,
-                                server_retry_delay_ms: None,
-                                error: ProviderError::Cancelled,
-                                message: "Request aborted".to_owned(),
-                            });
-                        }
-                        _ = sleep => {}
-                    }
-                    attempt_index += 1;
-                }
-                Err(_elapsed) => {
-                    // A caller timeout is retryable (the source timeout
-                    // error carries no status) and reports the source
-                    // message with the configured milliseconds.
-                    let failure = AttemptFailure {
-                        status: None,
-                        x_should_retry: None,
-                        server_retry_delay_ms: None,
-                        error: ProviderError::Timeout,
-                        message: format!(
-                            "Request timed out after {}ms",
-                            self.timeout
-                                .map(|timeout| timeout.as_millis())
-                                .unwrap_or_default()
-                        ),
-                    };
-                    if retries_remaining == 0 {
-                        return Err(failure);
-                    }
-                    retries_remaining -= 1;
-                    attempt_index += 1;
-                }
-            }
-        }
+            },
+            &self.cancel,
+            self.timeout,
+            observe.then_some(&callbacks),
+            ClassifierHttpPolicy {
+                label: LABEL,
+                max_retries: self.max_retries,
+                max_retry_delay_ms: self.max_retry_delay_ms,
+                retry_network_errors: true,
+                gateway_timeout_explanation: None,
+            },
+        )
+        .await
     }
 }
 
@@ -565,7 +455,7 @@ fn validate_llama_request(
 
 async fn classify_llama(
     client: reqwest::Client,
-    label_tokens: &Mutex<HashMap<(String, String, String), u64>>,
+    label_tokens: &LabelTokenCache,
     record: ClassifierModelRecord,
     context: ClassifierContext,
     options: LlamaCppClassifyOptions,
@@ -610,17 +500,13 @@ async fn classify_llama(
     }
     let temperature = options.temperature.unwrap_or(1.0);
 
-    let secret = auth.secret.expose_secret().to_owned();
-    let bearer = if secret.is_empty() {
-        None
-    } else {
-        Some(secret)
-    };
+    let secret = auth.secret.expose_secret();
     let wire = Wire {
         client,
         root: llama_server_root(&record.base_url),
         model: record.id.clone(),
-        bearer,
+        bearer: (!secret.is_empty()).then(|| secret.to_owned()),
+        label_credential: label_tokens.credential(auth.account_id, secret),
         extra_headers: match crate::api::shared::headers::ProviderHeaders::default()
             .merge_model_request(&record.headers, &[], &call.extra_headers)
         {
@@ -908,8 +794,8 @@ async fn tokenize(wire: &Wire<'_>, content: &str) -> Result<Vec<u64>, AttemptFai
 /// emits there. Falls back to the label alone; `None` when the vocabulary
 /// splits the label into several tokens.
 async fn resolve_label_token(wire: &Wire<'_>, label: &str) -> Result<Option<u64>, AttemptFailure> {
-    let newline = tokenize(wire, "\n").await?;
-    let with_label = tokenize(wire, &format!("\n{label}")).await?;
+    let content = format!("\n{label}");
+    let (newline, with_label) = tokio::try_join!(tokenize(wire, "\n"), tokenize(wire, &content))?;
     if with_label.len() == newline.len() + 1
         && newline
             .iter()
@@ -927,27 +813,17 @@ async fn resolve_label_token(wire: &Wire<'_>, label: &str) -> Result<Option<u64>
 
 async fn label_tokens(
     wire: &Wire<'_>,
-    cache: &Mutex<HashMap<(String, String, String), u64>>,
+    cache: &LabelTokenCache,
     labels: &[String],
 ) -> Result<Vec<u64>, AttemptFailure> {
-    let mut tokens = Vec::with_capacity(labels.len());
-    for label in labels {
-        let key = (wire.root.clone(), wire.model.clone(), label.clone());
-        let cached = { cache.lock().expect("label token cache").get(&key).copied() };
-        let id = match cached {
-            Some(id) => id,
-            None => {
-                // Only resolved tokens enter the cache; a failed lookup stays
-                // uncached so a later call retries it.
-                let Some(id) = resolve_label_token(wire, label).await? else {
-                    return Err(protocol_failure(format!(
-                        r#"Label "{label}" is not a single token for {}"#,
-                        wire.model
-                    )));
-                };
-                cache.lock().expect("label token cache").insert(key, id);
-                id
-            }
+    let ids = try_join_all(labels.iter().map(|label| cache.lookup(wire, label))).await?;
+    let mut tokens = Vec::with_capacity(ids.len());
+    for (label, id) in labels.iter().zip(ids) {
+        let Some(id) = id else {
+            return Err(protocol_failure(format!(
+                r#"Label "{label}" is not a single token for {}"#,
+                wire.model,
+            )));
         };
         if tokens.contains(&id) {
             return Err(protocol_failure(format!(
@@ -1084,19 +960,17 @@ fn answer_from_probabilities(
 
 async fn classify_question(
     wire: &Wire<'_>,
-    cache: &Mutex<HashMap<(String, String, String), u64>>,
+    cache: &LabelTokenCache,
     context: &ClassifierContext,
     id: &str,
     question: &ClassifierQuestion,
     temperature: f64,
 ) -> Result<ClassifierAnswer, AttemptFailure> {
     let rendered = render_question(context, id).map_err(protocol_failure)?;
-    let (tokens, prompt) = tokio::join!(
+    let (tokens, prompt) = tokio::try_join!(
         label_tokens(wire, cache, &rendered.labels),
         render_prompt(wire, &rendered.content),
-    );
-    let tokens = tokens?;
-    let prompt = prompt?;
+    )?;
 
     let mut depths = Vec::with_capacity(READOUT_ESCALATION.len() + 1);
     depths.push(MIN_READOUT_DEPTH.max(READOUT_DEPTH_PER_LABEL * tokens.len() as u64));

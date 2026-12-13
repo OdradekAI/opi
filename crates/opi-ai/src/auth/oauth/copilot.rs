@@ -4,7 +4,7 @@
 //! `github.com` or an explicit GitHub Enterprise domain, followed by the
 //! Copilot token exchange (`api.<domain>/copilot_internal/v2/token`) that
 //! mints a short-lived Copilot token, a models-metadata discovery that
-//! yields the account's `availableModelIds`, and — during login only —
+//! yields the account's chat and classifier model lists, and — during login only —
 //! best-effort policy activation for models the account has not configured
 //! yet. Refresh re-exchanges the stored GitHub token and re-discovers the
 //! models metadata; it never activates policies.
@@ -25,7 +25,7 @@ use crate::auth::{LoginPresenter, OAuthCredential, OAuthProvider};
 
 use super::{FlowBudget, login_cancelled, provider_auth_error, provider_config_error};
 use crate::BoxAuthFuture;
-use crate::provider::ProviderError;
+use crate::provider::{ProviderError, ProviderErrorSummary};
 
 /// Public GitHub deployment domain (pi `loginGitHubCopilot` default).
 pub const COPILOT_PUBLIC_DOMAIN: &str = "github.com";
@@ -132,28 +132,12 @@ pub fn normalize_enterprise_domain(input: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let rest = if let Some(after) = trimmed.strip_prefix("https://") {
-        after
-    } else if let Some(after) = trimmed.strip_prefix("http://") {
-        after
+    let url = if trimmed.contains("://") {
+        reqwest::Url::parse(trimmed)
     } else {
-        trimmed
+        reqwest::Url::parse(&format!("https://{trimmed}"))
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    // Drop userinfo (`user@host`).
-    let host_port = authority.rsplit('@').next().unwrap_or_default();
-    // Drop the port; a bracketed IPv6 literal keeps its brackets (pi
-    // `url.hostname` keeps them too).
-    let host = if host_port.starts_with('[') {
-        let end = host_port.find(']')?;
-        &host_port[..=end]
-    } else {
-        host_port.split(':').next().unwrap_or_default()
-    };
-    if host.is_empty() || host.contains([' ', '\t', '\n', '\r', '\\']) {
-        return None;
-    }
-    Some(host.to_owned())
+    url.ok()?.host_str().map(str::to_owned)
 }
 
 /// Extract the API base URL from a Copilot token's `proxy-ep=` hint (pi
@@ -189,7 +173,6 @@ pub fn request_base_url(token: Option<&str>, enterprise_domain: Option<&str>) ->
 /// policy activation requests (pi `COPILOT_HEADERS`).
 fn copilot_headers(builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     builder
-        .header("accept", "application/json")
         .header("user-agent", COPILOT_USER_AGENT)
         .header("Editor-Version", COPILOT_EDITOR_VERSION)
         .header("Editor-Plugin-Version", COPILOT_PLUGIN_VERSION)
@@ -212,6 +195,9 @@ pub struct CopilotModelsCatalog {
     /// Account-usable model ids (picker/policy filtered, or the
     /// enabled-policy fallback on the individual endpoint).
     pub available_model_ids: Vec<String>,
+    /// Classifiers reported by the account, in discovery order. The SDK
+    /// intersects these ids with the registered classifier catalog on reads.
+    pub classifier_model_ids: Vec<String>,
     /// Models that are known to the static catalog but not yet configured
     /// for the account; login offers to enable exactly these.
     pub policy_model_ids: Vec<String>,
@@ -232,7 +218,8 @@ pub fn parse_copilot_models_catalog(
         .ok_or_else(|| provider_config_error("invalid Copilot models response"))?;
 
     // (id, picker_enabled, policy_state)
-    let mut account_models: Vec<(String, bool, Option<&str>)> = Vec::new();
+    let mut account_models = Vec::new();
+    let mut classifier_model_ids = Vec::new();
     for item in data {
         let Some(id) = item.get("id").and_then(|value| value.as_str()) else {
             continue;
@@ -252,13 +239,21 @@ pub fn parse_copilot_models_catalog(
         let policy_state = item
             .pointer("/policy/state")
             .and_then(|value| value.as_str());
-        account_models.push((id.to_owned(), picker_enabled, policy_state));
+        if item
+            .pointer("/capabilities/type")
+            .and_then(|value| value.as_str())
+            == Some("decisions")
+            && policy_state != Some("disabled")
+        {
+            classifier_model_ids.push(id.to_owned());
+        }
+        account_models.push((id, picker_enabled, policy_state));
     }
 
     let picker_model_ids: Vec<String> = account_models
         .iter()
         .filter(|(_, picker, state)| *picker && *state != Some("disabled"))
-        .map(|(id, _, _)| id.clone())
+        .map(|(id, _, _)| (*id).to_owned())
         .collect();
     let use_policy_fallback = allow_policy_fallback && picker_model_ids.is_empty();
     let available_model_ids = if !picker_model_ids.is_empty() || !allow_policy_fallback {
@@ -267,20 +262,21 @@ pub fn parse_copilot_models_catalog(
         account_models
             .iter()
             .filter(|(_, _, state)| *state == Some("enabled"))
-            .map(|(id, _, _)| id.clone())
+            .map(|(id, _, _)| (*id).to_owned())
             .collect()
     };
     let policy_model_ids: Vec<String> = account_models
         .iter()
         .filter(|(id, picker, state)| {
             *state == Some("unconfigured")
-                && static_catalog.iter().any(|known| known == id)
+                && static_catalog.iter().any(|known| known == *id)
                 && (*picker || use_policy_fallback)
         })
-        .map(|(id, _, _)| id.clone())
+        .map(|(id, _, _)| (*id).to_owned())
         .collect();
     Ok(CopilotModelsCatalog {
         available_model_ids,
+        classifier_model_ids,
         policy_model_ids,
     })
 }
@@ -374,10 +370,12 @@ impl GitHubCopilotOAuthProvider {
                 cancelled?;
                 return Err(login_cancelled(presenter, "github-copilot"));
             }
-            input = presenter.prompt_text(
-                "GitHub Enterprise URL/domain (blank for github.com)",
-                "company.ghe.com",
-            ) => input?,
+            input = async {
+                presenter.prompt_text(
+                    "GitHub Enterprise URL/domain (blank for github.com)",
+                    "company.ghe.com",
+                ).await
+            } => input?,
             _ = budget.elapsed() => {
                 return Err(ProviderError::Timeout);
             }
@@ -388,7 +386,11 @@ impl GitHubCopilotOAuthProvider {
         }
         normalize_enterprise_domain(trimmed)
             .map(Some)
-            .ok_or_else(|| provider_config_error("invalid GitHub Enterprise URL/domain"))
+            .ok_or_else(|| {
+                ProviderError::Config(ProviderErrorSummary::attested_static(
+                    "Invalid GitHub Enterprise URL/domain",
+                ))
+            })
     }
 
     /// Start the device flow (pi `startDeviceFlow`): POST the client id and
@@ -542,6 +544,7 @@ impl GitHubCopilotOAuthProvider {
         let response = budget
             .wait(
                 copilot_headers(client.get(&urls.copilot_token_url))
+                    .header("accept", "application/json")
                     .bearer_auth(github_token)
                     .send(),
             )
@@ -654,6 +657,7 @@ impl GitHubCopilotOAuthProvider {
     ) -> Result<CopilotModelsCatalog, ProviderError> {
         let response = Self::request_with_retry(
             copilot_headers(client.get(format!("{base_url}/models")))
+                .header("accept", "application/json")
                 .header("authorization", format!("Bearer {copilot_token}"))
                 .header("X-GitHub-Api-Version", COPILOT_API_VERSION),
             policy,
@@ -685,6 +689,7 @@ impl GitHubCopilotOAuthProvider {
             copilot_headers(
                 client
                     .post(format!("{base_url}/models/{model_id}/policy"))
+                    .header("accept", "*/*")
                     .header("content-type", "application/json")
                     .header("authorization", format!("Bearer {copilot_token}"))
                     .header("openai-intent", "chat-policy")
@@ -746,6 +751,12 @@ impl OAuthProvider for GitHubCopilotOAuthProvider {
 
     fn name(&self) -> &str {
         "GitHub Copilot"
+    }
+
+    fn refresh_margin(&self) -> Duration {
+        // Pi saves the subscription token five minutes before its actual
+        // expiry, in addition to the common request validity window.
+        Duration::from_secs(5 * 60)
     }
 
     fn is_subscription(&self) -> Option<bool> {
@@ -977,12 +988,13 @@ impl OAuthProvider for GitHubCopilotOAuthProvider {
             //    the Copilot token the per-request bearer. The stored expiry
             //    is the real service expiry; the single five-minute
             //    near-expiry correction lives in `needs_refresh`.
-            let mut available_model_ids = catalog.available_model_ids;
-            for id in enabled_model_ids {
-                if !available_model_ids.contains(&id) {
-                    available_model_ids.push(id);
-                }
-            }
+            let mut seen = std::collections::HashSet::new();
+            let available_model_ids = catalog
+                .available_model_ids
+                .into_iter()
+                .chain(enabled_model_ids)
+                .filter(|id| seen.insert(id.clone()))
+                .collect();
             presenter.notify_success();
             Ok(OAuthCredential {
                 access: SecretString::new(copilot_token.into_boxed_str()),
@@ -994,6 +1006,7 @@ impl OAuthProvider for GitHubCopilotOAuthProvider {
                 scopes: None,
                 enterprise_domain: enterprise_domain.clone(),
                 available_model_ids: Some(available_model_ids),
+                available_classifier_model_ids: Some(catalog.classifier_model_ids.into()),
             })
         })
     }
@@ -1037,6 +1050,7 @@ impl OAuthProvider for GitHubCopilotOAuthProvider {
                 scopes: cred.scopes.clone(),
                 enterprise_domain: cred.enterprise_domain.clone(),
                 available_model_ids: Some(catalog.available_model_ids),
+                available_classifier_model_ids: Some(catalog.classifier_model_ids.into()),
             })
         })
     }

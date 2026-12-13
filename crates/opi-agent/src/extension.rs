@@ -61,6 +61,7 @@
 //! may occur between minor versions without a major version bump.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -73,7 +74,7 @@ use crate::event::AgentEvent;
 use crate::hooks::{
     AfterToolCallContext, AfterToolCallResult, AgentHooks, BeforeToolCallContext,
     BeforeToolCallResult, InitialTurnContext, PreparationCommit, PreparationEvidence,
-    PrepareNextTurnContext, ShouldStopAfterTurnContext,
+    PrepareNextTurnContext,
 };
 use crate::loop_types::{AgentError, NextTurnState};
 use crate::message::AgentMessage;
@@ -161,6 +162,53 @@ impl ExtensionCommand {
 // ---------------------------------------------------------------------------
 // Extension trait
 // ---------------------------------------------------------------------------
+
+/// Why the product host is closing an extension's session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SessionShutdownReason {
+    /// The host is exiting the session.
+    Quit,
+    /// The host is switching to an existing session.
+    Resume,
+    /// The host is switching to a fork of the outgoing session.
+    Fork,
+}
+
+/// The outgoing product session and, on replacement, the destination file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct SessionShutdownEvent {
+    /// What caused the session to close.
+    pub reason: SessionShutdownReason,
+    /// Outgoing persisted session ID, if this host has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Outgoing persisted session file, if this host has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_file: Option<PathBuf>,
+    /// Destination file for a successful switch or fork.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_session_file: Option<PathBuf>,
+}
+
+impl SessionShutdownEvent {
+    /// Describe the session being closed by a host.
+    pub fn new(
+        reason: SessionShutdownReason,
+        outgoing: Option<(String, PathBuf)>,
+        target_session_file: Option<PathBuf>,
+    ) -> Self {
+        let (session_id, session_file) = outgoing.unzip();
+        Self {
+            reason,
+            session_id,
+            session_file,
+            target_session_file,
+        }
+    }
+}
 
 /// Extension trait for registering lifecycle hooks, custom tools,
 /// custom commands, and scoped extension state.
@@ -258,6 +306,17 @@ pub trait Extension: Send + Sync {
 
     /// Called for every agent event.
     fn on_event(&self, _event: &AgentEvent) {}
+
+    /// Release extension-owned state for the outgoing product session.
+    ///
+    /// The product awaits this hook after active turns settle and before it
+    /// releases model resources. An error cannot veto session shutdown.
+    fn on_session_shutdown(
+        &self,
+        _event: &SessionShutdownEvent,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ExtensionError>> + Send + '_>> {
+        Box::pin(async { Ok(()) })
+    }
 
     /// Handle a custom command.
     ///
@@ -455,6 +514,20 @@ impl ExtensionRegistry {
         }
     }
 
+    /// Await every product session shutdown hook in registration order.
+    ///
+    /// Returns the number of failed handlers. Failure details stay inside the
+    /// extension boundary so hosts can report the count without exposing them.
+    pub async fn dispatch_session_shutdown(&self, event: &SessionShutdownEvent) -> usize {
+        let mut failures = 0;
+        for ext in self.extensions.iter() {
+            if ext.on_session_shutdown(event).await.is_err() {
+                failures += 1;
+            }
+        }
+        failures
+    }
+
     /// Dispatch a custom command to extensions in registration order.
     ///
     /// Returns the first `Some` response, or `None` if no extension handled
@@ -606,11 +679,13 @@ impl AgentHooks for CompositeHooks {
         })
     }
 
-    fn should_stop_after_turn(
-        &self,
-        ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        self.base.should_stop_after_turn(ctx)
+    fn finish_turn<'a>(
+        &'a self,
+        ctx: crate::hooks::FinishTurnContext<'a>,
+        signal: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<crate::hooks::TurnDecision, AgentError>> + Send + 'a>>
+    {
+        self.base.finish_turn(ctx, signal)
     }
 
     fn before_tool_call(

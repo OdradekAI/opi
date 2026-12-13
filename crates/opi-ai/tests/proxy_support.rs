@@ -124,6 +124,41 @@ fn builder_normalizes_empty_url_to_none() {
     );
 }
 
+#[tokio::test]
+async fn port_qualified_bypass_matches_only_the_selected_port() {
+    let origin = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("origin"))
+        .expect(1)
+        .mount(&origin)
+        .await;
+    let proxy = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("proxy"))
+        .expect(1)
+        .mount(&proxy)
+        .await;
+    let matching = origin.address().port();
+    let different = if matching == u16::MAX {
+        matching - 1
+    } else {
+        matching + 1
+    };
+    for (port, response) in [(matching, "origin"), (different, "proxy")] {
+        let client = HttpClientBuilder::new()
+            .proxy(ProxyConfig {
+                url: Some(proxy.uri()),
+                no_proxy: Some(format!("127.0.0.1:{port}")),
+            })
+            .build()
+            .unwrap();
+        let received = client.client().get(origin.uri()).send().await.unwrap();
+        assert_eq!(received.text().await.unwrap(), response);
+    }
+    origin.verify().await;
+    proxy.verify().await;
+}
+
 // ---------------------------------------------------------------------------
 // resolve_proxy — pure function tests
 // ---------------------------------------------------------------------------

@@ -99,7 +99,10 @@ async fn capture_opencode_chat(
     assert_eq!(sent.url.path(), request_path);
     assert_eq!(sent.headers["x-opencode-session"], "opencode-session");
     match wire {
-        WireApi::AnthropicMessages => assert_eq!(sent.headers["x-api-key"], "fixture-opencode"),
+        WireApi::AnthropicMessages => {
+            assert_eq!(sent.headers["x-api-key"], "fixture-opencode");
+            assert_eq!(sent.url.query(), Some("beta=true"));
+        }
         WireApi::GoogleGenerativeAi => {
             assert_eq!(sent.headers["x-goog-api-key"], "fixture-opencode");
             assert_eq!(sent.url.query(), Some("alt=sse"));
@@ -111,6 +114,182 @@ async fn capture_opencode_chat(
         assert_eq!(body["model"], id);
     }
     body
+}
+
+#[tokio::test]
+async fn builtin_opencode_header_options_protect_managed_fields_before_payload() {
+    use opi_ai::callbacks::RequestCallbacks;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let models = opencode_builtin_models();
+    let server = wiremock::MockServer::start().await;
+    for (id, wire, managed, base_suffix) in [
+        (
+            "claude-haiku-4-5",
+            WireApi::AnthropicMessages,
+            "X-API-KEY",
+            "",
+        ),
+        (
+            "beam-free",
+            WireApi::OpenAiCompletions,
+            "Authorization",
+            "/v1",
+        ),
+        (
+            "gemini-3.5-flash",
+            WireApi::GoogleGenerativeAi,
+            "X-Goog-Api-Key",
+            "/v1beta",
+        ),
+        ("gpt-5.4", WireApi::OpenAiResponses, "Authorization", "/v1"),
+    ] {
+        let mut model = models
+            .get_model("opencode", id)
+            .unwrap()
+            .with_base_url(format!("{}{base_suffix}", server.uri()));
+        model
+            .headers
+            .push(("Cookie".into(), Some("private-fixture-cookie".into())));
+        assert_eq!(model.wire_api, wire);
+        let record = opi_ai::ChatModelRecord::new("opencode", model);
+        for reserved in [managed, "Content-Length"] {
+            for in_transform in [false, true] {
+                let mut request = minimal_request(id);
+                request.session_id = Some("fixture-routing".into());
+                let calls = Arc::new(AtomicUsize::new(0));
+                let transforms = Arc::clone(&calls);
+                request.callbacks = RequestCallbacks::new().with_async_on_payload(|_| async {
+                    panic!("protected options must fail before payload")
+                });
+                request.callbacks = if in_transform {
+                    request
+                        .callbacks
+                        .with_chat_header_transform(move |mut headers| {
+                            transforms.fetch_add(1, Ordering::SeqCst);
+                            assert_eq!(
+                                headers,
+                                [("x-opencode-session".into(), Some("fixture-routing".into()))]
+                            );
+                            async move {
+                                headers.push((
+                                    reserved.into(),
+                                    Some("private-fixture-managed".into()),
+                                ));
+                                Ok(headers)
+                            }
+                        })
+                } else {
+                    request
+                        .callbacks
+                        .with_chat_headers(vec![(reserved.into(), None)])
+                };
+                let error = models
+                    .complete_simple(record.clone(), request, Default::default())
+                    .await
+                    .unwrap_err();
+                if in_transform {
+                    assert!(matches!(error.cause(), ProviderError::CallbackPhase(_)));
+                } else {
+                    assert!(matches!(error.cause(), ProviderError::RequestFailed(_)));
+                }
+                assert!(!error.cause().is_retryable());
+                assert_eq!(calls.load(Ordering::SeqCst), usize::from(in_transform));
+                let summary = error.cause().to_string();
+                assert!(summary.contains(reserved), "{summary}");
+                assert!(!summary.contains("private-fixture-managed"));
+            }
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn builtin_opencode_header_transform_freezes_across_prepared_retry() {
+    use opi_ai::callbacks::RequestCallbacks;
+    use opi_ai::retry::AcquisitionPolicy;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    for (id, wire, suffix) in [
+        ("claude-haiku-4-5", WireApi::AnthropicMessages, ""),
+        ("beam-free", WireApi::OpenAiCompletions, "/v1"),
+        ("gemini-3.5-flash", WireApi::GoogleGenerativeAi, "/v1beta"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503).insert_header("retry-after-ms", "1"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(node5_reply(wire), "text/event-stream"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut models = Models::new();
+        let mut overrides = BuiltinOverrides::default();
+        overrides
+            .base_urls
+            .insert("opencode".into(), format!("{}{suffix}", server.uri()));
+        register_builtin(
+            &mut models,
+            map_context(&[("OPENCODE_API_KEY", "retry-key")]),
+            Arc::new(opi_ai::http::HttpClient::new()),
+            &overrides,
+        )
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let spec = format!("opencode:{id}");
+        let mut request = minimal_request(&spec);
+        request.session_id = Some("retry-session".into());
+        request.callbacks = RequestCallbacks::new().with_chat_header_transform(move |options| {
+            let attempt = counted.fetch_add(1, Ordering::SeqCst) + 1;
+            async move {
+                assert_eq!(
+                    options,
+                    [("x-opencode-session".into(), Some("retry-session".into()))]
+                );
+                Ok(vec![(
+                    "X-Fixture-Transform".into(),
+                    Some(attempt.to_string()),
+                )])
+            }
+        });
+        let mut policy = AcquisitionPolicy::with_max_retries(1);
+        policy.jitter_seed = Some(0);
+        let prepared = models
+            .prepare_call_with_policy(&spec, request, policy)
+            .await
+            .unwrap();
+        let failure = drain_to_completion(prepared.start_attempt().unwrap())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(failure.cause(), ProviderError::ProviderSide(_)),
+            "{wire}: {}",
+            failure.cause()
+        );
+        let admission = prepared.retry_admission().expect("one admitted 503 retry");
+        tokio::time::sleep(std::time::Duration::from_millis(admission.delay_ms.max(1))).await;
+        let result = drain_to_completion(prepared.start_attempt().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(assistant_text(&result), "hi");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].body, requests[1].body);
+        for sent in requests {
+            assert_eq!(sent.headers["x-opencode-session"], "retry-session");
+            assert_eq!(sent.headers["x-fixture-transform"], "1");
+        }
+        server.verify().await;
+    }
 }
 
 #[test]
@@ -136,7 +315,7 @@ fn builtin_opencode_zen_retires_models_removed_from_the_catalog() {
         );
         assert!(models.get_model("opencode", id).is_none(), "{id}");
     }
-    assert_eq!(models.get_models(Some("opencode")).len(), 79);
+    assert_eq!(models.get_models(Some("opencode")).len(), 82);
 }
 
 #[tokio::test]
@@ -181,9 +360,9 @@ async fn builtin_opencode_zen_dispatches_published_routes_and_efforts() {
             None,
         ),
         (
-            "gemini-3.1-pro",
+            "gemini-4-carbon",
             WireApi::GoogleGenerativeAi,
-            "/inference/google/v1beta/models/gemini-3.1-pro:streamGenerateContent",
+            "/inference/google/v1beta/models/gemini-4-carbon:streamGenerateContent",
             ThinkingLevel::None,
             None,
         ),
@@ -266,7 +445,7 @@ fn builtin_opencode_go_retires_models_removed_from_the_catalog() {
         assert!(models.get_model("opencode-go", id).is_none(), "{id}");
         assert!(listed.iter().all(|record| record.id() != id), "{id}");
     }
-    assert_eq!(listed.len(), 30);
+    assert_eq!(listed.len(), 31);
 
     let kimi = models.get_model("opencode-go", "kimi-k3").unwrap();
     assert_eq!(kimi.pricing.unwrap().base.cache_write_cost_per_mtok, 3.0);

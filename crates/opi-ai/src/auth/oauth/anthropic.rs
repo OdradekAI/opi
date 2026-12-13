@@ -18,7 +18,7 @@ use crate::auth::oauth::{
 use crate::auth::{
     BoxAuthFuture, LoginPresenter, OAuthCredential, OAuthLoginMethod, OAuthProvider,
 };
-use crate::provider::ProviderError;
+use crate::provider::{ProviderError, ProviderErrorSummary};
 
 /// Production authorization endpoint (pi `AUTHORIZE_URL`).
 pub const ANTHROPIC_AUTHORIZE_URL: &str = "https://claude.ai/oauth/authorize";
@@ -160,8 +160,9 @@ impl OAuthProvider for AnthropicOAuthProvider {
                         provider_id: "anthropic".to_owned(),
                     });
                 }
-                method = presenter
-                    .select_login_method("anthropic", &methods, OAuthLoginMethod::Browser) => method?,
+                method = async {
+                    presenter.select_login_method("anthropic", &methods, OAuthLoginMethod::Browser).await
+                } => method?,
                 _ = budget.elapsed() => {
                     if let Err(error) = presenter.cancel_manual_code().await {
                         presenter.notify_failure("manual code cleanup failed");
@@ -286,10 +287,24 @@ async fn run_copy_code_login<'a>(
         }
     };
     let (code, sent_state) = parse_copy_code_paste(&pasted, &state)?;
-    super::exchange_authorization_code(config, &code, &sent_state, &redirect_uri, &verifier, budget)
-        .await
-        .inspect(|_| presenter.notify_success())
-        .inspect_err(|_| presenter.notify_failure("token exchange failed"))
+    let exchange = super::exchange_authorization_code(
+        config,
+        &code,
+        &sent_state,
+        &redirect_uri,
+        &verifier,
+        budget,
+    );
+    tokio::select! {
+        biased;
+        cancelled = cancellation.as_mut() => {
+            cancelled?;
+            Err(super::login_cancelled(presenter, config.provider_id))
+        }
+        result = exchange => result
+            .inspect(|_| presenter.notify_success())
+            .inspect_err(|_| presenter.notify_failure("token exchange failed")),
+    }
 }
 
 /// Parse a copy-code paste: a redirect URL, `code#state`, `code=...&state=`,
@@ -301,7 +316,9 @@ fn parse_copy_code_paste(
 ) -> Result<(String, String), ProviderError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err(provider_config_error("oauth redirect missing code"));
+        return Err(ProviderError::Config(
+            ProviderErrorSummary::attested_static("Missing authorization code"),
+        ));
     }
     let is_url = trimmed
         .get(..8)

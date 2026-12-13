@@ -1,0 +1,126 @@
+{
+  "prompts": {
+    "basic": [{"role":"user","content":"hello","timestamp":11}],
+    "unicode": [{"role":"user","content":"我😀🇨🇳","timestamp":11}],
+    "prefix": [{"role":"user","content":"abcd🎯long","timestamp":11}],
+    "extension": [{"role":"user","content":"abcd🎯longer text","timestamp":11}],
+    "edit": [{"role":"user","content":"abcd🎲other","timestamp":11}],
+    "empty": [],
+    "complex": [
+      {"role":"system","content":"system","sections":{"head":"section","gone":null},"toolsAdded":[{"name":"echo","description":"echo it","parameters":{"type":"object","properties":{"text":{"type":"string"}}}}],"timestamp":1},
+      {"role":"user","content":[{"type":"text","text":"hi💬"},{"type":"image","mimeType":"image/png","data":"YWJjZGVmZw=="}],"timestamp":2},
+      {"role":"assistant","content":[{"type":"thinking","thinking":"plan"},{"type":"toolCall","id":"call0","name":"echo","arguments":{"text":"hello"}}],"timestamp":3},
+      {"role":"toolResult","toolCallId":"call0","toolName":"echo","content":[{"type":"text","text":"result"},{"type":"image","mimeType":"image/png","data":"YWJj"}],"isError":true,"timestamp":4},
+      {"role":"system","content":"later","toolsRemoved":[{"name":"echo"}],"toolsAdded":[{"name":"second","description":"","parameters":{"type":"object"}}],"timestamp":5}
+    ]
+  },
+  "groups": [
+    {
+      "id":"defaults-and-queue",
+      "actions":[
+        {"set":[{"text":"discarded"}]},
+        {"set":[{"text":"first"},{"text":"second","stop":"length"}]},
+        {"append":[{"text":"third","responseId":"explicit-id","timestamp":1234}]},
+        {"id":"first"},
+        {"id":"second","mode":"native"},
+        {"id":"third","mode":"direct"},
+        {"id":"empty-queue","session":"exhausted"},
+        {"append":[{"text":"recovered"}]},
+        {"id":"keeps-exhausted-cache","session":"exhausted"}
+      ]
+    },
+    {
+      "id":"catalog-and-options",
+      "api":"  faux-sdk:custom  ","provider":"script-lab",
+      "models":[
+        {"id":"fast","name":"Fast","images":false,"contextWindow":99999,"maxTokens":4096},
+        {"id":"reasoner","reasoning":true,"inputLimits":{"image":{"maxWidth":64}},"cost":[1.25,2.5,0.125,0.5]}
+      ],
+      "fixed":2,
+      "actions":[
+        {"set":[{"factory":"observe"},{"factory":"observe"},{"factory":"error"},{"factory":"observe"},{"text":"following"}]},
+        {"id":"fast-simple","model":"fast","maxTokens":2,"temperature":0.25},
+        {"id":"reasoner-native","model":"reasoner","mode":"native","prompt":"complex","reasoning":"high","session":"combined","retention":"long","maxTokens":3},
+        {"id":"factory-reject"},
+        {"id":"callback-reject","callbackError":true},
+        {"id":"next-after-failure"}
+      ]
+    },
+    {
+      "id":"blocks-and-terminals",
+      "fixed":1,
+      "actions":[
+        {"set":[
+          {"content":[{"type":"thinking","thinking":"abcdefg"},{"type":"text","text":""},{"type":"toolCall","name":"echo","id":"fixed","arguments":{"text":"hello"}},{"type":"toolCall","name":"next","id":"fixed-2","arguments":{"3":3,"2":2,"key":1}}],"stop":"toolUse"},
+          {"text":"partial","stop":"pending"},
+          {"text":"failure","stop":"error","error":"scripted assistant failure","responseId":"script-error"},
+          {"text":"aborted","stop":"aborted","error":"scripted assistant abort"},
+          {"content":[]}
+        ]},
+        {"id":"thinking-empty-text-tools","prompt":"complex"},
+        {"id":"invalid-pending"},
+        {"id":"explicit-error"},
+        {"id":"explicit-abort"},
+        {"id":"no-blocks","prompt":"empty"}
+      ]
+    },
+    {
+      "id":"session-usage",
+      "fixed":2,
+      "actions":[
+        {"set":[{"text":"我😀🇨🇳"},{"text":"w"},{"text":"e"},{"text":"d"},{"text":"e"},{"text":"s"},{"text":"a"},{"text":"z"},{"text":"full"}]},
+        {"id":"unicode","prompt":"unicode"},
+        {"id":"write","prompt":"prefix","session":"first"},
+        {"id":"extend","prompt":"extension","session":"first"},
+        {"id":"disabled","prompt":"edit","session":"first","retention":"none"},
+        {"id":"restore","prompt":"extension","session":"first"},
+        {"id":"separate-session","prompt":"edit","session":"second"},
+        {"id":"changed-partial-prefix","prompt":"edit","session":"first"},
+        {"id":"empty-session","prompt":"complex","session":""},
+        {"id":"complex-history","prompt":"complex"}
+      ]
+    },
+    {
+      "id":"paced-cancellation",
+      "fixed":1,
+      "rate":20,
+      "actions":[
+        {"set":[
+          {"text":"1234567890"},
+          {"content":[{"type":"thinking","thinking":"abcdefghi"}]},
+          {"content":[{"type":"toolCall","name":"echo","id":"cut","arguments":{"value":"longer"}}],"stop":"toolUse"},
+          {"text":"after"}
+        ]},
+        {"id":"cancel-before-dispatch","abort":"pre"},
+        {"id":"cancel-text","abort":"text_delta"},
+        {"id":"cancel-thinking","abort":"thinking_delta","mode":"native"},
+        {"id":"cancel-tool","abort":"toolcall_delta","mode":"direct"},
+        {"id":"after-cancel"}
+      ]
+    },
+    {
+      "id":"deferred",
+      "fixed":2,
+      "pendingFetches":1,
+      "pollAfterMs":25,
+      "actions":[
+        {"set":[{"factory":"observe"},{"factory":"error"},{"factory":"observe"}]},
+        {"id":"submit-pre-cancel","op":"submit","abort":"pre"},
+        {"id":"submit","op":"submit","save":"ready","prompt":"complex","session":"deferred","maxTokens":7},
+        {"id":"pending","op":"fetch","use":"ready","waitMs":0},
+        {"id":"ready","op":"fetch","use":"ready","waitMs":900},
+        {"id":"redeem-again","op":"fetch","use":"ready"},
+        {"id":"submit-failure","op":"submit","save":"fail"},
+        {"id":"failure-pending","op":"fetch","use":"fail"},
+        {"id":"failure-ready","op":"fetch","use":"fail"},
+        {"id":"failure-replayed","op":"fetch","use":"fail"},
+        {"id":"submit-cancel","op":"submit","save":"cancel"},
+        {"id":"local-cancel","op":"fetch","use":"cancel","abort":"pre"},
+        {"id":"pending-after-local-cancel","op":"fetch","use":"cancel"},
+        {"id":"remote-cancel","op":"cancel","use":"cancel"},
+        {"id":"cancelled-handle","op":"fetch","use":"cancel"},
+        {"id":"unknown-job","op":"fetch","use":"ready","badId":true}
+      ]
+    }
+  ]
+}

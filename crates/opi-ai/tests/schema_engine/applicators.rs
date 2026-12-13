@@ -1,5 +1,6 @@
 //! Branch selection and propagation of evaluated properties and items.
 
+use opi_ai::schema::compile;
 use serde_json::json;
 
 use super::fixtures::valid;
@@ -131,4 +132,98 @@ fn ref_targets_merge_evaluated_facts_on_success() {
     });
     assert!(valid(schema.clone(), json!({"a": 1})));
     assert!(!valid(schema, json!({"a": 1, "b": 2})));
+}
+
+#[test]
+fn unevaluated_children_keep_annotations_at_their_own_locations() {
+    for (declaration, instance, path) in [
+        (
+            json!({"unevaluatedProperties": {
+                "type": "object", "properties": {"b": true}, "required": ["b"]
+            }}),
+            serde_json::from_str(r#"{"a":{"b":1},"b":"uncovered"}"#).unwrap(),
+            "/b",
+        ),
+        (
+            json!({"unevaluatedItems": {"type": "array", "prefixItems": [true, true]}}),
+            json!([[1, 2], "uncovered"]),
+            "/1",
+        ),
+    ] {
+        let schema = compile(declaration).unwrap();
+        assert!(!schema.check(&instance).unwrap());
+        let errors = schema.errors(&instance).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].instance_path, path);
+        assert_eq!(errors[0].keyword, "type");
+    }
+}
+
+#[test]
+fn contains_only_covers_matching_outer_indices() {
+    let mut declaration = json!({
+        "contains": {"type": "array", "prefixItems": [true, true]},
+        "unevaluatedItems": false,
+    });
+    for bounded in [false, true] {
+        if bounded {
+            declaration["minContains"] = json!(0);
+            declaration["maxContains"] = json!(2);
+        }
+        let schema = compile(declaration.clone()).unwrap();
+        assert!(schema.check(&json!([[1, 2], [3]])).unwrap());
+        let invalid = json!([[1, 2], "uncovered"]);
+        assert!(!schema.check(&invalid).unwrap());
+        let errors = schema.errors(&invalid).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].instance_path, "/1");
+        assert_eq!(errors[0].keyword, "unevaluatedItems");
+    }
+}
+
+#[test]
+fn in_place_unevaluated_starts_locally_then_exports_on_success() {
+    let schema = compile(json!({
+        "properties": {"outside": true},
+        "if": {"properties": {"flag": {"const": true}}, "required": ["flag"]},
+        "then": {"properties": {"flag": true, "inner": true}, "unevaluatedProperties": false},
+        "else": {"properties": {"flag": true, "inner": true}, "unevaluatedProperties": false},
+        "unevaluatedProperties": false,
+    }))
+    .unwrap();
+    for flag in [false, true] {
+        assert!(schema.check(&json!({"flag": flag, "inner": 1})).unwrap());
+        let invalid = json!({"flag": flag, "outside": 1});
+        assert!(!schema.check(&invalid).unwrap());
+        let errors = schema.errors(&invalid).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].instance_path, "/outside");
+        assert_eq!(errors[0].keyword, "unevaluatedProperties");
+    }
+}
+
+#[test]
+fn legacy_dependencies_assert_without_exporting_annotations() {
+    for (keyword, expected) in [("dependencies", false), ("dependentSchemas", true)] {
+        let schema = compile(json!({
+            "properties": {"trigger": true},
+            (keyword): {"trigger": {"properties": {"added": {"type": "integer"}}}},
+            "unevaluatedProperties": false,
+        }))
+        .unwrap();
+        let valid_type = json!({"trigger": true, "added": 1});
+        assert_eq!(schema.check(&valid_type).unwrap(), expected);
+        if !expected {
+            let errors = schema.errors(&valid_type).unwrap();
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].instance_path, "/added");
+            assert_eq!(errors[0].keyword, "unevaluatedProperties");
+        }
+        let wrong_type = json!({"trigger": true, "added": "x"});
+        assert!(!schema.check(&wrong_type).unwrap());
+        let errors = schema.errors(&wrong_type).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].instance_path, "/added");
+        assert_eq!(errors[0].keyword, "type");
+    }
 }

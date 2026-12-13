@@ -54,15 +54,13 @@ impl SmithyErrorClass {
     }
 }
 
-/// Classify a structured service failure (HTTP status plus the wire error
-/// name from `x-amzn-errortype`) exactly as the source does.
+/// Classify a structured service failure from its HTTP status and wire name.
 pub fn classify_service_failure(status: u16, name: Option<&str>) -> SmithyErrorClass {
-    let name = name.map(str::trim).filter(|name| !name.is_empty());
-    if status == 429 || name.is_some_and(|name| THROTTLING_ERROR_CODES.contains(&name)) {
+    let named_class = name.map(str::trim).and_then(classify_smithy_error_name);
+    if status == 429 || named_class == Some(SmithyErrorClass::Throttling) {
         return SmithyErrorClass::Throttling;
     }
-    if name.is_some_and(|name| BEDROCK_RETRYABLE_TRAIT_NAMES.contains(&name))
-        || name.is_some_and(|name| TRANSIENT_ERROR_CODES.contains(&name))
+    if named_class == Some(SmithyErrorClass::Transient)
         || TRANSIENT_ERROR_STATUS_CODES.contains(&status)
     {
         return SmithyErrorClass::Transient;
@@ -71,4 +69,14 @@ pub fn classify_service_failure(status: u16, name: Option<&str>) -> SmithyErrorC
         return SmithyErrorClass::ServerError;
     }
     SmithyErrorClass::ClientError
+}
+
+pub(crate) fn classify_smithy_error_name(name: &str) -> Option<SmithyErrorClass> {
+    if THROTTLING_ERROR_CODES.contains(&name) {
+        return Some(SmithyErrorClass::Throttling);
+    }
+    if BEDROCK_RETRYABLE_TRAIT_NAMES.contains(&name) || TRANSIENT_ERROR_CODES.contains(&name) {
+        return Some(SmithyErrorClass::Transient);
+    }
+    None
 }

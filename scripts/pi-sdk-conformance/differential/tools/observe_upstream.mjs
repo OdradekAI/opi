@@ -15,6 +15,12 @@ const value = (name) => {
   return args[index + 1];
 };
 const snapshot = resolve(value('--snapshot'));
+const releaseConsumer = args.includes('--published')
+  ? pathToFileURL(join(snapshot, '..', 'lifecycle-differential-consumer.mjs'))
+  : undefined;
+const loadSdkEntry = (specifier, artifact) => import(releaseConsumer
+  ? import.meta.resolve(specifier, releaseConsumer)
+  : pathToFileURL(join(snapshot, artifact)).href);
 const sourcePaths = ['packages/ai/src/utils/event-stream.ts', 'packages/ai/src/api/lazy.ts'];
 const checkpoint = () => new Promise((done) => setImmediate(done));
 const deferred = () => {
@@ -46,6 +52,9 @@ const resultAttributeWriteFailure = 'models-result-attribute-write-failure';
 const resultAttributeWriteError = 'controlled-result-attribute-write-failure';
 const firstChunkWriteFailure = 'models-first-chunk-event-write-failure';
 const firstChunkWriteError = 'controlled-first-chunk-event-write-failure';
+const modelErrorFirstChunk = 'models-error-first-chunk-event-write-failure';
+const modelErrorResultAttributes = 'models-error-result-attribute-write-failure';
+const modelErrorCases = [modelErrorFirstChunk, modelErrorResultAttributes];
 const histogramCreationFailure = 'models-request-duration-histogram-creation-failure';
 const histogramCreationError = 'controlled-request-duration-histogram-creation-failure';
 const requestSpanStartFailure = 'models-request-span-start-failure';
@@ -84,13 +93,12 @@ const probeModel = (provider) => ({
 });
 
 async function probeModels() {
-  // This is the artifact behind the package's public ./models export.
-  const { createModels } = await import(pathToFileURL(join(snapshot, 'packages/ai/dist/models.js')).href);
+  const { createModels } = await loadSdkEntry('@earendil-works/pi-ai/models', 'packages/ai/dist/models.js');
   return createModels();
 }
 
 async function probeRecorder() {
-  const { InMemoryTelemetryContext } = await import(pathToFileURL(join(snapshot, 'packages/telemetry/dist/index.js')).href);
+  const { InMemoryTelemetryContext } = await loadSdkEntry('@earendil-works/pi-telemetry', 'packages/telemetry/dist/index.js');
   return new InMemoryTelemetryContext();
 }
 
@@ -123,7 +131,7 @@ async function waitAtGateOrAbort(gate, signal) {
   }
 }
 
-function gatedSource(partial, final, eofGate, getAbortSignal) {
+function gatedSource(partial, final, eofGate, getAbortSignal, textDelta) {
   const gate = deferred(), reached = deferred(), finished = deferred();
   const returned = deferred();
   const counters = { iterators: 0, sourceReturn: 0, sourceTerminal: 0 };
@@ -151,8 +159,13 @@ function gatedSource(partial, final, eofGate, getAbortSignal) {
           } else {
             await gate.promise;
           }
+          if (textDelta !== undefined) {
+            yield { type: 'text_delta', contentIndex: 0, delta: textDelta,
+              partial: { ...final, stopReason: 'pending', errorMessage: undefined } };
+          }
           counters.sourceTerminal++;
-          yield { type: 'done', reason: 'stop', message: final };
+          if (final.stopReason === 'error') yield { type: 'error', reason: 'error', error: final };
+          else yield { type: 'done', reason: 'stop', message: final };
           if (eofGate) {
             eofGate.reached.resolve();
             await eofGate.release.promise;
@@ -185,11 +198,12 @@ function gatedSource(partial, final, eofGate, getAbortSignal) {
     get sourceEof() { return sourceEof; }, get abortedTerminals() { return abortedTerminals; } };
 }
 
-function controlledModel(collection, eofGate, emitStart = true) {
+function controlledModel(collection, eofGate, emitStart = true, modelError) {
   const model = probeModel('lifecycle-differential');
-  const final = { ...message(), api: model.api, provider: model.provider, model: model.id };
+  const final = { ...message(modelError?.delta), api: model.api, provider: model.provider, model: model.id };
   const partial = emitStart ? { ...final, content: [], stopReason: 'pending' } : null;
-  const gated = gatedSource(partial, final, eofGate);
+  if (modelError) Object.assign(final, { stopReason: 'error', errorMessage: modelError.message });
+  const gated = gatedSource(partial, final, eofGate, undefined, modelError?.delta);
   const { source, counters, cleanup } = gated;
   let dispatchCalls = 0;
   const dispatch = (requestModel) => {
@@ -490,6 +504,88 @@ async function observeModelsFirstChunkFailure(record) {
       });
     });
   });
+}
+
+async function observeModelError(caseId) {
+  const collection = await probeModels();
+  const recorder = await probeRecorder();
+  const atFirstChunk = caseId === modelErrorFirstChunk;
+  const marker = atFirstChunk ? firstChunkWriteError : resultAttributeWriteError;
+  const modelError = { message: 'authentication failed: controlled model failure', delta: 'controlled partial' };
+  const fixture = controlledModel(collection, undefined, true, modelError);
+  const sample = () => fixture.sourceSnapshot(true);
+  const attempts = [];
+  let trace;
+  await observeHostRejections(async (hostErrors) => {
+    await recorder.startSpan({ name: 'lifecycle-probe' }, async (parent) => {
+      const startSpan = parent.startSpan.bind(parent);
+      parent.startSpan = (options, callback) => startSpan(options, (span) => {
+        if (options.name === 'pi.ai.request') {
+          if (atFirstChunk) {
+            const addEvent = span.addEvent.bind(span);
+            span.addEvent = (event, attributes) => {
+              if (event === 'pi.ai.first_chunk') {
+                attempts.push({ event, observed: sample() });
+                if (attempts.length === 1) throw new Error(marker);
+              }
+              return addEvent(event, attributes);
+            };
+          } else {
+            const setAttributes = span.setAttributes.bind(span);
+            span.setAttributes = (attributes) => {
+              if (Object.hasOwn(attributes, 'usage.input')) {
+                attempts.push({ stop: attributes.stop, observed: sample() });
+                if (attempts.length === 1) throw new Error(marker);
+              }
+              return setAttributes(attributes);
+            };
+          }
+        }
+        return callback(span);
+      });
+      const call = fixture.start(parent);
+      const iterator = call[Symbol.asyncIterator]();
+      const first = await iterator.next();
+      assert.equal(first.value.type, 'start');
+      await Promise.race([fixture.reached.promise, fixture.returned.promise]);
+      const held = sample();
+      assert.equal(held.terminal_count, 0);
+      fixture.gate.resolve();
+      const events = [first.value.type];
+      const textDeltas = [];
+      let terminal;
+      for (let item = await iterator.next(); !item.done; item = await iterator.next()) {
+        events.push(item.value.type);
+        if (item.value.type === 'text_delta') textDeltas.push(item.value.delta);
+        else if (item.value.type === 'error') {
+          assert.equal(terminal, undefined, 'the caller observes one terminal');
+          terminal = item.value.error;
+        } else assert.fail(`unexpected public event ${item.value.type}`);
+      }
+      assert.ok(terminal);
+      const result = await call.result();
+      assert.equal(result, terminal);
+      await Promise.race([fixture.finished.promise, fixture.returned.promise]);
+      await checkpoint();
+      const after = sample();
+      assert.equal(after.dispatch_calls, 1);
+      assert.equal(after.source_finally_calls, 1);
+      assert.equal(attempts.length, 1);
+      trace = {
+        schemaVersion: 1, runtime: 'pi', scenario: caseId,
+        provider: result.provider, model: result.model, model_error: modelError.message,
+        fault: { marker, attempts, host_errors: hostErrors },
+        public: {
+          events, text_deltas: textDeltas, eof: true, result_delivery: 'fulfilled-message',
+          cause: null, stop: result.stopReason, error: result.errorMessage,
+          partial_text: result.content.filter(({ type }) => type === 'text').map(({ text }) => text).join('\n'),
+        },
+        source: { held, after },
+        request_spans: requestSpans(recorder, true),
+      };
+    });
+  });
+  return trace;
 }
 
 async function observeModelsHistogramCreationFailure(record) {
@@ -1207,6 +1303,7 @@ async function observeDeferredHandleChecks(caseId, record) {
 }
 
 async function observe(caseId) {
+  if (modelErrorCases.includes(caseId)) return observeModelError(caseId);
   const trace = [];
   const record = (step, data) => trace.push({ step, ...structuredClone(data) });
   if (modelsLifecycleCases.includes(caseId)) {
@@ -1364,7 +1461,8 @@ async function observe(caseId) {
 
 if (args.includes('--case')) {
   const caseId = value('--case');
-  if (!cases.includes(caseId) && !modelsLifecycleCases.includes(caseId) && !modelsSetupCases.includes(caseId)) {
+  if (!cases.includes(caseId) && !modelsLifecycleCases.includes(caseId) && !modelsSetupCases.includes(caseId)
+    && !modelErrorCases.includes(caseId)) {
     process.stderr.write(`Unknown case: ${caseId}\n`);
     process.exitCode = 1;
   } else {

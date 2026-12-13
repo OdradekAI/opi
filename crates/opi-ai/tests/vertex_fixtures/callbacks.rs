@@ -4,13 +4,13 @@ use super::fixtures::*;
 use super::*;
 
 // ---------------------------------------------------------------------------
-// Functional Vertex callbacks: payload/raw supported, response unsupported.
+// Functional Vertex callbacks cover payload, raw events and failed statuses.
 // ---------------------------------------------------------------------------
 
 use opi_ai::callbacks::RequestCallbacks;
 
 #[tokio::test]
-async fn vertex_response_observer_unsupported_but_payload_callback_flows() {
+async fn vertex_payload_and_failed_status_callbacks_flow() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(wiremock::matchers::body_partial_json(
@@ -26,8 +26,8 @@ async fn vertex_response_observer_unsupported_but_payload_callback_flows() {
         .await;
     let observer_server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(0)
+        .respond_with(ResponseTemplate::new(403).insert_header("x-test-peer", "vertex"))
+        .expect(1)
         .mount(&observer_server)
         .await;
 
@@ -60,31 +60,36 @@ async fn vertex_response_observer_unsupported_but_payload_callback_flows() {
     );
     server.verify().await;
 
-    // HTTP response observers are explicitly unsupported on Google wires.
     let observer_provider = VertexProvider::new(
         "my-project".into(),
         "us-central1".into(),
         Some(observer_server.uri()),
     );
     let mut observer_request = lifecycle_text_request();
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = seen.clone();
     observer_request.callbacks =
-        RequestCallbacks::new().with_on_response(std::sync::Arc::new(|_status, _headers| Ok(())));
+        RequestCallbacks::new().with_on_response(std::sync::Arc::new(move |status, headers| {
+            assert_eq!(status, 403);
+            assert!(headers.is_empty());
+            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }));
     let mut stream = observer_provider.stream_prepared(observer_request.clone(), auth);
     let error = stream
         .next()
         .await
-        .expect("one refusal")
-        .expect_err("vertex rejects response observers before dispatch");
-    let ProviderError::UnsupportedCapability(summary) =
-        accepted_failure_cause(&error, &observer_request)
-    else {
-        panic!("expected exact response-observer cause: {error:?}");
-    };
-    assert_eq!(
-        summary.as_str(),
-        "Google wires do not support response callbacks"
+        .expect("one rejection")
+        .expect_err("the peer denied the request");
+    assert!(matches!(
+        accepted_failure_cause(&error, &observer_request),
+        ProviderError::AuthFailed(_)
+    ));
+    assert!(
+        stream.next().await.is_none(),
+        "HTTP rejection must be terminal"
     );
-    assert!(stream.next().await.is_none(), "refusal must be terminal");
+    assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
     observer_server.verify().await;
 }
 
@@ -122,7 +127,9 @@ async fn vertex_async_raw_observer_sees_wire_fields_before_normalization() {
     let mut done = false;
     while let Some(item) = stream.next().await {
         let event = item.expect("Vertex raw observer is supported");
-        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+        if !matches!(event, AssistantStreamEvent::Start { .. }) {
+            assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
         done |= matches!(event, AssistantStreamEvent::Done { .. });
     }
     assert!(done);

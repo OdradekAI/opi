@@ -67,6 +67,7 @@ fn assistant_content_text_never_exposes_thinking_or_tool_calls() {
                 id: "call_1".to_string(),
                 name: "probe".to_string(),
                 arguments: "{\"secret\": true}".to_string(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },

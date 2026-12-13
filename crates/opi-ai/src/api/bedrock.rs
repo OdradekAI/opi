@@ -14,6 +14,7 @@ use secrecy::{ExposeSecret, SecretString};
 use tokio_util::sync::CancellationToken;
 
 use crate::api::shared::headers::ProviderHeaders;
+use crate::api::strict_tool_limits;
 use crate::auth::aws::sigv4::{self, AwsCredentials, sign_request};
 use crate::constrained_sampling::{ConstrainedSampling, StrictPreference};
 use crate::message::{AssistantContent, AssistantMessage, ToolCall};
@@ -81,8 +82,15 @@ impl BedrockWireAdapter {
         &self,
         request: &Request,
     ) -> Result<serde_json::Value, crate::provider::ProviderError> {
+        let disable_preferred_strict =
+            strict_tool_limits::has_exceeded(request.session_id.as_deref());
         self.provider
-            .build_converse_payload(request, None, self.native_options.as_ref(), false)
+            .build_converse_payload(
+                request,
+                None,
+                self.native_options.as_ref(),
+                disable_preferred_strict,
+            )
             .map(|payload| payload.body)
     }
 }
@@ -96,12 +104,14 @@ impl BedrockRouteContext {
 }
 
 impl BedrockRouteContext {
-    /// Build the Converse API request body.
+    /// Build the Converse API request body using the current session preference.
     pub fn build_converse_body(
         &self,
         request: &Request,
     ) -> Result<serde_json::Value, crate::provider::ProviderError> {
-        self.build_converse_payload(request, None, None, false)
+        let disable_preferred_strict =
+            strict_tool_limits::has_exceeded(request.session_id.as_deref());
+        self.build_converse_payload(request, None, None, disable_preferred_strict)
             .map(|payload| payload.body)
     }
 
@@ -132,18 +142,10 @@ impl BedrockRouteContext {
             .unwrap_or_default();
         let current_tools = crate::transcript::get_current_tools(transcript.messages());
         let model = self.models.iter().find(|model| model.id == model_id);
-        // Task 20.11/20.42 (AIR-040, fail-closed): a require intent on a
-        // wire without strict projection fails typed before dispatch. The
-        // compat flag carries pi `supportsStrictMode` per record.
+        // This model may advertise strict tool sampling.
         let supports_strict = model
             .and_then(|model| model.compat.as_bedrock_converse_stream())
             .is_some_and(|compat| compat.supports_strict_tools);
-        crate::constrained_sampling::assert_supported_constraints(&current_tools, supports_strict)
-            .map_err(|error| {
-                crate::provider::ProviderError::Config(
-                    crate::provider::ProviderErrorSummary::sanitized(error.detail()),
-                )
-            })?;
 
         // Canonical replay projection (task 20.7) before body building.
         let replay = &projection.replay;
@@ -180,7 +182,12 @@ impl BedrockRouteContext {
         }
 
         let mut inference_config = serde_json::json!({});
-        if let Some(max_tokens) = request.max_tokens {
+        let max_tokens = request.max_tokens.or_else(|| {
+            model
+                .filter(|_| is_claude)
+                .map(|model| model.capabilities.max_output_tokens)
+        });
+        if let Some(max_tokens) = max_tokens {
             inference_config["maxTokens"] = serde_json::Value::Number(max_tokens.into());
         }
         if let Some(temp) = request.temperature
@@ -200,7 +207,9 @@ impl BedrockRouteContext {
         body["inferenceConfig"] = inference_config;
 
         let mut has_preferred_strict_tools = false;
-        if !current_tools.is_empty() {
+        let tool_choice = native_options.and_then(|options| options.tool_choice.as_ref());
+        // Disabled tools contribute no declaration and need no strict projection.
+        if !current_tools.is_empty() && tool_choice != Some(&BedrockToolChoice::None_) {
             let tools = current_tools
                 .iter()
                 .map(|tool| {
@@ -245,23 +254,16 @@ impl BedrockRouteContext {
                     Ok(spec)
                 })
                 .collect::<Result<Vec<_>, crate::provider::ProviderError>>()?;
-            // Pi drops the whole toolConfig for `none`: the tools ride no
-            // other member, so the request goes out without them.
-            let tool_choice = native_options.and_then(|o| o.tool_choice.clone());
-            if tool_choice != Some(BedrockToolChoice::None_) {
-                let mut config = serde_json::json!({ "tools": tools });
-                if let Some(choice) = tool_choice {
-                    config["toolChoice"] = match choice {
-                        BedrockToolChoice::Auto => serde_json::json!({"auto": {}}),
-                        BedrockToolChoice::Any => serde_json::json!({"any": {}}),
-                        BedrockToolChoice::None_ => unreachable!("excluded above"),
-                        BedrockToolChoice::Named(name) => {
-                            serde_json::json!({"tool": {"name": name}})
-                        }
-                    };
-                }
-                body["toolConfig"] = config;
+            let mut config = serde_json::json!({ "tools": tools });
+            if let Some(choice) = tool_choice {
+                config["toolChoice"] = match choice {
+                    BedrockToolChoice::Auto => serde_json::json!({"auto": {}}),
+                    BedrockToolChoice::Any => serde_json::json!({"any": {}}),
+                    BedrockToolChoice::None_ => unreachable!("excluded above"),
+                    BedrockToolChoice::Named(name) => serde_json::json!({"tool": {"name": name}}),
+                };
             }
+            body["toolConfig"] = config;
         }
 
         // Reasoning fields (task 20.42, pi `buildAdditionalModelRequestFields`):
@@ -293,12 +295,10 @@ impl BedrockRouteContext {
 
         // requestMetadata rides verbatim (annex row 51): the consumption
         // path forwards pairs without local preflight validation.
-        if let Some(metadata) = native
-            .filter(|_| !simple)
-            .map(|options| &options.request_metadata)
-            && !metadata.is_empty()
+        if let Some(options) = native.filter(|_| !simple)
+            && (options.has_request_metadata || !options.request_metadata.is_empty())
         {
-            body["requestMetadata"] = serde_json::json!(metadata);
+            body["requestMetadata"] = serde_json::json!(options.request_metadata);
         }
 
         Ok(ConversePayload {
@@ -311,7 +311,7 @@ impl BedrockRouteContext {
     /// Parse event-stream bytes and emit stream events from fixture data.
     pub fn stream_from_fixture(&self, data: &[u8], cancel: CancellationToken) -> EventStream {
         let mut buffer = data.to_vec();
-        let frames = match event_stream::parse_frames(&mut buffer) {
+        let frames = match event_stream::parse_wire_frames(&mut buffer) {
             Ok(frames) => frames,
             Err(_) => {
                 return Box::pin(stream::iter(vec![Err(ProviderError::StreamError(
@@ -325,6 +325,11 @@ impl BedrockRouteContext {
 
         let mut stream_events: Vec<Result<AssistantStreamEvent, ProviderError>> = Vec::new();
         for frame in frames {
+            if let Some(fault) = frame.fault {
+                stream_events.push(Err(mapper.stream_fault(fault)));
+                break;
+            }
+            let frame = frame.event;
             // Payloads decode with replacement semantics (AIR-006): an invalid
             // byte becomes U+FFFD instead of silently dropping the
             // event text.
@@ -343,9 +348,8 @@ impl BedrockRouteContext {
             }
         }
 
-        // Flush pending Done if metadata never arrived
         if let Some(pending) = mapper.flush_pending() {
-            stream_events.push(Ok(pending));
+            stream_events.push(pending);
         }
 
         let _cancel = cancel;
@@ -411,11 +415,34 @@ impl Provider for BedrockRouteContext {
         &self.models
     }
 
-    /// The frozen AWS retry protocol default for ordinary prepared calls
-    /// (standard/legacy/3-total unless the bundle froze another
-    /// configuration).
+    /// The route's static Smithy retry policy.
     fn acquisition_policy_default(&self) -> crate::retry::AcquisitionPolicy {
         self.retry.acquisition_policy()
+    }
+
+    #[cfg(feature = "builtins")]
+    fn resolve_acquisition_policy(&self) -> Result<crate::retry::AcquisitionPolicy, ProviderError> {
+        let Some(host) = &self.builtin_retry else {
+            return Ok(self.acquisition_policy_default());
+        };
+        Ok(host
+            .config_without_profile(self.retry.clone())?
+            .acquisition_policy())
+    }
+
+    #[cfg(feature = "builtins")]
+    fn resolve_acquisition_policy_for_call<'a>(
+        &'a self,
+        auth: &'a crate::auth::ResolvedAuth,
+    ) -> crate::credential::BoxAuthFuture<'a, Result<crate::retry::AcquisitionPolicy, ProviderError>>
+    {
+        Box::pin(async move {
+            let retry = match &self.builtin_retry {
+                Some(host) => host.config_for_call(self.retry.clone(), auth).await?,
+                None => self.retry.clone(),
+            };
+            Ok(retry.acquisition_policy())
+        })
     }
 
     fn stream_attempt(
@@ -451,7 +478,7 @@ impl BedrockRouteContext {
             ));
             attempt.payload_variant
         });
-        let disable_preferred_strict = variant == PayloadVariant::BedrockStrictDowngrade;
+        let rebuilt_strict_variant = variant == PayloadVariant::BedrockStrictDowngrade;
         let projection = /* frozen call */ match crate::provider::request_projection(self, &request, crate::WireApi::BedrockConverseStream) {
             Ok(facts) => facts,
             Err(error) => return Box::pin(futures_util::stream::once(async move { Err(error) })),
@@ -526,6 +553,8 @@ impl BedrockRouteContext {
             // Body assembly needs the dispatch region (task 20.42): GovCloud
             // regions omit Claude thinking display/binding fields.
             let gov_region = credentials.as_ref().map(|c| c.region.as_str());
+            let disable_preferred_strict = rebuilt_strict_variant
+                || callbacks.disable_preferred_strict(request.session_id.as_deref());
             let mut payload = match self.build_converse_payload(
                 &request,
                 gov_region,
@@ -558,7 +587,7 @@ impl BedrockRouteContext {
                     .or(resolved_custom_base)
                     .or_else(|| self.base_url.clone())
                     .or_else(|| auth.base_url.clone())
-                    .or(model_base)
+                    .or_else(|| model_base.clone())
                 {
                     Some(base_url) => base_url,
                     // Bearer auth carries no SigV4 region, so the endpoint must
@@ -603,12 +632,24 @@ impl BedrockRouteContext {
                     }
                 }
             } else {
-                self.client.client().clone()
+                #[cfg(feature = "builtins")]
+                let client = match &self.builtin_proxy {
+                    Some(proxy) => {
+                        proxy.model_client(model_base.as_deref().unwrap_or(&base_url), &auth.env)
+                    }
+                    None => Ok(self.client.client().clone()),
+                };
+                #[cfg(not(feature = "builtins"))]
+                let client = Ok(self.client.client().clone());
+                match client {
+                    Ok(client) => client,
+                    Err(error) => return Box::pin(stream::iter(vec![Err(error)])),
+                }
             };
 
             let snapshot = crate::stream::ProducerSnapshot::with_projection(projection);
             let mut mapper = BedrockMapper::new(&self.provider_identity, &model_id);
-            if disable_preferred_strict {
+            if rebuilt_strict_variant {
                 mapper
                     .partial
                     .diagnostics
@@ -628,6 +669,7 @@ impl BedrockRouteContext {
             // producer task runs under the captured parent/Dispatch when
             // provided; omission observes nothing.
             let telemetry = request.telemetry_context.clone();
+            let session_id = request.session_id;
             let producer = async move {
                 let run = async {
                     let result = async {
@@ -642,6 +684,7 @@ impl BedrockRouteContext {
                             base_url,
                             &model_id,
                             payload,
+                            session_id.as_deref(),
                             producer_cancel.clone(),
                             timeout,
                             model_headers,
@@ -656,7 +699,7 @@ impl BedrockRouteContext {
                     match result {
                         Ok(()) | Err(ProviderError::Cancelled) => {}
                         Err(error) => {
-                            let error = if disable_preferred_strict {
+                            let error = if rebuilt_strict_variant {
                                 producer_snapshot.failure(error)
                             } else {
                                 error
@@ -702,6 +745,22 @@ impl Provider for BedrockWireAdapter {
         self.provider.models()
     }
 
+    fn acquisition_policy_default(&self) -> crate::retry::AcquisitionPolicy {
+        self.provider.acquisition_policy_default()
+    }
+
+    fn resolve_acquisition_policy(&self) -> Result<crate::retry::AcquisitionPolicy, ProviderError> {
+        self.provider.resolve_acquisition_policy()
+    }
+
+    fn resolve_acquisition_policy_for_call<'a>(
+        &'a self,
+        auth: &'a crate::auth::ResolvedAuth,
+    ) -> crate::credential::BoxAuthFuture<'a, Result<crate::retry::AcquisitionPolicy, ProviderError>>
+    {
+        self.provider.resolve_acquisition_policy_for_call(auth)
+    }
+
     fn stream_attempt(
         &self,
         request: Request,
@@ -725,6 +784,25 @@ impl Provider for BedrockWireAdapter {
 // HTTP streaming
 // ---------------------------------------------------------------------------
 
+fn is_tls_certificate_error(error: &reqwest::Error) -> bool {
+    let error: &(dyn std::error::Error + 'static) = error;
+    std::iter::successors(Some(error), |cause| {
+        let cause = *cause;
+        // tokio-rustls puts the certificate failure inside an I/O error.
+        cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .map(|source| source as &(dyn std::error::Error + 'static))
+            .or_else(|| cause.source())
+    })
+    .any(|cause| {
+        matches!(
+            cause.downcast_ref::<rustls::Error>(),
+            Some(rustls::Error::InvalidCertificate(_))
+        )
+    })
+}
+
 impl BedrockRouteContext {
     #[allow(clippy::too_many_arguments)]
     async fn stream_http(
@@ -735,6 +813,7 @@ impl BedrockRouteContext {
         base_url: String,
         model_id: &str,
         payload: ConversePayload,
+        session_id: Option<&str>,
         cancel: CancellationToken,
         timeout: Option<std::time::Duration>,
         model_headers: Vec<(String, Option<String>)>,
@@ -756,16 +835,55 @@ impl BedrockRouteContext {
             .apply_header_transform_async(&transformable)
             .await?;
         extra_headers.extend(attempt_headers);
-        let path = format!("/model/{model_id}/converse-stream");
+        let mut url = url::Url::parse(&base_url).map_err(|_| {
+            ProviderError::Config(ProviderErrorSummary::attested_static(
+                "invalid Bedrock endpoint",
+            ))
+        })?;
+        let path = format!(
+            "{}/model/{}/converse-stream",
+            url.path().trim_end_matches('/'),
+            sigv4::escape_component(model_id),
+        );
+        url.set_path(&path);
+        // ConverseStream owns the operation path and sends no base query.
+        url.set_query(None);
         let ConversePayload {
-            body,
+            mut body,
             has_preferred_strict_tools,
         } = payload;
+        // Pi's payload hook edits the modeled command input. Preserve its
+        // guardrail extension with the Converse serializer's field projection.
+        if let Some(command) = body.as_object_mut() {
+            match command.get_mut("guardrailConfig") {
+                Some(serde_json::Value::Object(fields)) => fields.retain(|name, value| {
+                    !value.is_null()
+                        && matches!(
+                            name.as_str(),
+                            "guardrailIdentifier"
+                                | "guardrailVersion"
+                                | "trace"
+                                | "streamProcessingMode"
+                        )
+                }),
+                Some(serde_json::Value::Null) => {
+                    command.remove("guardrailConfig");
+                }
+                _ => {}
+            }
+        }
         let payload = serde_json::to_vec(&body).unwrap_or_default();
-        let host = base_url
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .to_string();
+        let host = url[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
+
+        // The producer observes cancellation and receiver closure throughout
+        // this wait. Timestamp and sign only when the command can send.
+        loop {
+            let delay = callbacks.bedrock_send_token_delay();
+            if delay.is_zero() {
+                break;
+            }
+            tokio::time::sleep(delay).await;
+        }
 
         // Generate time strings
         let now = std::time::SystemTime::now();
@@ -814,9 +932,20 @@ impl BedrockRouteContext {
                     .filter(|(name, _)| !name.eq_ignore_ascii_case("x-amz-security-token"))
                     .map(|(name, value)| (name.as_str(), value.as_str()))
                     .collect();
+                // Smithy normalizes path segments and URI-escapes the already
+                // escaped request path when constructing the signature.
+                let canonical_path = format!(
+                    "/{}",
+                    url.path()
+                        .split('/')
+                        .filter(|part| !part.is_empty())
+                        .map(sigv4::escape_component)
+                        .collect::<Vec<_>>()
+                        .join("/")
+                );
                 let signed = sign_request(
                     "POST",
-                    &path,
+                    &canonical_path,
                     "",
                     &signing_headers,
                     &payload,
@@ -849,8 +978,7 @@ impl BedrockRouteContext {
             }
             (None, None) => unreachable!("one attachment path is always selected"),
         };
-        let url = format!("{base_url}{path}");
-        let mut req = client.post(&url);
+        let mut req = client.post(url);
         for (name, value) in headers {
             req = req.header(name, value);
         }
@@ -867,6 +995,14 @@ impl BedrockRouteContext {
         .map_err(|error| {
             if error.is_timeout() {
                 ProviderError::Timeout
+            } else if is_tls_certificate_error(&error) {
+                mapper
+                    .failure(ProviderError::Network(
+                        ProviderErrorSummary::attested_static(
+                            "Bedrock TLS certificate verification failed",
+                        ),
+                    ))
+                    .with_http_retry(crate::retry::HttpRetryAdvice::NO_RETRY)
             } else {
                 ProviderError::Network(ProviderErrorSummary::sanitized(format!(
                     "Bedrock request failed: {error}"
@@ -874,38 +1010,31 @@ impl BedrockRouteContext {
             }
         })?;
 
-        if !response.status().is_success() {
-            return Err(classify_converse_response_error(
+        let status = response.status();
+        mapper.response_request_id = response_request_id(response.headers());
+        if !status.is_success() {
+            // Smithy exposes the rejected response before its deserializer
+            // reads the body or the retry strategy handles the fault.
+            crate::http::notify_response(&callbacks, status, response.headers())
+                .await
+                .map_err(|error| mapper.http_failure(error))?;
+            let error = classify_converse_response_error(
                 response,
                 has_preferred_strict_tools,
+                session_id,
                 &cancel,
                 timeout,
             )
-            .await);
+            .await;
+            return Err(mapper.http_failure(error));
         }
-        // Report only the acquired streaming response to the observer.
-        let status = response.status();
-        let observed_headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_ascii_lowercase(),
-                    value.to_str().unwrap_or_default().to_string(),
-                )
-            })
-            .collect();
-
         snapshot.received_response();
-
-        let mut byte_stream = response.bytes_stream();
-        let mut buffer: Vec<u8> = Vec::new();
-
         mapper.set_snapshot(snapshot);
-        callbacks
-            .notify_response_async(status.as_u16(), &observed_headers)
+        crate::http::notify_response(&callbacks, status, response.headers())
             .await
             .map_err(|error| mapper.failure(error))?;
+        let mut byte_stream = response.bytes_stream();
+        let mut buffer: Vec<u8> = Vec::new();
         let result: Result<(), ProviderError> = async {
             loop {
                 let chunk = tokio::select! {
@@ -928,7 +1057,7 @@ impl BedrockRouteContext {
                 })?;
                 buffer.extend_from_slice(&chunk);
 
-                let frames = match event_stream::parse_frames(&mut buffer) {
+                let frames = match event_stream::parse_wire_frames(&mut buffer) {
                     Ok(frames) => frames,
                     Err(_) => {
                         let _ = send_or_cancel(
@@ -945,6 +1074,10 @@ impl BedrockRouteContext {
                     }
                 };
                 for frame in frames {
+                    if let Some(fault) = frame.fault {
+                        return Err(mapper.stream_fault(fault));
+                    }
+                    let frame = frame.event;
                     // Payloads decode with replacement semantics (AIR-006): an invalid
                     // byte becomes U+FFFD instead of silently dropping the
                     // event text.
@@ -962,7 +1095,7 @@ impl BedrockRouteContext {
                             raw[key] = value;
                         }
                     }
-                    if !(mapper.saw_done && mapper.pending_done.is_none())
+                    if (!mapper.saw_done || mapper.pending_stop.is_some())
                         && let Err(error) = callbacks.notify_raw_async(&raw).await
                     {
                         return Err(mapper.failure(error));
@@ -1001,7 +1134,7 @@ impl BedrockRouteContext {
             }
 
             if let Some(pending) = mapper.flush_pending() {
-                let _ = send_or_cancel(&cancel, tx, Ok(pending)).await?;
+                let _ = send_or_cancel(&cancel, tx, pending).await?;
             }
 
             if !mapper.saw_done {
@@ -1093,14 +1226,16 @@ fn is_leap(y: u64) -> bool {
 enum BedrockEvent {
     MessageStart,
     ContentBlockStart {
-        _index: usize,
+        index: usize,
         block_type: BedrockBlockType,
     },
     ContentBlockDelta {
-        _index: usize,
+        index: usize,
         delta: BedrockDelta,
     },
-    ContentBlockStop,
+    ContentBlockStop {
+        index: Option<usize>,
+    },
     MessageStop {
         stop_reason: String,
     },
@@ -1148,6 +1283,21 @@ struct BedrockUsage {
     /// Subset of `cache_write_tokens` on one-hour TTL cache details
     /// (task 20.42, pi `cacheDetails` reduce).
     cache_write_1h_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+}
+
+impl BedrockUsage {
+    fn into_usage(self) -> Usage {
+        Usage::reported(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+            self.cache_write_1h_tokens,
+            None,
+        )
+        .with_total_tokens(self.total_tokens)
+    }
 }
 
 fn parse_bedrock_event(
@@ -1155,7 +1305,17 @@ fn parse_bedrock_event(
     payload: &str,
 ) -> Vec<Result<BedrockEvent, ProviderError>> {
     match event_type {
-        "messageStart" => vec![Ok(BedrockEvent::MessageStart)],
+        "messageStart" => {
+            let parsed: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
+            if parsed["role"] == "user" {
+                return vec![Err(ProviderError::StreamError(
+                    ProviderErrorSummary::attested_static(
+                        "Bedrock sent a user message start in an assistant response",
+                    ),
+                ))];
+            }
+            vec![Ok(BedrockEvent::MessageStart)]
+        }
         "contentBlockStart" => {
             let parsed: serde_json::Value = match serde_json::from_str(payload) {
                 Ok(v) => v,
@@ -1193,10 +1353,7 @@ fn parse_bedrock_event(
             } else {
                 BedrockBlockType::Text
             };
-            vec![Ok(BedrockEvent::ContentBlockStart {
-                _index: index,
-                block_type,
-            })]
+            vec![Ok(BedrockEvent::ContentBlockStart { index, block_type })]
         }
         "contentBlockDelta" => {
             let parsed: serde_json::Value = match serde_json::from_str(payload) {
@@ -1245,16 +1402,20 @@ fn parse_bedrock_event(
                         .map(str::to_owned),
                 }
             } else {
-                BedrockDelta::Text {
-                    text: String::new(),
-                }
+                return Vec::new();
             };
             vec![Ok(BedrockEvent::ContentBlockDelta {
-                _index: index,
+                index,
                 delta: bedrock_delta,
             })]
         }
-        "contentBlockStop" => vec![Ok(BedrockEvent::ContentBlockStop)],
+        "contentBlockStop" => {
+            let index = serde_json::from_str::<serde_json::Value>(payload)
+                .ok()
+                .and_then(|value| value["contentBlockIndex"].as_u64())
+                .and_then(|value| usize::try_from(value).ok());
+            vec![Ok(BedrockEvent::ContentBlockStop { index })]
+        }
         "messageStop" => {
             let parsed: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
             let stop_reason = parsed
@@ -1266,7 +1427,9 @@ fn parse_bedrock_event(
         }
         "metadata" => {
             let parsed: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
-            let usage = &parsed["usage"];
+            let Some(usage) = parsed.get("usage").filter(|usage| usage.is_object()) else {
+                return Vec::new();
+            };
             // One-hour cache details sum into the 1h subset of
             // cacheCreationInputTokens (task 20.42).
             let cache_write_1h = usage
@@ -1308,6 +1471,7 @@ fn parse_bedrock_event(
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0) as u32,
                     cache_write_1h_tokens: cache_write_1h,
+                    total_tokens: usage.get("totalTokens").and_then(|value| value.as_u64()),
                 },
             })]
         }
@@ -1335,23 +1499,19 @@ fn map_bedrock_stop_reason(raw: &str) -> Option<StopReason> {
 struct BedrockMapper {
     snapshot: crate::stream::ProducerSnapshot,
     partial: AssistantMessage,
+    response_request_id: Option<String>,
     blocks: Vec<BlockState>,
+    open_indices: std::collections::HashMap<usize, usize>,
     saw_done: bool,
-    usage: BedrockUsage,
-    usage_reported: bool,
-    /// Pending Done event held until the provider source reaches EOF.
-    pending_done: Option<AssistantStreamEvent>,
+    /// A modeled messageStop still has a metadata tail before EOF.
+    pending_stop: Option<Result<StopReason, ProviderError>>,
 }
 
 enum BlockState {
     Text {
         text: String,
     },
-    ToolUse {
-        id: String,
-        name: String,
-        partial_input: String,
-    },
+    ToolUse(crate::streaming_json::text::DraftText),
     Reasoning {
         thinking: String,
         signature: String,
@@ -1375,37 +1535,81 @@ impl BedrockMapper {
     }
 
     pub(crate) fn failure(&self, cause: ProviderError) -> ProviderError {
-        self.snapshot
-            .failure(cause.with_partial(self.partial.clone()))
+        let failure = self
+            .snapshot
+            .failure(cause.with_partial(self.partial.clone()));
+        if matches!(&failure, ProviderError::StreamFailure(envelope)
+            if matches!(envelope.cause(), ProviderError::Cancelled))
+        {
+            return failure;
+        }
+        // Run the redactor only when a failure will expose the identifier.
+        let Some(request_id) = self
+            .response_request_id
+            .as_ref()
+            .filter(|value| crate::errors::safe_excerpt(value) == **value)
+        else {
+            return failure;
+        };
+        failure.map_partial(|message| {
+            if !message.diagnostics.iter().any(|entry| {
+                entry.kind == "bedrock_response_failure" && entry.reason == "request_id"
+            }) {
+                message
+                    .diagnostics
+                    .push(crate::stream::AssistantDiagnostic {
+                        kind: "bedrock_response_failure".into(),
+                        reason: "request_id".into(),
+                        detail: Some(request_id.clone()),
+                    });
+            }
+        })
+    }
+
+    fn http_failure(&self, error: ProviderError) -> ProviderError {
+        if self.response_request_id.is_some() {
+            self.failure(error)
+        } else {
+            error
+        }
     }
 
     fn new(provider: &str, model: &str) -> Self {
         Self {
             snapshot: crate::stream::ProducerSnapshot::default(),
             partial: empty_assistant_message(provider, model),
+            response_request_id: None,
             blocks: Vec::new(),
+            open_indices: std::collections::HashMap::new(),
             saw_done: false,
-            usage: BedrockUsage::default(),
-            usage_reported: false,
-            pending_done: None,
+            pending_stop: None,
         }
     }
 
-    /// Flush any pending Done event after the provider source reaches EOF.
-    pub fn flush_pending(&mut self) -> Option<AssistantStreamEvent> {
-        if self.usage_reported
-            && let Some(AssistantStreamEvent::Done { message, .. }) = &mut self.pending_done
-        {
-            message.usage = Usage::reported(
-                self.usage.input_tokens,
-                self.usage.output_tokens,
-                self.usage.cache_read_tokens,
-                self.usage.cache_write_tokens,
-                self.usage.cache_write_1h_tokens,
-                None, // reasoning_tokens
-            );
-        }
-        self.pending_done.take()
+    /// Materialize the terminal with the final usage and raw stop reason.
+    fn flush_pending(&mut self) -> Option<Result<AssistantStreamEvent, ProviderError>> {
+        self.pending_stop.take().map(|stop| match stop {
+            Ok(reason) => Ok(AssistantStreamEvent::Done {
+                reason,
+                message: self.partial.clone(),
+            }),
+            Err(cause) => Err(self.failure(cause)),
+        })
+    }
+
+    fn stream_fault(&mut self, fault: event_stream::StreamFault) -> ProviderError {
+        self.saw_done = true;
+        self.pending_stop = None;
+        self.partial
+            .diagnostics
+            .push(crate::stream::AssistantDiagnostic {
+                kind: "bedrock_stream_error".into(),
+                reason: fault.reason.into(),
+                detail: Some(fault.detail.into()),
+            });
+        self.failure(ProviderError::StreamError(
+            ProviderErrorSummary::attested_static(fault.detail),
+        ))
     }
 
     fn process_inner(
@@ -1418,16 +1622,15 @@ impl BedrockMapper {
         }
 
         match event {
-            BedrockEvent::MessageStart => {
-                vec![Ok(AssistantStreamEvent::Start {
-                    partial: self.partial.clone(),
-                })]
-            }
-            BedrockEvent::ContentBlockStart {
-                _index: _,
-                block_type,
-            } => {
+            BedrockEvent::MessageStart => vec![Ok(AssistantStreamEvent::Start {
+                partial: self.partial.clone(),
+            })],
+            BedrockEvent::ContentBlockStart { index, block_type } => {
                 let content_index = self.blocks.len();
+                if self.open_indices.contains_key(&index) {
+                    return Vec::new();
+                }
+                self.open_indices.insert(index, content_index);
                 match block_type {
                     BedrockBlockType::Text => {
                         self.blocks.push(BlockState::Text {
@@ -1443,16 +1646,13 @@ impl BedrockMapper {
                         })]
                     }
                     BedrockBlockType::ToolUse { tool_use_id, name } => {
-                        self.blocks.push(BlockState::ToolUse {
-                            id: tool_use_id.clone(),
-                            name: name.clone(),
-                            partial_input: String::new(),
-                        });
+                        self.blocks.push(BlockState::ToolUse(Default::default()));
                         self.partial.content.push(AssistantContent::ToolCall {
                             tool_call: ToolCall {
                                 id: tool_use_id,
                                 name,
                                 arguments: String::new(),
+                                namespace: None,
                                 arguments_error: None,
                                 signature: None,
                             },
@@ -1480,15 +1680,30 @@ impl BedrockMapper {
                     }
                 }
             }
-            BedrockEvent::ContentBlockDelta { _index: _, delta } => {
-                let content_index = self.blocks.len().saturating_sub(1);
-                match delta {
+            BedrockEvent::ContentBlockDelta { index, delta } => {
+                // Converse normally introduces text or reasoning with its
+                // first delta. The separate start frame primarily carries
+                // metadata for tools.
+                let mut events = Vec::new();
+                if !self.open_indices.contains_key(&index) {
+                    let block_type = match &delta {
+                        BedrockDelta::Text { .. } => BedrockBlockType::Text,
+                        BedrockDelta::Reasoning { .. } => BedrockBlockType::Reasoning,
+                        BedrockDelta::ToolUse { .. } => return events,
+                    };
+                    events =
+                        self.process_inner(BedrockEvent::ContentBlockStart { index, block_type });
+                }
+                let content_index = self.open_indices[&index];
+                events.extend(match delta {
                     BedrockDelta::Text { text } => {
-                        if let Some(BlockState::Text { text: acc }) = self.blocks.last_mut() {
+                        if let Some(BlockState::Text { text: acc }) =
+                            self.blocks.get_mut(content_index)
+                        {
                             acc.push_str(&text);
                         }
                         if let Some(AssistantContent::Text { text: acc, .. }) =
-                            self.partial.content.last_mut()
+                            self.partial.content.get_mut(content_index)
                         {
                             acc.push_str(&text);
                         }
@@ -1499,23 +1714,25 @@ impl BedrockMapper {
                         })]
                     }
                     BedrockDelta::ToolUse { input } => {
-                        if let Some(BlockState::ToolUse {
-                            partial_input: acc, ..
-                        }) = self.blocks.last_mut()
-                        {
-                            acc.push_str(&input);
-                        }
                         if let Some(AssistantContent::ToolCall { tool_call }) =
-                            self.partial.content.last_mut()
-                            && let Some(BlockState::ToolUse { partial_input, .. }) =
-                                self.blocks.last()
+                            self.partial.content.get_mut(content_index)
                         {
-                            tool_call.arguments = partial_input.clone();
+                            tool_call.arguments.push_str(&input);
                         }
                         vec![Ok(AssistantStreamEvent::ToolCallDelta {
                             content_index,
+                            partial: match self.blocks.get_mut(content_index) {
+                                Some(BlockState::ToolUse(draft)) => {
+                                    crate::stream::ToolCallDeltaPartial::from_append(
+                                        &mut self.partial,
+                                        content_index,
+                                        draft,
+                                        &input,
+                                    )
+                                }
+                                _ => self.partial.clone().into(),
+                            },
                             delta: input,
-                            partial: self.partial.clone(),
                         })]
                     }
                     BedrockDelta::Reasoning {
@@ -1529,12 +1746,12 @@ impl BedrockMapper {
                             signature: signature_acc,
                             redacted,
                             redacted_started,
-                        }) = self.blocks.last_mut()
+                        }) = self.blocks.get_mut(content_index)
                         {
                             if let Some(text) = text.filter(|text| !text.is_empty()) {
                                 thinking.push_str(&text);
                                 if let Some(AssistantContent::Thinking { thinking: acc, .. }) =
-                                    self.partial.content.last_mut()
+                                    self.partial.content.get_mut(content_index)
                                 {
                                     acc.push_str(&text);
                                 }
@@ -1568,7 +1785,7 @@ impl BedrockMapper {
                                     thinking.push_str("[Reasoning redacted]");
                                     if let Some(AssistantContent::Thinking {
                                         thinking: acc, ..
-                                    }) = self.partial.content.last_mut()
+                                    }) = self.partial.content.get_mut(content_index)
                                     {
                                         acc.push_str("[Reasoning redacted]");
                                     }
@@ -1582,11 +1799,23 @@ impl BedrockMapper {
                         }
                         events
                     }
-                }
+                });
+                events
             }
-            BedrockEvent::ContentBlockStop => {
-                let content_index = self.blocks.len().saturating_sub(1);
-                match self.blocks.last() {
+            BedrockEvent::ContentBlockStop { index } => {
+                let content_index = if let Some(index) = index {
+                    let Some(content_index) = self.open_indices.remove(&index) else {
+                        return Vec::new();
+                    };
+                    content_index
+                } else {
+                    // Older synthetic fixtures omit an index.
+                    let content_index = self.blocks.len().saturating_sub(1);
+                    self.open_indices
+                        .retain(|_, position| *position != content_index);
+                    content_index
+                };
+                match self.blocks.get_mut(content_index) {
                     Some(BlockState::Text { text }) => {
                         vec![Ok(AssistantStreamEvent::TextEnd {
                             content_index,
@@ -1594,31 +1823,23 @@ impl BedrockMapper {
                             partial: self.partial.clone(),
                         })]
                     }
-                    Some(BlockState::ToolUse {
-                        id,
-                        name,
-                        partial_input,
-                    }) => {
+                    Some(BlockState::ToolUse(draft)) => {
+                        *draft = Default::default();
+                        let Some(AssistantContent::ToolCall { tool_call }) =
+                            self.partial.content.get_mut(content_index)
+                        else {
+                            return Vec::new();
+                        };
                         // Final textual arguments are parsed once at block
                         // end (AIR-048).
-                        let (arguments, arguments_error) =
-                            ToolCall::finalize_text_arguments(partial_input.clone());
-                        let tool_call = ToolCall {
-                            id: id.clone(),
-                            name: name.clone(),
-                            arguments: arguments.clone(),
-                            arguments_error,
-                            signature: None,
-                        };
-                        if let Some(AssistantContent::ToolCall { tool_call: tc }) =
-                            self.partial.content.last_mut()
-                        {
-                            tc.arguments = arguments;
-                            tc.arguments_error = tool_call.arguments_error.clone();
-                        }
+                        let (arguments, arguments_error) = ToolCall::finalize_text_arguments(
+                            std::mem::take(&mut tool_call.arguments),
+                        );
+                        tool_call.arguments = arguments;
+                        tool_call.arguments_error = arguments_error;
                         vec![Ok(AssistantStreamEvent::ToolCallEnd {
                             content_index,
-                            tool_call,
+                            tool_call: tool_call.clone(),
                             partial: self.partial.clone(),
                         })]
                     }
@@ -1633,7 +1854,7 @@ impl BedrockMapper {
                         // accumulated signature.
                         if !redacted.is_empty() {
                             use base64::Engine as _;
-                            if let Some(slot) = self.partial.content.last_mut() {
+                            if let Some(slot) = self.partial.content.get_mut(content_index) {
                                 *slot = AssistantContent::RedactedThinking {
                                     data: base64::engine::general_purpose::STANDARD
                                         .encode(redacted.as_slice()),
@@ -1642,7 +1863,7 @@ impl BedrockMapper {
                         } else if let Some(AssistantContent::Thinking {
                             signature: signature_slot,
                             ..
-                        }) = self.partial.content.last_mut()
+                        }) = self.partial.content.get_mut(content_index)
                             && !signature.is_empty()
                         {
                             *signature_slot = Some(signature.clone());
@@ -1658,60 +1879,45 @@ impl BedrockMapper {
             }
             BedrockEvent::MessageStop { stop_reason } => {
                 self.partial.raw_stop_reason = Some(stop_reason.clone());
-                match map_bedrock_stop_reason(&stop_reason) {
+                self.saw_done = true;
+                self.pending_stop = Some(match map_bedrock_stop_reason(&stop_reason) {
                     Some(reason) => {
                         self.partial.stop_reason = reason;
-                        self.saw_done = true;
-                        // Defer Done event  - metadata may follow with final usage
-                        self.pending_done = Some(AssistantStreamEvent::Done {
-                            reason: self.partial.stop_reason,
-                            message: self.partial.clone(),
-                        });
-                        Vec::new()
+                        if matches!(reason, StopReason::Stop | StopReason::ToolUse)
+                            && self.open_indices.values().any(|index| {
+                                matches!(self.blocks.get(*index), Some(BlockState::ToolUse(_)))
+                            })
+                        {
+                            return vec![Err(self.failure(ProviderError::StreamError(
+                                ProviderErrorSummary::attested_static(
+                                    "Bedrock completed with an unfinished tool block",
+                                ),
+                            )))];
+                        }
+                        Ok(reason)
                     }
                     // Unmapped stop reasons fail typed carrying the raw
                     // value; an empty reason means the stream settled
                     // without one (task 20.42, pi mapStopReason default
                     // arm and the no-stop-reason throw).
                     None => {
-                        self.saw_done = true;
+                        self.partial.stop_reason = StopReason::Error;
                         let detail = if stop_reason.is_empty() {
                             "Bedrock stream ended without a stop reason".to_owned()
                         } else {
                             format!("Provider stopped with: {stop_reason}")
                         };
-                        vec![Err(self.failure(ProviderError::StreamError(
-                            ProviderErrorSummary::sanitized(detail),
-                        )))]
+                        Err(ProviderError::StreamError(ProviderErrorSummary::sanitized(
+                            detail,
+                        )))
                     }
-                }
+                });
+                Vec::new()
             }
             BedrockEvent::Metadata { usage } => {
-                self.usage = usage.clone();
-                self.usage_reported = true;
-                self.partial.usage = Usage::reported(
-                    self.usage.input_tokens,
-                    self.usage.output_tokens,
-                    self.usage.cache_read_tokens,
-                    self.usage.cache_write_tokens,
-                    self.usage.cache_write_1h_tokens,
-                    None,
-                );
-                // Flush pending Done with updated usage
-                if let Some(AssistantStreamEvent::Done { message, .. }) = &mut self.pending_done {
-                    message.usage = Usage::reported(
-                        self.usage.input_tokens,
-                        self.usage.output_tokens,
-                        self.usage.cache_read_tokens,
-                        self.usage.cache_write_tokens,
-                        self.usage.cache_write_1h_tokens,
-                        None, // reasoning_tokens
-                    );
-                }
+                self.partial.usage = usage.into_usage();
                 // Keep the terminal pending until the source reaches EOF.
-                // Pi consumes every provider item before publishing `done`,
-                // so a repeated metadata item (or a later observer failure)
-                // must still be able to update or reject the final outcome.
+                // Later metadata or an observer failure can still change it.
                 Vec::new()
             }
             BedrockEvent::Exception => {
@@ -2231,98 +2437,166 @@ fn serialize_converse_messages(
 // Error mapping
 // ---------------------------------------------------------------------------
 
+fn response_request_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let value = ["x-amzn-requestid", "x-amzn-request-id", "x-amz-request-id"]
+        .into_iter()
+        .find_map(|name| headers.get(name))?
+        .to_str()
+        .ok()?
+        .trim();
+    // Keep the Smithy-selected identifier whole.
+    (!value.is_empty() && value.len() <= 200).then(|| value.to_owned())
+}
+
 async fn classify_converse_response_error(
     response: reqwest::Response,
     has_preferred_strict_tools: bool,
+    session_id: Option<&str>,
     cancel: &CancellationToken,
     timeout: Option<std::time::Duration>,
 ) -> ProviderError {
-    use serde_json::{Map, Value};
+    use serde_json::Value;
 
     let status = response.status();
     let headers = response.headers();
-    let ordinary_error = map_bedrock_status(status, headers);
-    if status != reqwest::StatusCode::BAD_REQUEST || !has_preferred_strict_tools {
-        return ordinary_error;
+    if matches!(status.as_u16(), 401 | 403) {
+        return ProviderError::AuthFailed(ProviderErrorSummary::authentication_rejected());
     }
-
-    let is_validation_exception = |name: &str| {
-        // Match the AWS restJson1 SDK's error-name normalization.
-        let name = name.split([',', ':']).next().unwrap_or_default();
-        name.split('#').nth(1).unwrap_or(name) == "ValidationException"
-    };
-    let header = headers.get("x-amzn-errortype");
-    if header.is_some_and(|value| !value.to_str().ok().is_some_and(is_validation_exception)) {
-        return ordinary_error;
-    }
-    let modeled_by_header = header.is_some();
+    let retry_after_ms = bedrock_retry_hint(headers);
+    let type_header = headers.get("x-amzn-errortype").cloned();
     let body = match crate::http::read_bounded_error_body(response, cancel, timeout).await {
-        Ok(Some(body)) => body,
+        Ok(Some(bytes)) if !bytes.is_empty() => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(body) => Some(body),
+            // RestJson decodes the body before selecting the modeled name.
+            // Retain the HTTP status and hint when decoding fails.
+            Err(_) => return bedrock_service_fault(status, retry_after_ms, None, false),
+        },
         Err(ProviderError::Cancelled) => return ProviderError::Cancelled,
-        _ => return ordinary_error,
+        _ => None,
     };
-    let Ok(body) = serde_json::from_slice::<Map<String, Value>>(&body) else {
-        return ordinary_error;
-    };
-    let modeled_validation = modeled_by_header
-        || body
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("code"))
-            .map(|(_, value)| value)
-            .or_else(|| body.get("__type"))
-            .and_then(Value::as_str)
-            .is_some_and(is_validation_exception);
-    let message = body
-        .get("message")
-        .filter(|value| !value.is_null() && value.as_str() != Some(""))
-        .or_else(|| body.get("Message"))
-        .and_then(Value::as_str);
-    if modeled_validation
-        && message.is_some_and(crate::constrained_sampling::is_strict_tool_limit_message)
-    {
-        ProviderError::StrictToolLimits {
-            detail: ProviderErrorSummary::attested_static("Bedrock returned ValidationException"),
-        }
-    } else {
-        ordinary_error
+    // A present header or code occupies its slot even when unusable.
+    // serde_json's preserve_order gives the first case-insensitive code key.
+    let error_name = match &type_header {
+        Some(value) => value.to_str().ok(),
+        None => body
+            .as_ref()
+            .and_then(Value::as_object)
+            .and_then(|object| {
+                object
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case("code"))
+                    .map(|(_, value)| value)
+                    .or_else(|| object.get("__type"))
+            })
+            .and_then(Value::as_str),
     }
+    .and_then(bedrock_error_name);
+    // A modeled validation rejection can arrive through a gateway with a
+    // different client-error status. Keep throttling under the retry owner.
+    if has_preferred_strict_tools
+        && status.is_client_error()
+        && status != reqwest::StatusCode::TOO_MANY_REQUESTS
+        && error_name == Some("ValidationException")
+        && body.as_ref().is_some_and(|body| {
+            body.get("message")
+                .filter(|value| !value.is_null() && value.as_str() != Some(""))
+                .or_else(|| body.get("Message"))
+                .and_then(Value::as_str)
+                .is_some_and(strict_tool_limits::is_limit_message)
+        })
+    {
+        if cancel.is_cancelled() {
+            return ProviderError::Cancelled;
+        }
+        strict_tool_limits::mark_exceeded(session_id);
+        return ProviderError::StrictToolLimits {
+            detail: ProviderErrorSummary::attested_static("Bedrock returned ValidationException"),
+        };
+    }
+    let overflow = error_name == Some("ValidationException")
+        && body.as_ref().is_some_and(validation_context_overflow);
+    bedrock_service_fault(status, retry_after_ms, error_name, overflow)
 }
 
-/// Map an HTTP status + headers to a bodyless, credential-safe error.
+fn validation_context_overflow(body: &serde_json::Value) -> bool {
+    body.get("message")
+        .and_then(serde_json::Value::as_str)
+        .filter(|message| !message.is_empty())
+        .or_else(|| body.get("Message").and_then(serde_json::Value::as_str))
+        .is_some_and(|message| {
+            crate::message::is_context_overflow_error(
+                "bedrock",
+                &format!("Validation error: {message}"),
+            )
+        })
+}
+
+fn bedrock_error_name(raw: &str) -> Option<&str> {
+    let name = raw.split([',', ':']).next().unwrap_or_default();
+    let name = name.split('#').nth(1).unwrap_or(name);
+    // Only names from the Bedrock Runtime model or the Smithy retry class
+    // tables can reach public errors and structured diagnostics.
+    let modeled = matches!(
+        name,
+        "AccessDeniedException"
+            | "ConflictException"
+            | "InternalServerException"
+            | "ModelErrorException"
+            | "ModelStreamErrorException"
+            | "ModelTimeoutException"
+            | "ResourceNotFoundException"
+            | "ServiceQuotaExceededException"
+            | "ServiceUnavailableException"
+            | "ValidationException"
+    );
+    (modeled || crate::errors::classify_smithy_error_name(name).is_some()).then_some(name)
+}
+
+/// Map an HTTP status and modeled header to a credential-safe error.
 ///
-/// Auth rejections (401/403) keep their typed authentication identity; every
-/// other failure carries the structured service fault (status plus the
-/// `x-amzn-errortype` wire name) so the acquisition owner can classify
-/// retryability through the source's exact trait/name rules (task 20.20):
-/// 429/throttling names are THROTTLING, the transient names/statuses and the
-/// modeled `$retryable` trait (ModelNotReady) are TRANSIENT, bare 5xx are
-/// SERVER_ERROR (never blanket-retried), and client faults like
-/// ModelTimeout (408, no trait) are CLIENT_ERROR.
+/// The chat adapter also considers RestJson body names when the header is
+/// absent. 401/403 retain their typed authentication outcome.
 pub fn map_bedrock_status(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
 ) -> ProviderError {
-    let code = status.as_u16();
-    if code == 401 || code == 403 {
+    if matches!(status.as_u16(), 401 | 403) {
         return ProviderError::AuthFailed(ProviderErrorSummary::authentication_rejected());
     }
     let error_name = headers
         .get("x-amzn-errortype")
         .and_then(|value| value.to_str().ok())
-        .map(|value| value.split(':').next().unwrap_or(value).trim().to_owned())
-        .filter(|name| !name.is_empty());
+        .and_then(bedrock_error_name);
+    bedrock_service_fault(status, bedrock_retry_hint(headers), error_name, false)
+}
+
+fn bedrock_retry_hint(headers: &reqwest::header::HeaderMap) -> Option<u64> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default();
-    let retry_after_ms = retry::parse_smithy_retry_after(headers, now);
-    let detail = match &error_name {
-        Some(name) => ProviderErrorSummary::sanitized(format!("Bedrock {name} (HTTP {code})")),
-        None => ProviderErrorSummary::sanitized(format!("Bedrock HTTP {code}")),
+    retry::parse_smithy_retry_after(headers, now)
+}
+
+fn bedrock_service_fault(
+    status: reqwest::StatusCode,
+    retry_after_ms: Option<u64>,
+    error_name: Option<&str>,
+    overflow: bool,
+) -> ProviderError {
+    let code = status.as_u16();
+    let detail = match (overflow, error_name) {
+        (true, _) => {
+            ProviderErrorSummary::attested_static("Bedrock validation: context window exceeded")
+        }
+        (false, Some(name)) => {
+            ProviderErrorSummary::sanitized(format!("Bedrock {name} (HTTP {code})"))
+        }
+        (false, None) => ProviderErrorSummary::sanitized(format!("Bedrock HTTP {code}")),
     };
     ProviderError::ServiceFault {
         status: code,
-        error_name,
+        error_name: error_name.map(str::to_owned),
         retry_after_ms,
         detail,
     }
@@ -2379,13 +2653,24 @@ pub struct BedrockOptions {
     pub interleaved_thinking: Option<bool>,
     pub thinking_display: Option<BedrockThinkingDisplay>,
     /// Key-value pairs attached to the inference request for cost
-    /// allocation tagging. Rides verbatim: pi documents the AWS limits in
-    /// comments only, and the SDK owns validation.
+    /// allocation tagging. Entries reach the service without local limits
+    /// checks. Use [`Self::with_request_metadata`] to send an explicit empty map.
     pub request_metadata: std::collections::BTreeMap<String, String>,
+    has_request_metadata: bool,
     simple: bool,
 }
 
 impl BedrockOptions {
+    /// Attach request metadata, including an explicit empty object.
+    pub fn with_request_metadata(
+        mut self,
+        metadata: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        self.request_metadata = metadata;
+        self.has_request_metadata = true;
+        self
+    }
+
     /// The neutral simple entry (task 20.42): only the neutral tool choice
     /// maps; the request thinking intent keeps driving the reasoning
     /// projection (compiled budgets for budget models, the level for
@@ -2401,6 +2686,7 @@ impl BedrockOptions {
             interleaved_thinking: None,
             thinking_display: None,
             request_metadata: Default::default(),
+            has_request_metadata: false,
             simple: true,
         }
     }
@@ -2444,6 +2730,9 @@ fn validate_complete_bedrock_record(
 /// [`crate::Models::register_chat_api`] (task 20.42). Each dispatch clones
 /// its immutable provider configuration; native options never mutate a
 /// registered provider.
+///
+/// Both native and simple calls through [`crate::Models`] use the provider's
+/// acquisition retry policy. Each retry reuses the call's resolved credentials.
 pub struct BedrockConverseStreamChatApi {
     api_id: crate::types::ApiId,
     provider: Arc<BedrockRouteContext>,
@@ -2507,6 +2796,14 @@ impl crate::api::contract::ChatApi<BedrockOptions> for BedrockConverseStreamChat
 
     fn simple_options_for(&self, options: &crate::api::contract::SimpleOptions) -> BedrockOptions {
         BedrockOptions::from_simple(options)
+    }
+
+    fn resolve_acquisition_policy_for_call<'a>(
+        &'a self,
+        auth: &'a crate::auth::ResolvedAuth,
+    ) -> crate::credential::BoxAuthFuture<'a, Result<crate::retry::AcquisitionPolicy, ProviderError>>
+    {
+        self.provider.resolve_acquisition_policy_for_call(auth)
     }
 
     fn session_resources(&self) -> Option<&dyn crate::codex_resources::SessionResourceOwner> {

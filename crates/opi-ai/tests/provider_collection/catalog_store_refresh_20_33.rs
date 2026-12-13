@@ -532,6 +532,96 @@ async fn cancelled_refresh_never_publishes() {
 }
 
 #[tokio::test]
+async fn held_native_refresh_does_not_block_an_independent_catalog() {
+    for store in [None, Some(opi_ai::InMemoryModelsStore::new())] {
+        let (mut models, hold, started) = held_and_ready_providers();
+        if let Some(store) = &store {
+            models.set_in_memory_models_store(store.clone());
+        }
+        let token = CancellationToken::new();
+        let report = {
+            let refresh = models.refresh_with(Default::default(), &token);
+            tokio::pin!(refresh);
+            assert!(futures_util::poll!(&mut refresh).is_pending());
+            let started = started.notified();
+            tokio::pin!(started);
+            assert!(futures_util::poll!(started).is_ready());
+            if let Some(store) = &store {
+                let snapshot = store.snapshot();
+                assert_eq!(snapshot.revision, 1);
+                assert_eq!(snapshot.catalogs["b-independent"].models[0].id(), "ready");
+            }
+            token.cancel();
+            refresh.await.unwrap()
+        };
+        assert_eq!(report.status(), RefreshStatus::Cancelled);
+        assert!(models.get_model("a-held", "held").is_none());
+        assert!(models.get_model("b-independent", "ready").is_some());
+        assert!(hold.send(()).is_err(), "the held fetch was dropped");
+    }
+}
+
+#[tokio::test]
+async fn file_store_fetches_peers_before_committing_the_complete_snapshot() {
+    let (mut models, release, started) = held_and_ready_providers();
+    let temp = tempfile::tempdir().unwrap();
+    let store = ModelsStore::open(temp.path().join("catalog.json")).unwrap();
+    models.set_models_store(store.clone());
+
+    let report = {
+        let refresh = models.refresh(Default::default());
+        tokio::pin!(refresh);
+        assert!(futures_util::poll!(&mut refresh).is_pending());
+        let started = started.notified();
+        tokio::pin!(started);
+        assert!(futures_util::poll!(started).is_ready());
+        assert_eq!(store.revision(), 0);
+        assert!(!store.path().exists());
+        release.send(()).unwrap();
+        refresh.await.unwrap()
+    };
+
+    assert_eq!(report.status(), RefreshStatus::Published);
+    assert_eq!(store.revision(), 1);
+    let reopened = ModelsStore::open(store.path()).unwrap();
+    assert_eq!(reopened.snapshot().catalogs.len(), 2);
+    assert!(models.get_model("a-held", "held").is_some());
+    assert!(models.get_model("b-independent", "ready").is_some());
+}
+
+fn held_and_ready_providers() -> (
+    Models,
+    tokio::sync::oneshot::Sender<()>,
+    Arc<tokio::sync::Notify>,
+) {
+    let mut models = Models::new();
+    let (hold, held) = tokio::sync::oneshot::channel();
+    let (release, ready) = tokio::sync::oneshot::channel();
+    release.send(()).unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    register(
+        &mut models,
+        Box::new(BarrierRefreshProvider::new(
+            "a-held",
+            vec![model_info("held", "Held")],
+            Arc::default(),
+            held,
+        )),
+    );
+    register(
+        &mut models,
+        Box::new(BarrierRefreshProvider::new(
+            "b-independent",
+            vec![model_info("ready", "Ready")],
+            started.clone(),
+            ready,
+        )),
+    );
+
+    (models, hold, started)
+}
+
+#[tokio::test]
 async fn custom_catalog_source_publishes_and_retains_failed_sources() {
     let mut collection = Models::new();
     // Catalog sources publish dynamic catalogs for registered providers.

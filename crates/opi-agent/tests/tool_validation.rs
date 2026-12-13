@@ -17,7 +17,7 @@ use opi_agent::authority::{
 use opi_agent::evidence::{PermissionReference, PermissionScope, PolicyReference};
 use opi_agent::hooks::{
     AfterToolCallContext, AfterToolCallResult, AgentHooks, BeforeToolCallContext,
-    BeforeToolCallResult, ShouldStopAfterTurnContext,
+    BeforeToolCallResult, FinishTurnContext, TurnDecision,
 };
 use opi_agent::loop_types::{
     AgentError, AgentLoopConfig, AgentLoopContext, InferenceConfig, ModelSelection, NextTurnState,
@@ -143,6 +143,32 @@ fn valid_args_pass_validation() {
     });
     let args = json!({ "name": "Alice" });
     assert!(validate(&schema, &args).is_ok());
+}
+
+#[test]
+fn tool_registration_checks_formats_and_rejects_only_reached_dangling_refs() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "date": {"type": "string", "format": "date"},
+            "details": {"$ref": "#/$defs/missing"}
+        }
+    });
+    let registered = validation::ToolSchemaIr::compile(&schema);
+    let valid = json!({"date": "2024-02-29"});
+    assert_eq!(registered.validate(&valid).unwrap(), valid);
+    let invalid = json!({"date": "2023-02-29"});
+    let failure = registered.validate(&invalid).unwrap_err();
+    assert_eq!(failure.errors, ["/date: format: expected format date"]);
+    assert!(!failure.to_string().contains("2023-02-29"));
+    let missing = json!({"date": "2024-02-29", "details": "untrusted details"});
+    let failure = registered.validate(&missing).unwrap_err();
+    assert_eq!(
+        failure.errors,
+        ["/details: $ref: unresolved reference #/$defs/missing"]
+    );
+    assert_eq!(invalid, json!({"date": "2023-02-29"}));
+    assert_eq!(missing["details"], "untrusted details");
 }
 
 #[test]
@@ -532,13 +558,6 @@ impl AgentHooks for ProbeHooks {
             .collect())
     }
 
-    fn should_stop_after_turn(
-        &self,
-        _: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        Box::pin(async { false })
-    }
-
     fn before_tool_call(
         &self,
         _: BeforeToolCallContext,
@@ -608,6 +627,7 @@ fn tool_call_response(call_id: &str, name: &str, args: &str) -> Vec<AssistantStr
         id: call_id.to_string(),
         name: name.to_string(),
         arguments: args.to_string(),
+        namespace: None,
         arguments_error: None,
         signature: None,
     };
@@ -744,8 +764,8 @@ async fn phase8_tool_validation_failure_contract() {
 
 #[tokio::test]
 async fn normalization_coerces_before_authorization_and_execution() {
-    // The model proposes a numeric string; the SDK normalizer converts the
-    // clone ("7" -> 7) and the original schema admits the normalized root.
+    // The SDK normalizes both numeric strings, including the one proposed as
+    // a scalar for an array. The original schema checks the normalized root.
     // The before-hook observes the RAW proposal; the authorizer and the
     // tool implementation receive the NORMALIZED value (AUT-002: the exact
     // validated value is the value authorized and executed).
@@ -763,8 +783,11 @@ async fn normalization_coerces_before_authorization_and_execution() {
                 description: "capture tool".into(),
                 input_schema: json!({
                     "type": "object",
-                    "properties": { "n": { "type": "integer" } },
-                    "required": ["n"]
+                    "properties": {
+                        "n": { "type": "integer" },
+                        "samples": { "type": "array", "items": { "type": "integer" } }
+                    },
+                    "required": ["n", "samples"]
                 }),
                 constrained_sampling: None,
             }
@@ -807,12 +830,6 @@ async fn normalization_coerces_before_authorization_and_execution() {
                 })
                 .collect())
         }
-        fn should_stop_after_turn(
-            &self,
-            _: ShouldStopAfterTurnContext,
-        ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-            Box::pin(async { false })
-        }
         fn before_tool_call(
             &self,
             ctx: BeforeToolCallContext,
@@ -852,7 +869,7 @@ async fn normalization_coerces_before_authorization_and_execution() {
     }
 
     let provider = ScriptedProvider::new(vec![
-        tool_call_response("call-1", "count", r#"{"n": "7"}"#),
+        tool_call_response("call-1", "count", r#"{"n": "42.1", "samples": "7.5"}"#),
         text_response("done"),
     ]);
     let context = AgentLoopContext {
@@ -897,17 +914,17 @@ async fn normalization_coerces_before_authorization_and_execution() {
 
     assert_eq!(
         hook_args.lock().unwrap().clone(),
-        Some(json!({ "n": "7" })),
+        Some(json!({ "n": "42.1", "samples": "7.5" })),
         "before_tool_call observes the raw proposal"
     );
     assert_eq!(
         authorized_args.lock().unwrap().clone(),
-        Some(json!({ "n": 7 })),
+        Some(json!({ "n": 42, "samples": [7] })),
         "the authorizer sees the normalized value"
     );
     assert_eq!(
         executed_args.lock().unwrap().clone(),
-        Some(json!({ "n": 7 })),
+        Some(json!({ "n": 42, "samples": [7] })),
         "the tool executes with the normalized value"
     );
 }
@@ -933,17 +950,12 @@ async fn upstream_unicode_tool_arguments_cross_authority_once() {
                                 "script": {"type": "string", "pattern": "^\\p{Script=Beria_Erfe}$"},
                                 "letter": {"type": "string", "pattern": "^\\p{Letter}$"},
                                 "count": {"type": "integer"},
-                                "once": {"type": ["null", "integer"]}
+                                "once": {"$ref": "#/$defs/recursive_items"}
                             },
                             "required": ["script", "letter", "count"],
                             "additionalProperties": false
-                        }
-                    },
-                    "type": "object",
-                    "properties": {
-                        "count": {"type": "integer"},
-                        "once": {"type": "null", "const": false},
-                        "ignored": 1
+                        },
+                        "recursive_items": {"items": {"$ref": "#/$defs/recursive_items"}}
                     }
                 }),
                 constrained_sampling: None,
@@ -1010,7 +1022,7 @@ async fn upstream_unicode_tool_arguments_cross_authority_once() {
     );
     let invalid =
         format!(r#"{{ "script": "7", "letter": "{character}", "count": "7", "once": 0 }}"#);
-    let expected = json!({"script": character.to_string(), "letter": character.to_string(), "count": 7, "once": null});
+    let expected = json!({"script": character.to_string(), "letter": character.to_string(), "count": 7, "once": [0]});
 
     for mode in [ExecutionMode::Sequential, ExecutionMode::Parallel] {
         let executed = Arc::new(Mutex::new(Vec::new()));
@@ -1019,10 +1031,8 @@ async fn upstream_unicode_tool_arguments_cross_authority_once() {
             mode,
             executed: executed.clone(),
         };
-        // The malformed properties map is inert for final validation, while
-        // the normalizer still walks its children; $ref validates the result.
-        // The first pass changes 0 to null. A second pass would delete this
-        // optional key, so equality below detects duplicate normalization.
+        // The recursive items schema wraps the scalar once per conversion.
+        // A second conversion would wrap the leaf again.
         let schema = validation::ToolSchemaIr::compile(&tool.definition().input_schema);
         assert_eq!(
             schema
@@ -1032,7 +1042,7 @@ async fn upstream_unicode_tool_arguments_cross_authority_once() {
         );
         assert_eq!(
             schema.validate(&expected).unwrap(),
-            json!({"script": character.to_string(), "letter": character.to_string(), "count": 7})
+            json!({"script": character.to_string(), "letter": character.to_string(), "count": 7, "once": [[0]]})
         );
         let provider = opi_ai::test_support::MockProvider::new(
             "mock",
@@ -1105,11 +1115,11 @@ async fn upstream_unicode_tool_arguments_cross_authority_once() {
             .collect();
         assert_eq!(retained, [raw.as_str(), invalid.as_str()]);
         let completed = hooks.completed.lock().unwrap();
-        assert!(!completed[0].tool_results[0].is_error);
-        assert_eq!(completed[0].tool_results[0].not_executed, None);
-        assert!(completed[1].tool_results[0].is_error);
+        assert!(!completed[0][0].is_error);
+        assert_eq!(completed[0][0].not_executed, None);
+        assert!(completed[1][0].is_error);
         assert_eq!(
-            completed[1].tool_results[0].not_executed,
+            completed[1][0].not_executed,
             Some(opi_ai::message::ToolNotExecutedReason::SchemaValidationFailed)
         );
     }
@@ -1476,7 +1486,7 @@ struct LengthProbeHooks {
     before_args: Mutex<Vec<serde_json::Value>>,
     after: AtomicUsize,
     prepare: AtomicUsize,
-    completed: Mutex<Vec<ShouldStopAfterTurnContext>>,
+    completed: Mutex<Vec<Vec<opi_ai::message::ToolResultMessage>>>,
     stop: bool,
 }
 
@@ -1508,13 +1518,23 @@ impl AgentHooks for LengthProbeHooks {
         Box::pin(async { AfterToolCallResult::Keep })
     }
 
-    fn should_stop_after_turn(
-        &self,
-        context: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        self.completed.lock().unwrap().push(context);
+    fn finish_turn<'a>(
+        &'a self,
+        context: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
+        self.completed
+            .lock()
+            .unwrap()
+            .push(context.tool_results.to_vec());
         let stop = self.stop;
-        Box::pin(async move { stop })
+        Box::pin(async move {
+            Ok(if stop {
+                TurnDecision::Stop
+            } else {
+                TurnDecision::Natural
+            })
+        })
     }
 
     fn prepare_next_turn(
@@ -1537,6 +1557,7 @@ fn length_response(arguments: &[&str]) -> Vec<AssistantStreamEvent> {
                 id: format!("partial-{index}"),
                 name: "length_probe".into(),
                 arguments: (*arguments).into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },
@@ -1580,9 +1601,7 @@ fn length_context(
     }
 }
 
-async fn check_arguments_error_rejection(mode: ExecutionMode) {
-    let raw = r#"{"value":7}"#;
-    let marker = "final argument parse failed";
+async fn check_arguments_error_rejection(mode: ExecutionMode, raw: &str, marker: Option<&str>) {
     let mut message = base_msg();
     message.stop_reason = StopReason::ToolUse;
     message.content.push(AssistantContent::ToolCall {
@@ -1590,7 +1609,8 @@ async fn check_arguments_error_rejection(mode: ExecutionMode) {
             id: "marked".into(),
             name: "length_probe".into(),
             arguments: raw.into(),
-            arguments_error: Some(marker.into()),
+            namespace: None,
+            arguments_error: marker.map(str::to_owned),
             signature: None,
         },
     });
@@ -1621,7 +1641,7 @@ async fn check_arguments_error_rejection(mode: ExecutionMode) {
     assert_eq!(
         executions.load(Ordering::SeqCst),
         0,
-        "owned arguments_error must reject a parseable proposal"
+        "a marked or non-object proposal cannot run"
     );
     assert_eq!(authorizations.load(Ordering::SeqCst), 0);
     assert_eq!(
@@ -1629,7 +1649,10 @@ async fn check_arguments_error_rejection(mode: ExecutionMode) {
         1,
         "the existing proposal observer still runs"
     );
-    assert_eq!(*hooks.before_args.lock().unwrap(), vec![json!({"value":7})]);
+    assert_eq!(
+        *hooks.before_args.lock().unwrap(),
+        vec![serde_json::from_str::<serde_json::Value>(raw).unwrap()]
+    );
     assert_eq!(hooks.after.load(Ordering::SeqCst), 0);
     let proposal = result
         .state()
@@ -1646,12 +1669,12 @@ async fn check_arguments_error_rejection(mode: ExecutionMode) {
         })
         .expect("the raw rejected proposal is retained");
     assert_eq!(proposal.arguments, raw);
-    assert_eq!(proposal.arguments_error.as_deref(), Some(marker));
+    assert_eq!(proposal.arguments_error.as_deref(), marker);
     let round_trip: ToolCall =
         serde_json::from_str(&serde_json::to_string(proposal).unwrap()).unwrap();
     assert_eq!(&round_trip, proposal);
     let completed = hooks.completed.lock().unwrap();
-    let rejected = &completed[0].tool_results[0];
+    let rejected = &completed[0][0];
     assert!(rejected.is_error);
     assert_eq!(
         rejected.not_executed,
@@ -1661,12 +1684,29 @@ async fn check_arguments_error_rejection(mode: ExecutionMode) {
 
 #[tokio::test]
 async fn arguments_error_prevents_sequential_authorization_and_execution() {
-    check_arguments_error_rejection(ExecutionMode::Sequential).await;
+    check_arguments_error_rejection(
+        ExecutionMode::Sequential,
+        r#"{"value":7}"#,
+        Some("final argument parse failed"),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn arguments_error_prevents_parallel_authorization_and_execution() {
-    check_arguments_error_rejection(ExecutionMode::Parallel).await;
+    check_arguments_error_rejection(
+        ExecutionMode::Parallel,
+        r#"{"value":7}"#,
+        Some("final argument parse failed"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn complete_non_object_arguments_are_invalid_json_for_an_agent_tool() {
+    for raw in ["[]", "true", "null"] {
+        check_arguments_error_rejection(ExecutionMode::Parallel, raw, None).await;
+    }
 }
 
 async fn check_length_tool_batch(mode: ExecutionMode, final_arguments: &str) {
@@ -1707,7 +1747,7 @@ async fn check_length_tool_batch(mode: ExecutionMode, final_arguments: &str) {
     assert_eq!(hooks.prepare.load(Ordering::SeqCst), 2);
     let completed = hooks.completed.lock().unwrap();
     assert_eq!(completed.len(), 3);
-    let rejected = &completed[0].tool_results;
+    let rejected = &completed[0];
     assert_eq!(rejected.len(), 2);
     for (index, result) in rejected.iter().enumerate() {
         assert_eq!(result.tool_call_id, format!("partial-{index}"));
@@ -1723,8 +1763,8 @@ async fn check_length_tool_batch(mode: ExecutionMode, final_arguments: &str) {
             OutputContent::Text { text } if text.contains("output token limit") && text.contains("not executed")
         )));
     }
-    assert!(!completed[1].tool_results[0].is_error);
-    assert_eq!(completed[1].tool_results[0].not_executed, None);
+    assert!(!completed[1][0].is_error);
+    assert_eq!(completed[1][0].not_executed, None);
     let batch_events: Vec<String> = events
         .lock()
         .unwrap()
@@ -1874,14 +1914,14 @@ async fn length_without_tools_does_not_create_continuation() {
     assert!(result.error().is_none(), "{result:?}");
     assert_eq!(*provider_calls.lock().unwrap(), 1);
     assert_eq!(hooks.prepare.load(Ordering::SeqCst), 0);
-    assert!(hooks.completed.lock().unwrap()[0].tool_results.is_empty());
+    assert!(hooks.completed.lock().unwrap()[0].is_empty());
     assert!(
         matches!(result.state().context.last(), Some(AgentMessage::Llm(Message::Assistant(message))) if message.stop_reason == StopReason::Length)
     );
 }
 
 #[tokio::test]
-async fn length_tool_failures_reach_stop_hook_before_queues_and_preparation() {
+async fn length_tool_failures_reach_finish_turn_before_queues_and_preparation() {
     use std::collections::VecDeque;
 
     let provider = ScriptedProvider::new(vec![length_response(&[r#"{"value":"salvaged"}"#])]);
@@ -1918,5 +1958,5 @@ async fn length_tool_failures_reach_stop_hook_before_queues_and_preparation() {
     assert_eq!(follow_up.lock().unwrap().len(), 1);
     let completed = hooks.completed.lock().unwrap();
     assert_eq!(completed.len(), 1);
-    assert!(completed[0].tool_results[0].is_error);
+    assert!(completed[0][0].is_error);
 }

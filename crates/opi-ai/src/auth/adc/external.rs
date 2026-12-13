@@ -524,7 +524,8 @@ async fn exchange_sts(
         body: Some(urlencoded_form(&pairs)),
         timeout: None,
     };
-    let (response, sends) = send_with_gaxios_retry(transport, request, &STS_BUDGET).await?;
+    let (response, sends) =
+        send_with_gaxios_retry(|request| transport.send(request), request, &STS_BUDGET).await?;
     if response.status != 200 {
         return Err(AdcResolutionError::ExchangeRejected {
             status: response.status,
@@ -745,7 +746,12 @@ pub(crate) async fn resolve_external_account(
         body: Some(body.to_string()),
         timeout: None,
     };
-    let (response, sends) = send_with_gaxios_retry(input.transport, request, &STS_BUDGET).await?;
+    let (response, sends) = send_with_gaxios_retry(
+        |request| input.transport.send(request),
+        request,
+        &STS_BUDGET,
+    )
+    .await?;
     if response.status != 200 {
         return Err(AdcResolutionError::ExchangeRejected {
             status: response.status,

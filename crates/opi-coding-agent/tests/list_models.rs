@@ -45,7 +45,7 @@ async fn vertex_listing_uses_one_catalog_for_express_and_bearer() {
         .unwrap()
         .map(|record| record.to_chat_model_info().unwrap())
         .collect();
-    assert_eq!(expected.len(), 13);
+    assert_eq!(expected.len(), 17);
     for selected in MODES {
         for name in MODES {
             env.remove(name);
@@ -138,7 +138,7 @@ async fn google_listing_uses_the_released_catalog_without_reading_credentials() 
         .unwrap()
         .map(|record| record.to_chat_model_info().unwrap())
         .collect();
-    assert_eq!(expected.len(), 23);
+    assert_eq!(expected.len(), 24);
     assert_eq!(listing.get_models(Some("google")), expected);
     assert_eq!(
         available_model_entries(&listing)
@@ -187,7 +187,7 @@ async fn azure_listing_uses_the_released_catalog_without_deployments() {
         .unwrap()
         .map(|record| record.to_chat_model_info().unwrap())
         .collect();
-    assert_eq!(expected.len(), 45);
+    assert_eq!(expected.len(), 38);
     assert_eq!(listing.get_models(Some("azure")), expected);
     assert_eq!(
         available_model_entries(&listing)
@@ -240,9 +240,13 @@ async fn openai_listing_uses_the_released_responses_catalog() {
         .unwrap()
         .map(|record| record.to_chat_model_info().unwrap())
         .collect();
-    assert_eq!(expected.len(), 44);
+    assert_eq!(expected.len(), 37);
     for provider in provider_ids {
-        assert_eq!(listing.get_models(Some(provider)).len(), 44, "{provider}");
+        assert_eq!(
+            listing.get_models(Some(provider)).len(),
+            expected.len(),
+            "{provider}"
+        );
         assert_eq!(
             entries
                 .iter()
@@ -271,20 +275,24 @@ async fn openai_listing_uses_the_released_responses_catalog() {
 }
 
 #[test]
-fn openrouter_listing_and_direct_profile_share_bundled_model_facts() {
+fn openrouter_listing_and_dispatch_share_bundled_model_facts() {
     use opi_ai::catalog::{Catalog, CatalogOperation};
     use opi_ai::providers::openrouter::openrouter_provider;
     use opi_coding_agent::config::OpiConfig;
-    use opi_coding_agent::provider_factory::build_collection_for_listing;
+    use opi_coding_agent::provider_factory::{build_collection_for_listing, build_provider};
 
     let mut config = OpiConfig::default();
+    config.defaults.model = "openrouter:openai/gpt-4o-mini".into();
     let key = "OPI_TEST_LIST_OPENROUTER_CATALOG";
     config.providers.openrouter.api_key_env = key.into();
     let _env = ScopedEnv::cleared_with_values(&[key], &[(key, "fixture")]);
     let listing = build_collection_for_listing(&config, &Default::default()).unwrap();
+    let product = build_provider(&config).unwrap();
     let direct = openrouter_provider(None);
     let catalog = Catalog::builtin().unwrap();
-    assert_eq!(listing.get_models(Some("openrouter")), direct.models());
+    let listed = listing.get_models(Some("openrouter"));
+    assert_eq!(listed.len(), 412);
+    assert_eq!(listed, product.models());
     for retired in [
         "deepseek/deepseek-r1",
         "anthropic/claude-sonnet-4",
@@ -297,13 +305,18 @@ fn openrouter_listing_and_direct_profile_share_bundled_model_facts() {
         );
         assert!(listing.get_model("openrouter", retired).is_none());
     }
-    assert!(!direct.models().is_empty());
-    for model in direct.models() {
+    for model in &listed {
         let record = catalog.model("openrouter", CatalogOperation::Chat, &model.id);
         let mut expected = record.unwrap().to_chat_model_info().unwrap();
         // A direct factory supplies its endpoint, including caller-configured proxies.
         expected.base_url = None;
         assert_eq!(model, &expected);
+    }
+    for model in direct.models() {
+        assert_eq!(
+            listing.get_model("openrouter", &model.id).as_ref(),
+            Some(model)
+        );
     }
 }
 
@@ -773,6 +786,7 @@ async fn listing_uses_selected_credential_kind_and_source_label() {
                 client_id: None,
                 enterprise_domain: None,
                 available_model_ids: None,
+                available_classifier_model_ids: None,
                 scopes: None,
             },
         )
@@ -791,6 +805,7 @@ async fn listing_uses_selected_credential_kind_and_source_label() {
             proxy: None,
             headers: Vec::new(),
             models: vec![model("model", "Model")],
+            model_headers: Default::default(),
         },
     );
     let outcome = build_collection_for_listing_with_store(&config, &store).await;
@@ -935,7 +950,7 @@ async fn github_copilot_static_catalog_lists_without_store_reads() {
         .unwrap()
         .map(|model| model.to_chat_model_info().unwrap())
         .collect();
-    assert_eq!(published.len(), 27);
+    assert_eq!(published.len(), 33);
     assert_eq!(collection.get_models(Some("github-copilot")), published);
     let entries = model_entries_from_registry(collection.registry())
         .into_iter()
@@ -982,7 +997,7 @@ async fn openai_codex_static_catalog_lists_without_store_reads() {
         .unwrap()
         .map(|record| record.to_chat_model_info().unwrap())
         .collect();
-    assert_eq!(published.len(), 8);
+    assert_eq!(published.len(), 10);
     assert_eq!(collection.get_models(Some("openai-codex")), published);
     let entries = model_entries_from_registry(collection.registry())
         .into_iter()
@@ -1402,7 +1417,7 @@ async fn bedrock_listing_matches_secret_free_runtime_auth_presence() {
         );
         if case.expected_present {
             let expected = opi_ai::providers::bedrock::model_catalog();
-            assert_eq!(expected.len(), 197);
+            assert_eq!(expected.len(), 208);
             assert_eq!(collection.get_models(Some("amazon-bedrock")), expected);
             assert_eq!(
                 entries

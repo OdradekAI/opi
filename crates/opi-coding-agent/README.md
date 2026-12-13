@@ -78,12 +78,15 @@ opi --image screenshot.png "Review this screenshot."
 opi --allow-mutating "Update the README."
 ```
 
+Put CLI options before the prompt. Use `--` before a prompt that starts with `-`.
+
 Inside the interactive TUI, manage stored OAuth credentials with:
 
 ```text
 /login anthropic
 /login github-copilot
 /login openai-codex
+/login openrouter
 /logout <provider>
 ```
 
@@ -99,7 +102,7 @@ Run `opi --help` for the exact current surface. Important commands and flags:
 | `-s, --system <FILE>` | Append a user system prompt file to the built-in coding prompt. |
 | `--non-interactive` | Force one-shot text mode; prompt text is still required. |
 | `--json` | Emit NDJSON session/agent events to stdout. |
-| `--json-compact` | Compact `--json`: text, thinking and tool-call deltas omit redundant cumulative content. |
+| `--json-compact` | Compact `--json`: text and thinking deltas omit cumulative content. |
 | `--rpc` | Start bidirectional JSONL command/event mode over stdin/stdout. |
 | `--allow-mutating` | Allow `write`, `edit`, and `bash` outside interactive mode. |
 | `--execution-strategy <fixed\|rules\|model>` | Select the `command.execute` routing strategy. |
@@ -110,6 +113,8 @@ Run `opi --help` for the exact current surface. Important commands and flags:
 | `--no-builtin-tools` | Disable built-in tools; the Reference Product does not register extension tool contributions. |
 | `--image <PATH>` | Attach one image to the initial prompt; repeatable. |
 | `--list-models` | List models exposed by configured providers and exit. |
+| `--offline` | Disable automatic network refresh of model catalogs. |
+| `--refresh-models [--force]` | Refresh public catalogs and the configured OpenRouter account catalog. Add `--force` to bypass the four-hour public catalog interval. |
 | `--list-sessions` | List stored sessions and exit. |
 | `--resume <ID>` | Resume a stored session. |
 | `--fork <ID>` | Fork a stored session into a new session. |
@@ -129,19 +134,55 @@ Run `opi --help` for the exact current surface. Important commands and flags:
 
 ## Providers
 
+`opi --refresh-models` checks the public Pi 1.6.1-compatible catalog for each
+configured `anthropic`, `openai`, `github-copilot`, and `openai-codex` provider.
+It sends provider IDs and cache validators to `pi.dev`. Catalog checks use
+credential presence, so expired login tokens can stay in the keychain until a
+model call needs them.
+
+The user config directory holds the atomic `remote-models.json` cache.
+Terminal and RPC sessions start from this cache and check the public catalogs
+in the background when due. The refresh can run for up to 15 seconds and
+ends when the foreground mode exits. Published chat metadata is available
+for subsequent model selection in that session and uses the provider's
+configured protocol, endpoint, and headers. `--offline` or the presence of
+`PI_OFFLINE` turns off automatic catalog network work, including Radius
+catalog lookup. `--list-models` and single-prompt runs use the local public
+catalog. Prompts can still use their configured model endpoints.
+A network failure keeps the last usable catalog. If the service withdraws
+a provider catalog, the next list or session uses the bundled models.
+
+OpenRouter checks the public shard and then calls `/models/user` using the
+configured OpenRouter API base and key. An existing keychain key takes
+precedence over `OPENROUTER_API_KEY` or the configured `api_key_env`. Online
+terminal and RPC startup check the account catalog in the background. A
+successful terminal login also starts an account check. `--offline` and
+`PI_OFFLINE` skip the automatic checks. Each account check requests the
+public shard without a cache validator before requesting `/models/user`.
+
+The resulting chat models, account limits, and prices are available offline
+for the same key and endpoint. Before the first successful refresh for a key
+and endpoint, opi offers the bundled OpenRouter chat catalog. Open the model
+picker again in the OpenRouter session to select a published model. Reopen a
+session bound to the previous account after changing keys. If a server returns
+401, 403 or 404 from `/models/user`, opi saves the public model list for that
+key and endpoint. Other request failures and cancellations preserve the
+previous snapshot.
+
 | Prefix | Backend | Default credentials/config |
 |--------|---------|----------------------------|
 | `anthropic:` | `AnthropicProvider` | `ANTHROPIC_API_KEY` |
 | `openai:` | `OpenAiResponsesProvider` | `OPENAI_API_KEY` |
 | `openai-responses:` | `OpenAiResponsesProvider` | `OPENAI_API_KEY` |
-| `openrouter:` | OpenRouter profile | `OPENROUTER_API_KEY` |
+| `openrouter:` | OpenRouter Chat Completions and Messages | [Migrated Pi key](#migrating-a-pi-openrouter-account), `/login openrouter`, or `OPENROUTER_API_KEY` |
 | `mistral:` | Mistral profile | `MISTRAL_API_KEY` |
 | `google:` | Gemini with the embedded Google chat catalog | `GEMINI_API_KEY` |
-| `amazon-bedrock:` | `BedrockProvider` under its canonical id | AWS env vars or shared AWS profile/config |
+| `amazon-bedrock:` | `BedrockProvider` under its canonical id | `AWS_BEARER_TOKEN_BEDROCK`, AWS signing credentials, or a shared AWS profile |
 | `azure:` | `AzureCatalogProvider` for Responses and Chat Completions | `AZURE_OPENAI_API_KEY` and a configured endpoint, `AZURE_OPENAI_BASE_URL` or `AZURE_OPENAI_RESOURCE_NAME` |
 | `google-vertex:` | Vertex AI with the embedded chat catalog | `GOOGLE_CLOUD_API_KEY` for Express, or ADC / `VERTEX_ACCESS_TOKEN` with project and location |
 | `github-copilot:` | Embedded opi catalog mapped across Anthropic Messages, OpenAI Chat Completions and OpenAI Responses | OS keychain via `/login github-copilot` |
-| `openai-codex:` | Embedded opi catalog on the dedicated Codex Responses route | OS keychain via `/login openai-codex` |
+| `openai-codex:` | Embedded opi catalog on the dedicated Codex Responses route | [Migrated Pi account](#migrating-a-pi-openai-codex-account) or OS keychain via `/login openai-codex` |
+| `radius:` | Gateway catalog on the Pi Messages route | [Migrated Pi account](#migrating-a-pi-radius-profile), OS keychain via `/login radius`, or `RADIUS_API_KEY` |
 | configured profile | OpenAI-compatible profile | profile-specific `api_key_env`, `base_url`, and model list |
 
 Provider credential env names, base URLs, and proxies can be
@@ -170,7 +211,8 @@ Remove `[providers.google-vertex].models` and select a current model in
 uses `GOOGLE_CLOUD_API_KEY` and the publisher collection. For Bearer
 authentication via ADC or `VERTEX_ACCESS_TOKEN`, set both `project` and
 `location` under `[providers.google-vertex]`. A `base_url` host or path prefix
-routes either mode through a proxy.
+routes either mode through a proxy. The CLI adds the project and location path
+for Bearer calls.
 
 ### Canonical provider ids and legacy reference migration (task 20.34)
 
@@ -220,6 +262,154 @@ tokens are strictly greater than `input_tokens_above`, and provider-managed
 authentication headers are reserved. The subscription-only
 `openai-codex-responses` wire cannot be selected by custom TOML.
 
+For requests through the coding agent, the provider and its model can each
+define a `headers` table. The selected model's values take precedence over
+provider values. Per-call options can override values or remove them with
+`null` before the header transform. For example, a header value
+`tenant-${ACME_TENANT}` expands the variable for the selected credential
+on each call. Both `$NAME` and `${NAME}` work inside values. Use `$$` for a
+literal dollar sign and `$!` for a literal exclamation mark. A leading `!` is
+literal text.
+
+`api_key_env` names the ambient API-key variable. The normal lookup tries
+the stored key before that variable.
+Embedded applications can supply `Request::with_auth_env` for one call. Those
+values take precedence over the stored credential's scoped values and ambient
+values. An empty override falls back to ambient lookup. An unresolved header
+variable fails before the provider sends a request. The credential and
+resolved header values are reused across retries of that call. Standalone
+adapters returned by `build_provider` or `build_provider_with_resolver` use
+the validated provider header strings.
+
+For a mapped custom route, use `Request::with_auth_api_key` to supply a key for
+one Models chat call, or `ChatAuthOptions::api_key` to inspect the same choice.
+An explicit key bypasses the store and resolves required header variables from
+the call's environment overrides and ambient values. An explicit empty key
+leaves that lookup unconfigured and the call fails before a model request.
+
+Custom `openai-responses` models generate session affinity by default. Set
+`prompt_cache_key_mode` under the model's `compat` to `auto`, `enabled`, or
+`disabled`. `disabled` suppresses the generated cache key. Set
+`send_session_id_header = false` to suppress the generated key and headers for
+that mapped model. [Responses affinity formats](../opi-ai/docs/providers.md)
+
+For a custom provider that serves only `openai-responses` models, set explicit
+`session-id` or `x-client-request-id` values in its `headers` table. Use
+lowercase names to replace the generated values directly. These overrides
+apply to the HTTP fields, and cache keys still derive from the session ID.
+
+For a custom provider that serves only `anthropic-messages` models, set
+`anthropic-beta` in its `headers` table to select a comma-separated feature
+list. SDK model and call options can replace or remove it. Authentication and
+transport fields follow the provider's admission rules.
+
+Set `supports_message_threads = true` in an Anthropic Messages model's
+`compat` when its gateway supports the thread field. Use `false` to opt out.
+[Anthropic message threads](../opi-ai/docs/providers.md#anthropic-message-threads)
+
+### Migrating a Pi Radius profile
+
+Run `opi --list-models` or start opi to adopt a saved `radius` profile.
+Opi reads the user-level Pi directory at `~/.pi/agent` or the absolute path
+in `PI_CODING_AGENT_DIR`. It brings over the gateway from `models.json`
+and the Radius selection from `settings.json`. Opi model selection settings
+and command-line flags take precedence.
+
+The offline list restores Pi's saved Radius catalog, including an empty
+catalog. If Pi has no saved catalog, opi uses the chat models in the old
+OAuth entry. Opi saves its own copy. A long-lived session on Radius refreshes
+the directory on startup, with a five-second wait budget. A single-prompt invocation
+can use its cached selection. Set `PI_OFFLINE=1` to suppress the startup
+refresh. An explicitly submitted prompt still requires access to its model.
+
+For a usable saved OAuth account or literal API key, migration needs a
+working OS keychain. Opi checks `auth.json` first and uses `oauth.json` or
+the legacy settings API key when `auth.json` is absent. An account already
+in the keychain for the same gateway takes precedence. Credentials and model
+endpoints stay bound to that gateway's origin. Opi keeps the original Pi
+files and resumes using its own settings and cache once they are adopted.
+Explicit logout keeps the old account from being imported again.
+
+An adopted account can make its first request without manual import or a
+new sign-in. If the gateway revokes the saved account or its refresh token,
+sign in on the same gateway with `/login radius`. A locked or unavailable
+keychain must be made available for OAuth to persist. Pi-specific aliases
+for custom Radius provider IDs are outside this migration path. Once opi
+starts rotating credentials, continue using the account in opi to avoid
+reusing an old Pi refresh token.
+
+### Migrating a Pi GitHub Copilot account
+
+Run `opi --list-models` or start an opi session to use a saved Pi
+`github-copilot` OAuth account. Opi reads `auth.json` in the user-level
+`~/.pi/agent` directory or the absolute path in `PI_CODING_AGENT_DIR`.
+It checks legacy `oauth.json` only when `auth.json` is absent.
+
+Opi brings the account and its chat and classifier lists into the OS
+keychain. The model list works offline, including with an expired access
+token. An existing opi account takes precedence. For a migrated account,
+opi can use Pi's saved Copilot model or pick an available Copilot model
+when no opi setting or command line option supplies the model.
+
+The first online request refreshes a token when needed. A usable GitHub
+grant needs no new sign-in. If GitHub revokes that grant, sign in with
+`/login github-copilot`. Opi leaves the Pi files in place. After you
+explicitly log out in opi, it keeps that account signed out on reopen.
+
+If you use Pi with `COPILOT_GITHUB_TOKEN`, keep it set when starting opi.
+With only Copilot configured, opi uses the saved Pi Copilot model when
+available or starts on `github-copilot:gpt-6.1-sol`. An explicit opi model
+or a configured implicit Anthropic route keeps precedence. The environment
+token lives in the process environment and works without OAuth sign-in.
+Signing out removes the saved account, so subsequent requests can use a
+token still present in the environment.
+
+### Migrating a Pi OpenAI Codex account
+
+Run `opi --list-models` or start an opi session to import the saved
+`openai-codex` OAuth account into the system keychain. The source is
+`~/.pi/agent/auth.json` or the file within the absolute `PI_CODING_AGENT_DIR`.
+If `auth.json` is absent, opi checks legacy `oauth.json`. An existing opi
+account takes precedence. On startup without an explicitly configured model,
+opi uses the imported model selection when it exists in the local catalog.
+
+Opi refreshes the token on the first request when the remaining lifetime is
+five minutes or less. A usable saved grant needs no manual import or sign-in.
+If the grant has expired or been revoked, sign in with `/login openai-codex`.
+An explicit opi logout prevents reimport on reopen. Opi leaves the original
+Pi file in place. After the first successful refresh in opi, continue using
+the account in opi so both products do not spend the same refresh token.
+
+The Codex connection and its token exchange use the same selected HTTP(S)
+proxy. Keep the process `HTTPS_PROXY` and `NO_PROXY` settings or keep Pi's
+user-level `settings.json` with `httpProxy`. Opi uses that saved value when
+the HTTPS proxy variable is absent, before falling back to `HTTP_PROXY`.
+If the proxy is configured only in the operating system, provide its URL
+through `HTTPS_PROXY`. The official Codex endpoints use the default TLS roots
+when the proxy tunnels their TLS connections.
+[SDK proxy and private CA configuration](../opi-ai/docs/transport.md)
+
+### Migrating a Pi OpenRouter account
+
+Start opi or run `opi --list-models` to import a saved OpenRouter OAuth
+credential or literal API key from the user-level `auth.json` into the OS
+keychain. Opi also reads legacy `oauth.json` and `settings.json` API keys
+when `auth.json` is absent. The source profile is `~/.pi/agent` or the
+absolute directory in `PI_CODING_AGENT_DIR`. An existing opi credential takes
+precedence. Without an explicit model, opi can use the saved Pi selection
+when the model exists in its local OpenRouter catalog.
+
+A valid saved key needs no manual import or sign-in. The first successful
+online refresh builds a catalog scoped to that key and endpoint. Pi's old
+provider-only catalog lacks the account identity needed for this cache.
+Use `/login openrouter` to replace a revoked key. The browser callback
+completes after exchanging its code for a permanent key. Closing a pending
+exchange leaves the previous credential in place. After a successful login,
+closing the session during catalog refresh keeps the saved key. `/logout
+openrouter` removes the local key and prevents the old Pi profile from
+recreating it. Source files stay intact. For keys supplied by a Pi command or
+environment template, configure the equivalent `api_key_env` or sign in.
+
 ## Credential Store and OAuth
 
 `opi-ai` owns the IO-free `CredentialStore`, `OAuthProvider`,
@@ -228,22 +418,42 @@ authentication headers are reserved. The subscription-only
 cross-process `credential.lock`, and provider HTTP refresh. Persisted API keys
 and OAuth envelopes use the OS keychain; API keys can fall back to their env
 source when the backend is unavailable. No opi-managed plaintext credential
-file is created. `opi doctor` and credential-gated `--list-models` paths await
-secret-free probes and format only redacted
-present/absent/backend-unavailable state; the unconditional static GitHub
-Copilot and OpenAI Codex subscription catalogs perform no credential probe
-during listing.
+file is created. `opi doctor` and provider presence checks use secret-free
+probes and report redacted present, absent or backend-unavailable status.
+OpenAI Codex can show its local catalog before networking or token refresh.
 
-Production startup installs Windows Credential Manager on Windows, macOS
-Keychain Services on macOS, or Freedesktop Secret Service on Linux before any
-credential-aware path constructs an entry.
+Before opening a credential entry, opi selects the existing OS backend for
+its process. It uses Windows Credential Manager on Windows, macOS Keychain
+Services on macOS, and Freedesktop Secret Service on Linux. Async credential
+calls run on blocking workers. A worker holds the credential lock until its
+protected operation returns, even if its caller stops waiting.
 
-`github-copilot` uses the embedded opi-ai catalog for listing and runtime
-selection across Anthropic Messages, OpenAI Chat Completions and OpenAI
-Responses. Listing reads local model data. Requests use stored OAuth
-credentials and the endpoint selected for the account. `openai-codex` uses
-the embedded Codex catalog for listing and runtime selection. Its dedicated
-adapter sends requests to `/codex/responses`.
+On Windows, entries such as the saved OpenRouter key are scoped to the
+Windows user and provider. `APPDATA` selects opi's configuration directory,
+and `PI_CODING_AGENT_DIR` selects the Pi migration source. Configurations under
+the same Windows user share the OpenRouter credential entry.
+
+`github-copilot` starts with the embedded opi-ai catalog and routes across
+Anthropic Messages, OpenAI Chat Completions and OpenAI Responses. The CLI list,
+terminal picker and RPC model switches filter the merged public catalog with
+chat IDs from the current keychain OAuth entry. These reads work offline.
+An older login with the chat list omitted or an environment token alone
+offers the full catalog. An empty account list offers zero picker entries.
+A saved default or an explicit startup model can still reference any model
+in the merged catalog. Each request prefers the current saved OAuth
+credential and its account endpoint. When the keychain has no credential
+or its backend cannot read the presence marker, a non-blank
+`COPILOT_GITHUB_TOKEN` is sent as a Bearer to
+`https://api.individual.githubcopilot.com`. A failed OAuth refresh ends the
+request. If the API rejects the environment token, replace its value before
+sending a new request.
+`openai-codex` starts with the embedded Codex
+catalog and sends requests to `/codex/responses`. New sessions can select
+chat models from the saved public catalogs.
+
+Copilot OAuth records its account classifier IDs in the keychain alongside
+chat picker IDs. Existing opi entries without classifier metadata expose the
+local classifier catalog and acquire the account list on successful refresh.
 
 `/login openai-codex` offers Browser (default) and Device Code. Anthropic and
 Codex Browser are PKCE flows with callback/manual-paste fallback. GitHub
@@ -251,9 +461,10 @@ Copilot and Codex Device Code call `present_device_code`, poll their provider
 endpoint, and never call `await_manual_code`. Persisted credentials use the
 native OS keychain. The development ids `copilot` and `codex` have no alias or
 credential migration; users of those development entries must log in again
-with the canonical id. `ANTHROPIC_OAUTH_TOKEN` is a non-refreshable bearer
-source and takes precedence over `ANTHROPIC_API_KEY` when no stored credential
-exists.
+with the canonical id. With no saved credential, `ANTHROPIC_AUTH_TOKEN` sends a
+raw Bearer header before the non-refreshable subscription token
+`ANTHROPIC_OAUTH_TOKEN` and the configured API key. Offline Anthropic listing and
+selection use the bundled SDK model catalog and retain the previous model IDs.
 
 After a pre-output `CredentialNeeded`, the outer TUI retries the same pending
 turn exactly once only when an explicit login succeeds for the same provider;
@@ -457,6 +668,11 @@ backend. `[execution] strategy = "fixed"|"rules"|"model"` with
 
 ## Modes
 
+When the interactive, one-shot, or RPC runner finishes a session, it waits for
+that session's model resources after the active run settles. The saved JSONL
+remains available for resume. Reopening the same session starts with its
+configured strict-tool preferences on Bedrock and Anthropic.
+
 ### Interactive
 
 With no prompt args, `opi` starts the ratatui TUI. Slash commands include:
@@ -479,14 +695,32 @@ With no prompt args, `opi` starts the ratatui TUI. Slash commands include:
 | `/logout <provider>` | Delete the provider's stored credential. |
 | `exit` / `quit` | Exit. |
 
+After a successful `/session`, `/fork`, or `/clone` replacement, the TUI
+awaits `session_shutdown` for the outgoing session, then releases its model
+resources before accepting the next prompt. Resuming the same ID also closes
+the outgoing session. `/branch` and `/tree` navigate within the active session
+and retain its resources. On exit, the TUI waits for credential writes already
+admitted by the active runtime's authentication calls to finish or fail.
+After replacement, the store can finish earlier writes while the host is
+alive. A current write queued behind an earlier one still waits for the
+same store lock. The interactive CLI restores the terminal and exits once
+the active session has settled. Process exit can interrupt an outgoing write
+that is still pending. A forced termination can interrupt a current write or
+leave its result unobserved. An external keychain service can finish a write
+it already accepted after the CLI exits.
+
 ### Non-interactive and JSON
 
 Text mode writes assistant text to stdout and diagnostics to stderr. `--json`
 writes a schema header, serialized session/agent events, and a final
-`session_summary` as NDJSON. The current NDJSON schema version is
-`NDJSON_SCHEMA_VERSION = 2`. In `session_summary`, `turns` counts accepted user
+`session_summary` as NDJSON. The `session_header.schema_version` is `3`. Tool argument previews stream as the call is generated.
+In `session_summary`, `turns` counts accepted user
 prompt turns, while `provider_turns` counts provider request/response cycles
 (`TurnStart` events), so a tool-using prompt usually has `provider_turns > turns`.
+The product's NDJSON and RPC `MessageStart` events mark the start of assistant
+streaming. Applications that embed `opi-agent` directly can subscribe to the
+additional input, tool result, and abort lifecycle events in-process. The CLI and RPC streams
+carry complete tool calls and execution events.
 Token totals include each completed assistant response, including responses
 from failed prompts. They start with restored committed usage and accumulate
 for the runner's lifetime; failed prompts still do not become durable session
@@ -512,15 +746,29 @@ callbacks needs an independently driven token, as in the CLI's multi-thread
 runtime; a blocked writer thread exits when its OS write returns or the process
 exits.
 
-`--json-compact` is an opt-in flag that omits `assistant_event.partial` from
-`text_delta`, `thinking_delta`, and `tool_call_delta` updates. Those updates
-retain block positions and tool identity while emptying cumulative text,
-thinking, opaque data and tool arguments from `event.message`; signatures are
-omitted with their thinking snapshots. Delta payloads remain available, and
-block-end events plus terminal `Done`/`MessageEnd` snapshots retain the complete
-content. Long delta streams no longer repeat the accumulated payload on each
-update. Default `--json`, durable sessions, model-facing continuation and
-`NDJSON_SCHEMA_VERSION = 2` are unchanged.
+`--json-compact` omits `assistant_event.partial` from `text_delta` and
+`thinking_delta` updates before serialization. The updates keep block positions
+and delta payloads. Cumulative content fields in `event.message` are empty,
+and stripped thinking blocks omit signatures. Complete assistant messages
+and tool results remain available in the stream. Default `--json` writes the
+full snapshots from the product event projection.
+
+#### Tool argument previews
+
+Both protocols emit `tool_call_start`, `tool_call_delta`, and `tool_call_end`
+under `MessageUpdate.assistant_event`. JSON mode wraps `MessageUpdate` in an
+`Agent` line. RPC writes `MessageUpdate` directly. These tool updates use the
+same compact shape in both modes, including with `--json-compact`.
+
+Track each `content_index` within its assistant message. The start event
+provides `id`, `tool_name`, an optional `namespace`, and an `arguments` string.
+For each delta, keep the first `keep_bytes` UTF-8 bytes of the current preview
+and append `delta`. The offset always lands on a character boundary. An update
+can have an empty `delta` while the public preview stays the same. Arguments
+are redacted as in Agent subscriptions, and incomplete arguments may be
+withheld until a public preview is available. `tool_call_end.tool_call` carries
+the completed public call. Use `MessageEnd` for the final assistant message
+and discard unfinished previews when that message or run ends.
 
 On a provider stream failure, stderr retains the human summary followed by one
 JSON `DiagnosticPayload` line with `code`, `source`, `severity`, `message` and
@@ -550,9 +798,19 @@ and other embedders. This is an unstable 0.x protocol; clients must check the
 is `3`. Startup diagnostics are surfaced in the `startup_diagnostics` field of
 that ready header.
 
+The ready header reports `event_version: 3` for the same tool argument previews as `--json`.
+
 Commands include `prompt`, `continue`, `steer`, `follow_up`, `abort`,
 `set_model`, `set_thinking_level`, `compact`, `session_info`,
 `extension_command`, `trace`, and `quit`.
+
+`quit` acknowledges the request before teardown. On `quit` or input EOF,
+RPC waits for the active run, `session_shutdown`, model resource release,
+and settlement of that runtime's admitted credential writes, in that order.
+If the run is still active five seconds into shutdown, RPC requests a task
+abort and joins it. The hook and release use the last persisted session ID
+adopted by that task, including a child created during preflight. An RPC
+output failure runs the same shutdown sequence before returning a runtime failure.
 
 Runtime-state rejection responses may include `error_code` values:
 `unsupported_trace_request`, `agent_busy`, `harness_unavailable`,
@@ -704,6 +962,13 @@ those lifecycle gates remain independent. Packages are trusted code with the
 launching user's OS permissions, and package permission declarations are
 metadata rather than enforced sandbox policy.
 
+An extension adapter can advertise `session_shutdown` in its hook capabilities.
+The host sends a `hook` with a `reason` of `quit`, `resume`, or `fork`, the
+outgoing `session_id` and `session_file` when present, and the
+`target_session_file` on replacement. The host awaits `hook_result` before
+releasing model resources. A hook failure produces a redacted warning and
+shutdown proceeds.
+
 ## Library Use
 
 `CodingHarness` is the embedding entry point. It can be built directly or
@@ -714,6 +979,45 @@ diagnostics.
 Common methods include `prompt`, `prompt_with_content`, `queue_images`,
 `subscribe`, `cancel`, `cancel_token`, `set_model`, `model_picker_items`, `branch_picker_items`,
 `resource_metadata`, `resolve_theme`, and `session`.
+
+For a harness built with the product provider bundle, call
+`available_classifiers(Some(provider))` to list classifiers with configured
+credentials without network access. The bundled routes include TypeSafe,
+OpenRouter, OpenCode Zen, Vercel AI Gateway, OpenAI Decisions and Cloudflare
+Workers AI. A configured Radius gateway exposes its restored classifier catalog
+on session startup. Copilot includes admitted records from its saved public
+shard and filters them using the current account's classifier list. An empty
+Copilot list hides every entry. `classifier_model` looks up known records by
+provider and ID independently of discovery.
+
+Use `classify(provider, id, context, call)` to run a known classifier
+with the current account. The returned result carries the classifier answers,
+usage and any provider failure. Use `ClassifierCall::cancel` to cancel the
+request and `ClassifierCall::callbacks` to observe its payload and each
+response head before the result. These calls leave chat history unchanged.
+
+Use `available_images(Some("openrouter"))` to discover image models with
+locally configured credentials. `image_model("openrouter", id)` looks up a
+known image model, including bundled records when signed out. The product
+reads the current key and endpoint's cached image catalog when available.
+OpenRouter's account chat list and personalized chat prices apply to chat.
+
+Call `generate_images("openrouter", id, context, call)` with an
+`opi_ai::images::ImagesContext` containing ordered text or reference images.
+Use the selected model's `input` and `input_limits` to choose the references.
+The awaited result delivers the ordered output, response ID, usage, known
+cost and any provider failure outside the chat turn lifecycle. Use
+`ImagesCall::cancel` to cancel and `ImagesCall::callbacks` to observe the
+payload and the acquired response. The product call uses the adapter's
+default attempt budget. SDK clients can pass explicit retry options through
+`Models::generate_images_native`.
+
+After the last turn, await `harness.close_session()` or
+`runner.close_session()` for a `NonInteractiveRunner`. These methods consume
+the owner, await extension shutdown and scoped model resource cleanup, and
+wait for credential mutations admitted by that runtime's authentication
+calls to finish or record a failure.
+Individual `run*` calls can be repeated before closing.
 
 `CodingHarness::cancel` targets an active operation. `cancel_token(&mut self)`
 instead arms the next run generation so cancellation observed during awaited
@@ -731,12 +1035,9 @@ which mutably borrows the runner through lifecycle completion.
 - Production sub-agent, plan/todo, MCP, and general-purpose permission-gate
   workflows beyond `command.execute` are examples/package patterns, not
   built-in core workflows.
-- OAuth providers beyond Anthropic, GitHub Copilot, and OpenAI Codex remain
-  deferred. Other deferred product decisions are provider catalogs beyond the
-  reviewed Copilot and Codex catalogs, a broad new first-class
+- Further OAuth providers and catalogs remain deferred, along with a broad new first-class
   provider list (compatible providers stay
-  config-driven OpenAI-compatible profiles), image generation
-  (image support is input-only), browser automation outside the approved
+  config-driven OpenAI-compatible profiles), browser automation outside the approved
   Anthropic and OpenAI Codex OAuth login flows, a provider streaming-adapter
   protocol for packages, paid live provider calls in default tests, and copying
   pi's provider-specific config file format. Per-provider proxy config

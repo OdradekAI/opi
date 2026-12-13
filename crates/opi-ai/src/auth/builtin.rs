@@ -11,11 +11,13 @@ use std::sync::Arc;
 
 use secrecy::{ExposeSecret, SecretString};
 
+use super::store_oauth::{OAuthResolution, StoreOAuthResolver, as_oauth};
 use super::{
-    AuthContext, AuthProvenance, AuthProvenanceSource, AuthResolver, AuthScheme, OAuthProvider,
-    ResolvedAuth,
+    AuthContext, AuthProvenance, AuthProvenanceSource, AuthResolver, AuthScheme, ChatAuthOptions,
+    OAuthCredential, OAuthProvider, ResolvedAuth, ResolvedChatAuth,
 };
-use crate::credential::{ApiKeyCredential, BoxAuthFuture, Credential, CredentialStore};
+use crate::credential::{BoxAuthFuture, Credential, CredentialStore, CredentialStoreError};
+use crate::model_info::ModelInfo;
 use crate::models::{
     AuthCheck, AuthCheckKind, BuiltinAuthBindings, BuiltinAuthFactory, BuiltinAuthStatus,
 };
@@ -29,27 +31,52 @@ fn config(message: impl Into<String>) -> ProviderError {
 async fn stored(
     store: Option<&Arc<dyn CredentialStore>>,
     id: &str,
+    allow_unavailable: bool,
 ) -> Result<Option<Credential>, ProviderError> {
     match store {
-        Some(store) => store
-            .read(id)
-            .await
-            .map_err(|error| config(error.to_string())),
+        Some(store) => match store.read(id).await {
+            Err(CredentialStoreError::BackendUnavailable { .. }) if allow_unavailable => Ok(None),
+            result => result.map_err(|error| config(error.to_string())),
+        },
         None => Ok(None),
     }
 }
 
-pub(crate) async fn stored_api_key(
+pub(crate) struct CloudApiKeyInput {
+    pub key: Option<(SecretString, AuthProvenanceSource)>,
+    pub env: super::AuthEnv,
+}
+
+/// Select the key input before reading the credential store, and overlay
+/// call-scoped values on stored scope. Each provider interprets empty keys.
+pub(crate) async fn cloud_api_key_input(
     store: Option<&Arc<dyn CredentialStore>>,
     id: &str,
-) -> Result<Option<ApiKeyCredential>, ProviderError> {
-    match stored(store, id).await? {
-        Some(Credential::ApiKey(key)) => Ok(Some(key)),
-        Some(Credential::OAuthToken { .. }) => {
-            Err(config(format!("{id} requires an API key credential")))
-        }
-        None => Ok(None),
+    options: ChatAuthOptions<'_>,
+) -> Result<CloudApiKeyInput, ProviderError> {
+    if let Some(key) = options.api_key {
+        return Ok(CloudApiKeyInput {
+            key: Some((key.clone(), AuthProvenanceSource::Explicit)),
+            env: options.env.clone(),
+        });
     }
+    let (key, mut env) = match stored(store, id, false).await? {
+        Some(Credential::ApiKey(credential)) => (
+            credential.key().cloned().map(|key| {
+                (
+                    key,
+                    AuthProvenanceSource::CredentialStore { kind: id.into() },
+                )
+            }),
+            credential.env().clone(),
+        ),
+        Some(Credential::OAuthToken { .. }) => {
+            return Err(config(format!("{id} requires an API key credential")));
+        }
+        None => (None, BTreeMap::new()),
+    };
+    env.extend(options.env.clone());
+    Ok(CloudApiKeyInput { key, env })
 }
 
 /// Capture credential-scoped configuration without reading ambient sources.
@@ -78,6 +105,14 @@ impl AuthContext for ScopedContext {
             None => self.base.env(name),
         }
     }
+
+    fn env_raw(&self, name: &str) -> Result<Option<String>, super::AuthContextError> {
+        match self.env.get(name) {
+            Some(value) => Ok(Some(value.expose_secret().to_owned())),
+            None => self.base.env_raw(name),
+        }
+    }
+
     fn file_exists(&self, path: &str) -> Result<bool, super::AuthContextError> {
         self.base.file_exists(path)
     }
@@ -98,23 +133,35 @@ struct BuiltinResolver {
     context: Arc<dyn AuthContext>,
     store: Option<Arc<dyn CredentialStore>>,
     flow: Option<Arc<dyn OAuthProvider>>,
-    classifier: bool,
+    operation: BuiltinAuthOperation,
+    key_env_override: Option<String>,
+    allow_unavailable_store: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BuiltinAuthOperation {
+    Chat,
+    Classifier,
+    Catalog,
 }
 
 enum Selection {
     Key(Box<ResolvedAuth>),
-    OAuth {
-        available_model_ids: Option<Vec<String>>,
-    },
+    OAuth(Box<OAuthCredential>),
 }
 
 impl BuiltinResolver {
+    fn has_key_method(&self) -> bool {
+        self.profile.api_key_env.is_some()
+            || matches!(self.profile.id, "anthropic" | "cloudflare-ai-gateway")
+    }
+
     fn key(
         &self,
         secret: SecretString,
         scheme: AuthScheme,
         source: AuthProvenanceSource,
-        env: BTreeMap<String, SecretString>,
+        mut env: BTreeMap<String, SecretString>,
     ) -> Result<ResolvedAuth, ProviderError> {
         if secret.expose_secret().is_empty() {
             return Err(ProviderError::CredentialNeeded {
@@ -130,20 +177,20 @@ impl BuiltinResolver {
                     .ok_or_else(|| ProviderError::CredentialNeeded {
                         provider_id: self.profile.id.into(),
                     })?;
-                if self.profile.id == "cloudflare-ai-gateway" {
+                let url = if self.profile.id == "cloudflare-ai-gateway" {
                     let gateway = field("CLOUDFLARE_GATEWAY_ID")?
                         .filter(|v| !v.is_empty())
                         .ok_or_else(|| ProviderError::CredentialNeeded {
                             provider_id: self.profile.id.into(),
                         })?;
-                    Some(format!(
-                        "https://gateway.ai.cloudflare.com/v1/{account}/{gateway}"
-                    ))
+                    let url = format!("https://gateway.ai.cloudflare.com/v1/{account}/{gateway}");
+                    env.insert("CLOUDFLARE_GATEWAY_ID".into(), gateway.into());
+                    url
                 } else {
-                    Some(format!(
-                        "https://api.cloudflare.com/client/v4/accounts/{account}"
-                    ))
-                }
+                    format!("https://api.cloudflare.com/client/v4/accounts/{account}")
+                };
+                env.insert("CLOUDFLARE_ACCOUNT_ID".into(), account.into());
+                Some(url)
             }
             _ => None,
         };
@@ -160,46 +207,79 @@ impl BuiltinResolver {
         })
     }
 
-    async fn select(&self) -> Result<Option<Selection>, ProviderError> {
-        let credential = stored(self.store.as_ref(), self.profile.id).await?;
-        let scoped = match credential {
-            Some(Credential::OAuthToken {
-                available_model_ids,
-                ..
-            }) => {
+    async fn select(
+        &self,
+        options: ChatAuthOptions<'_>,
+        lookup: bool,
+    ) -> Result<Option<Selection>, ProviderError> {
+        let explicit = options.api_key.filter(|_| self.has_key_method());
+        let credential = if explicit.is_some() {
+            None
+        } else {
+            stored(
+                self.store.as_ref(),
+                self.profile.id,
+                self.allow_unavailable_store,
+            )
+            .await?
+        };
+        let (key, mut scoped) = match credential {
+            Some(credential @ Credential::OAuthToken { .. }) => {
                 if self.flow.is_none()
-                    || (self.classifier && self.profile.hides_classifiers_on_oauth)
+                    || (self.operation == BuiltinAuthOperation::Classifier
+                        && self.profile.hides_classifiers_on_oauth)
                 {
+                    if lookup {
+                        return Ok(None);
+                    }
                     return Err(config(format!(
                         "{} does not accept OAuth for this operation",
                         self.profile.id
                     )));
                 }
-                return Ok(Some(Selection::OAuth {
-                    available_model_ids,
-                }));
+                return Ok(Some(Selection::OAuth(Box::new(
+                    as_oauth(&credential).expect("OAuth envelope"),
+                ))));
             }
             Some(Credential::ApiKey(credential)) => {
+                if lookup && !self.has_key_method() {
+                    return Ok(None);
+                }
                 if self.profile.id == "openai-codex" {
                     return Err(config("openai-codex requires OAuth credentials"));
                 }
-                if let Some(secret) = credential.key() {
-                    return self
-                        .key(
-                            secret.clone(),
-                            self.profile.auth_scheme.clone(),
-                            AuthProvenanceSource::CredentialStore {
-                                kind: self.profile.id.into(),
-                            },
-                            credential.env().clone(),
-                        )
-                        .map(|auth| Some(Selection::Key(Box::new(auth))));
-                }
-                credential.env().clone()
+                let key = credential.key().cloned().map(|key| {
+                    (
+                        key,
+                        AuthProvenanceSource::CredentialStore {
+                            kind: self.profile.id.into(),
+                        },
+                    )
+                });
+                (key, credential.env().clone())
             }
-            None => BTreeMap::new(),
+            None => (None, BTreeMap::new()),
         };
-        let candidates: Vec<(&str, AuthScheme)> = match self.profile.id {
+        scoped.extend(
+            options
+                .env
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+        let explicit = explicit
+            .filter(|key| {
+                matches!(
+                    self.profile.id,
+                    "cloudflare-workers-ai" | "cloudflare-ai-gateway"
+                ) || !key.expose_secret().is_empty()
+            })
+            .map(|key| (key.clone(), AuthProvenanceSource::Explicit));
+        if let Some((secret, source)) = explicit.or(key) {
+            return self
+                .key(secret, self.profile.auth_scheme.clone(), source, scoped)
+                .map(|auth| Some(Selection::Key(Box::new(auth))));
+        }
+        let mut candidates: Vec<(&str, AuthScheme)> = match self.profile.id {
             "anthropic" => vec![
                 ("ANTHROPIC_AUTH_TOKEN", AuthScheme::Bearer),
                 ("ANTHROPIC_OAUTH_TOKEN", AuthScheme::ApiKey),
@@ -207,11 +287,22 @@ impl BuiltinResolver {
             ],
             "cloudflare-ai-gateway" => vec![("CLOUDFLARE_API_KEY", AuthScheme::ApiKey)],
             _ => self
-                .profile
-                .api_key_env
+                .key_env_override
+                .as_deref()
+                .or(self.profile.api_key_env)
                 .map(|name| vec![(name, self.profile.auth_scheme.clone())])
                 .unwrap_or_default(),
         };
+        let qwen_legacy_key = match self.profile.id {
+            "qwen-token-plan" | "qwen-token-plan-individual" => Some("QWEN_TOKEN_PLAN_API_KEY"),
+            "qwen-token-plan-cn" | "qwen-token-plan-individual-cn" => {
+                Some("QWEN_TOKEN_PLAN_CN_API_KEY")
+            }
+            _ => None,
+        };
+        if let Some(name) = qwen_legacy_key {
+            candidates.push((name, AuthScheme::Bearer));
+        }
         let ctx = scoped_context(self.context.clone(), &scoped);
         for (name, scheme) in candidates {
             if let Some(secret) = ctx
@@ -272,7 +363,7 @@ impl BuiltinResolver {
     }
 
     async fn status(&self) -> Result<Option<BuiltinAuthStatus>, ProviderError> {
-        let selection = match self.select().await {
+        let selection = match self.select(ChatAuthOptions::default(), false).await {
             Ok(selection) => selection,
             Err(ProviderError::CredentialNeeded { .. }) => None,
             Err(error) => return Err(error),
@@ -280,7 +371,7 @@ impl BuiltinResolver {
         let Some(selection) = selection else {
             return Ok(None);
         };
-        let (source, kind, available_model_ids, oauth) = match selection {
+        let (source, kind, available_model_ids, available_classifier_model_ids) = match selection {
             Selection::Key(auth) => {
                 let source = if auth.scheme == AuthScheme::AnthropicFederation {
                     "workload identity federation".to_owned()
@@ -290,47 +381,113 @@ impl BuiltinResolver {
                         _ => "credential store".into(),
                     }
                 };
-                (source, AuthCheckKind::ApiKey, None, false)
+                (source, AuthCheckKind::ApiKey, None, None)
             }
-            Selection::OAuth {
-                available_model_ids,
-            } => (
+            Selection::OAuth(credential) => (
                 "OAuth".into(),
                 AuthCheckKind::OAuth,
-                available_model_ids,
-                true,
+                credential.available_model_ids,
+                if self.profile.id == "github-copilot" {
+                    credential.available_classifier_model_ids
+                } else {
+                    None
+                },
             ),
         };
+        let oauth = kind == AuthCheckKind::OAuth;
         Ok(Some(BuiltinAuthStatus {
             check: AuthCheck {
                 source: Some(source),
                 kind,
             },
             available_model_ids,
+            available_classifier_model_ids,
             responses_only: oauth && self.profile.id == "openai",
             classifiers_allowed: !(oauth && self.profile.hides_classifiers_on_oauth),
         }))
     }
+
+    async fn resolve_selected(
+        &self,
+        options: ChatAuthOptions<'_>,
+        lookup: bool,
+    ) -> Result<ResolvedAuth, ProviderError> {
+        match self.select(options, lookup).await? {
+            Some(Selection::Key(auth)) => Ok(*auth),
+            Some(Selection::OAuth(credential)) => {
+                let resolver = StoreOAuthResolver::new(
+                    self.store.clone().expect("selected stored OAuth"),
+                    self.profile.id,
+                    self.flow.clone().expect("selected OAuth flow"),
+                );
+                match (self.operation, lookup) {
+                    (BuiltinAuthOperation::Catalog, _) => {
+                        resolver
+                            .resolve_observed(&credential, OAuthResolution::Catalog)
+                            .await
+                    }
+                    (_, true) => {
+                        resolver
+                            .resolve_observed(
+                                &credential,
+                                OAuthResolution::Lookup(options.min_oauth_validity),
+                            )
+                            .await
+                    }
+                    (_, false) => resolver.resolve().await,
+                }
+            }
+            None => Err(ProviderError::CredentialNeeded {
+                provider_id: self.profile.id.into(),
+            }),
+        }
+    }
 }
 
 impl AuthResolver for BuiltinResolver {
-    fn resolve(&self) -> BoxAuthFuture<'_, Result<ResolvedAuth, ProviderError>> {
-        Box::pin(async move {
-            match self.select().await? {
-                Some(Selection::Key(auth)) => Ok(*auth),
-                Some(Selection::OAuth { .. }) => {
-                    super::store_oauth::StoreOAuthResolver::new(
-                        self.store.clone().expect("selected stored OAuth"),
-                        self.profile.id,
-                        self.flow.clone().expect("selected OAuth flow"),
-                    )
-                    .resolve()
-                    .await
+    fn check_configuration(&self) -> Option<BoxAuthFuture<'_, Result<bool, ProviderError>>> {
+        (self.operation == BuiltinAuthOperation::Classifier).then(|| {
+            Box::pin(async move {
+                match self.select(ChatAuthOptions::default(), true).await {
+                    Ok(source) => Ok(source.is_some()),
+                    Err(ProviderError::CredentialNeeded { .. }) => Ok(false),
+                    Err(error) => Err(error),
                 }
-                None => Err(ProviderError::CredentialNeeded {
-                    provider_id: self.profile.id.into(),
-                }),
-            }
+            }) as BoxAuthFuture<'_, _>
+        })
+    }
+
+    fn resolve(&self) -> BoxAuthFuture<'_, Result<ResolvedAuth, ProviderError>> {
+        Box::pin(self.resolve_selected(ChatAuthOptions::default(), false))
+    }
+
+    fn resolve_scoped_chat<'a>(
+        &'a self,
+        _model: Option<&'a crate::ModelInfo>,
+        env: &'a super::AuthEnv,
+    ) -> BoxAuthFuture<'a, Result<ResolvedChatAuth, ProviderError>> {
+        Box::pin(async move {
+            let auth = self
+                .resolve_selected(
+                    ChatAuthOptions {
+                        env,
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .await?;
+            Ok(ResolvedChatAuth::new(auth, Vec::new()))
+        })
+    }
+
+    fn resolve_chat_lookup<'a>(
+        &'a self,
+        _model: Option<&'a ModelInfo>,
+        options: ChatAuthOptions<'a>,
+    ) -> BoxAuthFuture<'a, Result<ResolvedChatAuth, ProviderError>> {
+        Box::pin(async move {
+            let auth = self.resolve_selected(options, true).await?;
+            Ok(ResolvedChatAuth::new(auth, Vec::new()))
         })
     }
 }
@@ -347,14 +504,22 @@ pub(crate) fn factory(
             context: context.clone(),
             store,
             flow: flow_override.or_else(|| flow.clone()),
-            classifier: false,
+            operation: BuiltinAuthOperation::Chat,
+            key_env_override: None,
+            allow_unavailable_store: false,
         });
         let checker = chat.clone();
         let mut classifier = (*chat).clone();
-        classifier.classifier = true;
+        classifier.operation = BuiltinAuthOperation::Classifier;
+        let catalog = (profile.id == "radius").then(|| {
+            let mut resolver = (*chat).clone();
+            resolver.operation = BuiltinAuthOperation::Catalog;
+            Arc::new(resolver) as Arc<dyn AuthResolver>
+        });
         BuiltinAuthBindings {
             chat,
             classifier: Arc::new(classifier),
+            catalog,
             check: Arc::new(move || {
                 let checker = checker.clone();
                 Box::pin(async move { checker.status().await })
@@ -363,48 +528,50 @@ pub(crate) fn factory(
     })
 }
 
-#[cfg(feature = "builtins")]
-pub(crate) fn default_oauth_flow(id: &str) -> Option<Arc<dyn OAuthProvider>> {
-    use super::oauth;
-    Some(match id {
-        "anthropic" => Arc::new(oauth::anthropic::AnthropicOAuthProvider::production()),
-        "openai" => Arc::new(oauth::chatgpt::OpenAiChatGptOAuthProvider::production(
-            None, None,
-        )),
-        "openai-codex" => Arc::new(oauth::codex::CodexOAuthProvider::production()),
-        "github-copilot" => Arc::new(oauth::copilot::GitHubCopilotOAuthProvider::production()),
-        "kimi-coding" => Arc::new(oauth::kimi_coding::KimiCodingOAuthProvider::production()),
-        "meta" => Arc::new(oauth::meta::MetaOAuthProvider::production()),
-        "openrouter" => Arc::new(oauth::openrouter::OpenRouterOAuthProvider::production()),
-        "xai" => Arc::new(oauth::xai::XaiOAuthProvider::production()),
-        _ => return None,
+pub(crate) fn host_classifier(
+    profile: &BuiltinProviderProfile,
+    context: Arc<dyn AuthContext>,
+    store: Arc<dyn CredentialStore>,
+    flow: Option<Arc<dyn OAuthProvider>>,
+    key_env_override: Option<&str>,
+) -> Arc<dyn AuthResolver> {
+    Arc::new(BuiltinResolver {
+        profile: profile.clone(),
+        context,
+        store: Some(store),
+        flow,
+        operation: BuiltinAuthOperation::Classifier,
+        key_env_override: key_env_override.map(str::to_owned),
+        allow_unavailable_store: true,
     })
 }
 
-/// Resolve only the source-owned template prefix; custom API bases remain owned
-/// by the selected model. Copilot owns its selected account's endpoint.
+/// Materialize Cloudflare scope placeholders in the selected model's API base.
+/// Copilot owns its selected account's endpoint.
 pub(crate) fn effective_base_url(provider: &str, selected: &str, auth: &ResolvedAuth) -> String {
-    let Some(resolved) = auth.base_url.as_deref() else {
-        return selected.into();
-    };
     let template = match provider {
         "cloudflare-workers-ai" => {
-            Some("https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}")
+            "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}"
         }
-        "cloudflare-ai-gateway" => Some(
-            "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}",
-        ),
-        _ => None,
+        "cloudflare-ai-gateway" => {
+            "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}"
+        }
+        "github-copilot" => return auth.base_url.as_deref().unwrap_or(selected).into(),
+        _ => return selected.into(),
     };
-    if let Some(template) = template {
-        return selected
-            .strip_prefix(template)
-            .map(|suffix| format!("{}{suffix}", resolved.trim_end_matches('/')))
-            .unwrap_or_else(|| selected.into());
+    let mut base = match (selected.strip_prefix(template), auth.base_url.as_deref()) {
+        (Some(suffix), Some(resolved)) => format!("{}{suffix}", resolved.trim_end_matches('/')),
+        _ => selected.to_owned(),
+    };
+    for (name, placeholder) in [
+        ("CLOUDFLARE_ACCOUNT_ID", "{CLOUDFLARE_ACCOUNT_ID}"),
+        ("CLOUDFLARE_GATEWAY_ID", "{CLOUDFLARE_GATEWAY_ID}"),
+    ] {
+        if let Some(value) = auth.env.get(name)
+            && base.contains(placeholder)
+        {
+            base = base.replace(placeholder, value.expose_secret());
+        }
     }
-    if provider == "github-copilot" {
-        resolved.into()
-    } else {
-        selected.into()
-    }
+    base
 }

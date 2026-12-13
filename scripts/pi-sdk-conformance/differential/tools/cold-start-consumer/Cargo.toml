@@ -1,0 +1,16 @@
+[package]
+name = "opi-ai-cold-start"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+opi-ai = { path = "@OPI_AI@", default-features = false }
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
+
+[features]
+single = ["opi-ai/provider-anthropic"]
+full = ["opi-ai/default"]
+
+[workspace]

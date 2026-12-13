@@ -450,6 +450,7 @@ impl OAuthProvider for XaiOAuthProvider {
                             scopes: None,
                             enterprise_domain: None,
                             available_model_ids: None,
+                            available_classifier_model_ids: None,
                         });
                     }
                     Ok(XaiPoll::Pending) => {}
@@ -543,6 +544,7 @@ impl OAuthProvider for XaiOAuthProvider {
                         scopes: cred.scopes.clone(),
                         enterprise_domain: cred.enterprise_domain.clone(),
                         available_model_ids: cred.available_model_ids.clone(),
+                        available_classifier_model_ids: cred.available_classifier_model_ids.clone(),
                     })
                 }
                 _ => unreachable!("parse_token_response only completes"),

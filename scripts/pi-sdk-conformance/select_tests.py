@@ -18,29 +18,82 @@ CROSS_CLASSIFIER = (
 PROTECTED_CLASSIFIER_HEADERS = "cross_protocol::classifiers_protected_headers_never_reach_transport"
 EXTERNAL_CLASSIFIER = ("classifier_and_image_apis_answer_typed_through_one_instance",)
 BUILTIN_CLASSIFIER = ("classifier_and_image_builtins_register", "builtin_classifier_profiles_send")
+OAUTH_FIRST_USE = ("provider_dependencies::oauth_first_use::",)
+RADIUS_REGISTRATION = (
+    "provider_dependencies::lazy_bedrock_oauth::",
+    "provider_dependencies::bedrock_hosts::cloudflare_node_compat_lazy_registration",
+)
+OAUTH_VALIDITY = {
+    "auth_contracts": ("get_auth::",), "oauth_radius": (), "oauth_store_integration": (),
+    "oauth_models_store": (), "oauth_regressions": (), "oauth_store_profile": (),
+    "radius_builtin_catalog": (),
+}
+CATALOG_REFRESH = {
+    "catalog_lifecycle": (), "catalog_operations": (), "catalog_personalization": (),
+    "radius_builtin_catalog": (),
+}
 
 # The two sides of each binding are reviewed together. An empty tuple runs the whole target.
 PRODUCTION = {
+    "src/auth/oauth_contract.rs": OAUTH_VALIDITY,
+    "src/auth/store_oauth.rs": OAUTH_VALIDITY,
+    "src/models/catalog_owner.rs": CATALOG_REFRESH,
+    "src/auth/oauth/mod.rs": {
+        "external_sdk": (*OAUTH_FIRST_USE, *RADIUS_REGISTRATION),
+        "oauth_anthropic": (), "oauth_chatgpt": (), "oauth_codex": (), "oauth_openrouter": (),
+        "oauth_radius": (), "oauth_regressions": (), "oauth_wire_shape": (), "oauth_store_profile": (),
+    },
+    "src/auth/oauth/anthropic.rs": {
+        "external_sdk": OAUTH_FIRST_USE, "oauth_anthropic": (), "oauth_regressions": (), "oauth_store_profile": (),
+    },
+    "src/auth/oauth/codex.rs": {
+        "external_sdk": OAUTH_FIRST_USE, "oauth_codex": (), "oauth_regressions": (), "oauth_store_profile": (),
+    },
+    "src/auth/oauth/copilot.rs": {
+        "external_sdk": OAUTH_FIRST_USE, "oauth_copilot": (), "oauth_regressions": (), "oauth_store_profile": (),
+    },
+    "src/auth/oauth/radius.rs": {
+        "external_sdk": RADIUS_REGISTRATION,
+        "oauth_radius": (), "oauth_regressions": (), "radius_builtin_catalog": (), "oauth_store_profile": (),
+    },
+    "src/auth/anthropic_federation.rs": {
+        "external_sdk": ("provider_dependencies::anthropic_auth::",
+                         "provider_dependencies::anthropic_federation_transport::"),
+        "provider_anthropic_profile": (),
+    },
+    "src/http.rs": {
+        "http_acceptance": (), "tls_contract": (), "tls_backend_profile": (), "ws_upgrade": (),
+        "external_sdk": ("provider_dependencies::",),
+    },
+    "src/api/anthropic/threads.rs": {
+        "external_sdk": ("provider_dependencies::anthropic_threads::",),
+    },
     "src/api/openai_completions.rs": {
         "chat_argument_preview": (), "openai_chat_finish_timing": (),
         "openai_chat_fixtures": (), "openai_chat_interleaved": (),
         "openai_chat_output_limits": (), "openai_chat_response_observer": (),
         "openai_choice_usage": (), "openai_compat_lifecycle": (),
         "provider_openai_chat_profile": (),
-        "external_sdk": ("assembled_matrix_drives",),
+        "external_sdk": ("assembled_matrix_drives", "provider_dependencies::openai_chat_http_and_sse"),
     },
     "src/api/openai_decisions.rs": {
         "classifier_contract": (
             "openai_decisions::", *CROSS_CLASSIFIER, PROTECTED_CLASSIFIER_HEADERS,
             "cross_protocol::classifiers_reused_callbacks_keep_each_calls_payload",
-            "cross_protocol::classifiers_response_callback_is_outside_attempt_timeout",
-            "cross_protocol::classifiers_response_callbacks_require_successful_json_acquisition",
         ),
         "external_sdk": EXTERNAL_CLASSIFIER,
         "provider_collection": (*BUILTIN_CLASSIFIER, "builtin_openai_oauth_excludes_decisions",
                                 "classifier_model_modality_is_rejected"),
         "builtin_auth_ownership": ("custom_classifier_survives_store",),
         "catalog_operations": ("custom_classifier_availability",),
+    },
+    "src/api/pi_decision.rs": {
+        "classifier_contract": ("pi_decision::",),
+        "radius_builtin_catalog": ("builtin_radius_restores_and_classifies_a_gateway_model",),
+    },
+    "src/api/classifier_http.rs": {
+        "classifier_contract": (),
+        "radius_builtin_catalog": ("builtin_radius_restores_and_classifies_a_gateway_model",),
     },
     "src/api/cloudflare_workers_ai_system_one.rs": {
         "classifier_contract": ("cloudflare_workers_ai_system_one::", *CROSS_CLASSIFIER),
@@ -53,7 +106,7 @@ PRODUCTION = {
         ),
         "external_sdk": EXTERNAL_CLASSIFIER,
     },
-    # TypeSafe, Cloudflare, Decisions and llama.cpp share validation or attempt helpers here.
+    # TypeSafe and Cloudflare share their System One dispatcher.
     "src/api/system_one.rs": {
         "classifier_contract": (), "external_sdk": EXTERNAL_CLASSIFIER,
         "catalog_operations": (
@@ -85,8 +138,20 @@ PRODUCTION = {
         "openai_responses_fixtures": ("responses_provider_id", "responses_source_defaults",
                                       "models_direct_adapter_rejects_wrong_wire_records"),
         "api_mapped_provider": ("provider_headers_", "mapped_provider_dispatches"),
-        "provider_collection": ("builtin_mapped_calls",),
-        "external_sdk": ("assembled_matrix_drives",),
+        "provider_collection": ("builtin_mapped_calls", "opencode::"),
+        "request_enrichment": ("session_affinity::",
+                               "callbacks::responses_option_transform_freezes_across_acquisition_retry"),
+        "external_sdk": ("assembled_matrix_drives", "provider_dependencies::openai_responses_http_and_sse"),
+    },
+    "src/api/openai_responses.rs": {
+        "openai_responses_fixtures": (), "azure_openai_fixtures": (),
+        "openai_responses_lifecycle": (),
+        "request_enrichment": ("session_affinity::",
+                               "callbacks::responses_option_transform_freezes_across_acquisition_retry"),
+        "api_mapped_provider": ("responses_affinity_header_admission_keeps_shared_protection",),
+        "provider_collection": ("opencode::",),
+        "external_sdk": ("provider_dependencies::openai_responses_http_and_sse",
+                         "provider_dependencies::azure_responses_http_and_sse"),
     },
     "src/providers/pi_messages.rs": {
         "radius_builtin_catalog": (), "chat_pi_messages": (),
@@ -243,6 +308,24 @@ def make_plan(rows, paths, targets, *, full=False, repo=inventory.REPO):
             related.add("inventory@scripts/pi-sdk-conformance/check_test_inventory.py")
         elif relative == "tests/support/OWNERS.tsv":
             related.add("inventory@scripts/pi-sdk-conformance/check_support_inventory.py")
+        elif relative == "tests/data/pi-decision.json":
+            select("classifier_contract", ("pi_decision::",), relative)
+        elif relative == "tests/data/pi-1.6.1-schema-finish.json":
+            select("schema_public", ("finish::",), relative)
+        elif relative == "tests/data/pi-1.6.1-get-auth.json":
+            select("auth_contracts", ("get_auth::",), relative)
+        elif relative == "tests/data/pi-1.6.1-cloud-lookup.json":
+            select("builtin_native_scoped", ("lookup::",), relative)
+        elif relative == "tests/data/pi-1.6.1-provider-wire.json":
+            select("external_sdk", ("provider_dependencies::",), relative)
+        elif relative == "tests/data/pi-1.6.1-anthropic-auth-wire.json":
+            select("external_sdk", ("provider_dependencies::anthropic_auth::",), relative)
+        elif relative == "tests/data/pi-1.6.1-anthropic-federation-transport.json":
+            select("external_sdk", ("provider_dependencies::anthropic_federation_transport::",), relative)
+        elif relative == "tests/data/pi-1.6.1-anthropic-threads.json":
+            select("external_sdk", ("provider_dependencies::anthropic_threads::",), relative)
+        elif relative == "tests/data/pi-1.6.1-partial-json.json":
+            select("public_utilities", ("pi_1_6_1_helper_and_incremental_preview_have_distinct_boundaries",), relative)
         elif relative.startswith("tests/") and relative.endswith(".rs"):
             consumers = [row for row in rows if path in sources(row)]
             for row in consumers:

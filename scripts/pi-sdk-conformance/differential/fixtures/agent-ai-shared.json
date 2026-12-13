@@ -1,0 +1,23 @@
+{
+  "routes": [
+    {"id": "upper", "model": "route-upper", "api": " Fixture/Caféβ "},
+    {"id": "lower", "model": "route-lower", "api": " fixture/Caféβ "}
+  ],
+  "cases": {
+    "forward": {"install": ["upper", "lower"], "kind": "routes"},
+    "reverse": {"install": ["lower", "upper"], "kind": "routes"},
+    "upsert": {"install": ["upper", "lower"], "kind": "upsert"},
+    "missing-api": {"install": ["upper", "lower"], "kind": "missing"},
+    "dynamic": {"install": ["upper"], "kind": "dynamic"},
+    "declaration-steering": {"install": ["upper"], "kind": "steering"}
+  },
+  "oldTools": [
+    {"name": "lookup", "description": "Old lookup"},
+    {"name": "retired", "description": "Old second tool"}
+  ],
+  "nextTools": [
+    {"name": "added", "description": "New second tool"},
+    {"name": "lookup", "description": "Revised lookup", "typed": true}
+  ],
+  "missing": ["Fixture/Caféβ", " fixture/Caféβ ", " Fixture/Caféβ ", ""]
+}

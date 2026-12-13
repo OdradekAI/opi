@@ -296,48 +296,39 @@ fn retryable_status(status: u16) -> bool {
     status == 429 || status >= 500
 }
 
-/// IMDS endpoint mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ImdsEndpointMode {
-    /// `http://169.254.169.254` (default).
-    #[default]
-    Ipv4,
-    /// `http://[fd00:ec2::254]`.
-    Ipv6,
-}
-
-impl ImdsEndpointMode {
-    fn parse(value: Option<&str>) -> Self {
-        match value.map(str::trim) {
-            Some("IPv6") | Some("ipv6") => Self::Ipv6,
-            _ => Self::Ipv4,
-        }
-    }
-}
-
 /// IMDS inputs (resolved from scoped/ambient environment).
 #[derive(Debug, Clone)]
 pub(crate) struct ImdsInputs {
-    /// `AWS_METADATA_SERVICE_ENDPOINT` override.
+    /// `AWS_EC2_METADATA_SERVICE_ENDPOINT` override.
     pub endpoint_override: Option<String>,
     /// `AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE`.
     pub endpoint_mode: Option<String>,
-    /// `AWS_EC2_METADATA_DISABLED` (explicit input or env), already parsed.
+    /// Effective IMDSv1 fallback policy.
     pub v1_disabled: bool,
 }
 
 impl ImdsInputs {
-    fn base_url(&self) -> String {
+    fn base_url(&self) -> Result<String, ImdsError> {
         if let Some(endpoint) = self
             .endpoint_override
             .as_deref()
             .filter(|value| !value.trim().is_empty())
         {
-            return endpoint.trim().trim_end_matches('/').to_owned();
+            let url = url::Url::parse(endpoint.trim()).map_err(|_| ImdsError::InvalidEndpoint)?;
+            if !matches!(url.scheme(), "http" | "https")
+                || !url.has_host()
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err(ImdsError::InvalidEndpoint);
+            }
+            // The metadata protocol always supplies its own `/latest` paths.
+            return Ok(url.origin().ascii_serialization());
         }
-        match ImdsEndpointMode::parse(self.endpoint_mode.as_deref()) {
-            ImdsEndpointMode::Ipv4 => format!("http://{IMDS_IPV4}"),
-            ImdsEndpointMode::Ipv6 => format!("http://{IMDS_IPV6}"),
+        match self.endpoint_mode.as_deref().map(str::trim) {
+            None | Some("IPv4") => Ok(format!("http://{IMDS_IPV4}")),
+            Some("IPv6") => Ok(format!("http://{IMDS_IPV6}")),
+            Some(_) => Err(ImdsError::InvalidEndpointMode),
         }
     }
 }
@@ -358,6 +349,12 @@ pub(crate) fn parse_metadata_disabled(raw: Option<&str>) -> bool {
 /// Typed IMDS failures (secret-free).
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub(crate) enum ImdsError {
+    /// The configured endpoint is not an HTTP(S) origin.
+    #[error("IMDS endpoint requires an HTTP or HTTPS origin")]
+    InvalidEndpoint,
+    /// The configured endpoint mode is not recognized.
+    #[error("IMDS endpoint mode must be IPv4 or IPv6")]
+    InvalidEndpointMode,
     /// The token or role/credential legs failed within their fixed budgets.
     #[error("IMDS credentials were unavailable")]
     Unavailable,
@@ -381,7 +378,7 @@ pub(crate) async fn resolve_imds(
     transport: &dyn AwsSourceTransport,
     inputs: &ImdsInputs,
 ) -> Result<MetadataCredentials, ImdsError> {
-    let base = inputs.base_url();
+    let base = inputs.base_url()?;
     let mut v1_mode = false;
 
     for attempt in 0..2 {
@@ -554,19 +551,25 @@ mod tests {
             endpoint_mode: None,
             v1_disabled: false,
         };
-        assert_eq!(ipv4.base_url(), "http://169.254.169.254");
+        assert_eq!(ipv4.base_url().unwrap(), "http://169.254.169.254");
         let ipv6 = ImdsInputs {
             endpoint_override: None,
             endpoint_mode: Some("IPv6".to_owned()),
             v1_disabled: false,
         };
-        assert_eq!(ipv6.base_url(), "http://[fd00:ec2::254]");
+        assert_eq!(ipv6.base_url().unwrap(), "http://[fd00:ec2::254]");
         let custom = ImdsInputs {
-            endpoint_override: Some("http://127.0.0.1:9911".to_owned()),
-            endpoint_mode: Some("IPv6".to_owned()),
+            endpoint_override: Some("http://127.0.0.1:9911/ignored?x=1".to_owned()),
+            endpoint_mode: Some("invalid-mode".to_owned()),
             v1_disabled: false,
         };
-        assert_eq!(custom.base_url(), "http://127.0.0.1:9911");
+        assert_eq!(custom.base_url().unwrap(), "http://127.0.0.1:9911");
+        let invalid = ImdsInputs {
+            endpoint_override: None,
+            endpoint_mode: Some("ipv4".to_owned()),
+            v1_disabled: false,
+        };
+        assert_eq!(invalid.base_url(), Err(ImdsError::InvalidEndpointMode));
     }
 
     #[test]

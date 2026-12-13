@@ -1,4 +1,4 @@
-//! Fireworks' fixed Pi 1.5 catalog and dual-wire dispatch.
+//! Fireworks' fixed Pi 1.6.1 catalog and dual-wire dispatch.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -17,33 +17,39 @@ use wiremock::{
 
 const PROVIDER: &str = "fireworks";
 const FIXTURE_KEY: &str = "fixture-fireworks-key";
-const PUBLISHED_IDS: [&str; 29] = [
+const PUBLISHED_IDS: [&str; 35] = [
     "accounts/fireworks/models/deepseek-v4p1-flash",
     "accounts/fireworks/models/deepseek-v4p1-flash-1017",
     "accounts/fireworks/models/ember-1",
     "accounts/fireworks/models/glm-5p3",
     "accounts/fireworks/models/glm-5p3-flash",
-    "accounts/fireworks/models/gpt-oss-120b",
-    "accounts/fireworks/models/inkling",
+    "accounts/fireworks/models/hy4-flash",
     "accounts/fireworks/models/kimi-k3",
+    "accounts/fireworks/models/kimi-k3p1-pro",
     "accounts/fireworks/models/minimax-m3",
     "accounts/fireworks/models/minimax-m3p1-flash",
     "accounts/fireworks/models/muse-spark-open",
-    "accounts/fireworks/models/nemotron-3-ultra-nvfp4",
-    "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b",
     "accounts/fireworks/models/qwen3p8-2p4t-a95b",
     "accounts/fireworks/models/qwen3p8-max",
+    "accounts/fireworks/models/qwen4-max",
+    "accounts/fireworks/models/ultramarine-1-flash-us",
     "accounts/fireworks/routers/deepseek-flash-latest",
+    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex",
     "accounts/fireworks/routers/deepseek-v4p1-flash-1017-spot",
+    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast",
+    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-us",
     "accounts/fireworks/routers/deepseek-v4p1-flash-spot",
+    "accounts/fireworks/routers/deepseek-v4p1-flash-us",
     "accounts/fireworks/routers/glm-5p3-fast",
     "accounts/fireworks/routers/glm-5p3-spot",
+    "accounts/fireworks/routers/glm-5p3-us",
     "accounts/fireworks/routers/glm-fast-latest",
     "accounts/fireworks/routers/glm-flash-latest",
     "accounts/fireworks/routers/glm-latest",
     "accounts/fireworks/routers/kimi-fast-latest",
     "accounts/fireworks/routers/kimi-k3-fast",
-    "accounts/fireworks/routers/kimi-k3-spot",
+    "accounts/fireworks/routers/kimi-k3-us",
+    "accounts/fireworks/routers/kimi-k3p1-pro-us",
     "accounts/fireworks/routers/kimi-latest",
     "accounts/fireworks/routers/minimax-latest",
     "accounts/fireworks/routers/qwen-max-latest",
@@ -189,7 +195,7 @@ async fn builtin_fireworks_sends_anthropic_and_openai_requests() {
     assert_eq!(qwen_output.model, qwen_id);
     assert_eq!(super::assistant_text(&qwen_output), "hi");
 
-    let openai_id = "accounts/fireworks/routers/kimi-k3-spot";
+    let openai_id = "accounts/fireworks/routers/kimi-k3-us";
     let mut openai = models.get_model(PROVIDER, openai_id).unwrap();
     openai.base_url = Some(loopback_base(&server, openai.base_url.as_deref().unwrap()));
     let openai_spec = format!("{PROVIDER}:{openai_id}");

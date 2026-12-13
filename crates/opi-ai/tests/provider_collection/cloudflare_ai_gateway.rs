@@ -1,4 +1,4 @@
-//! Cloudflare AI Gateway's fixed Pi 1.5 catalog and three wire routes.
+//! Cloudflare AI Gateway's fixed Pi 1.6.1 catalog and three wire routes.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -17,9 +17,10 @@ use wiremock::{
 
 const PROVIDER: &str = "cloudflare-ai-gateway";
 const FIXTURE_KEY: &str = "fixture-cloudflare-gateway-key";
-const PUBLISHED_IDS: [&str; 59] = [
+const PUBLISHED_IDS: [&str; 63] = [
     "claude-fable-5",
     "claude-fable-5-1",
+    "claude-fable-5-2",
     "claude-haiku-4-5",
     "claude-haiku-5-5",
     "claude-opus-4-5",
@@ -55,6 +56,8 @@ const PUBLISHED_IDS: [&str; 59] = [
     "gpt-6-sol",
     "gpt-6.1-sol",
     "gpt-6.1-terra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
     "o3",
     "o3-mini",
     "o4-mini",
@@ -73,6 +76,7 @@ const PUBLISHED_IDS: [&str; 59] = [
     "workers-ai/@cf/openai/gpt-oss-20b",
     "workers-ai/@cf/qwen/qwen3-30b-a3b-fp8",
     "workers-ai/@cf/qwen/qwen3.8-27b",
+    "workers-ai/@cf/thinkingmachines/inkling-2-small",
     "workers-ai/@cf/zai-org/glm-4.7-flash",
     "workers-ai/@cf/zai-org/glm-5.2",
     "workers-ai/@cf/zai-org/glm-5.3",
@@ -123,21 +127,21 @@ async fn builtin_cloudflare_ai_gateway_lists_the_published_records() {
             .iter()
             .filter(|entry| entry.api == "anthropic-messages")
             .count(),
-        14
+        15
     );
     assert_eq!(
         entries
             .iter()
             .filter(|entry| entry.api == "openai-responses")
             .count(),
-        26
+        28
     );
     assert_eq!(
         entries
             .iter()
             .filter(|entry| entry.api == "openai-completions")
             .count(),
-        19
+        20
     );
     assert_eq!(
         entries
@@ -192,8 +196,13 @@ async fn builtin_cloudflare_ai_gateway_lists_the_published_records() {
 #[tokio::test]
 async fn builtin_cloudflare_ai_gateway_sends_all_three_wire_requests() {
     let server = MockServer::start().await;
+    let custom_base = format!(
+        "{}/gateway/{{CLOUDFLARE_GATEWAY_ID}}/accounts/{{CLOUDFLARE_ACCOUNT_ID}}/{{CLOUDFLARE_ACCOUNT_ID}}",
+        server.uri()
+    );
+    let gateway_path = "/gateway/fixture-gateway/accounts/fixture-account/fixture-account";
     Mock::given(method("POST"))
-        .and(path("/anthropic/v1/messages"))
+        .and(path(format!("{gateway_path}/anthropic/v1/messages")))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
@@ -203,7 +212,7 @@ async fn builtin_cloudflare_ai_gateway_sends_all_three_wire_requests() {
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(path("/compat/chat/completions"))
+        .and(path(format!("{gateway_path}/compat/chat/completions")))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
@@ -213,7 +222,7 @@ async fn builtin_cloudflare_ai_gateway_sends_all_three_wire_requests() {
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(path("/openai/responses"))
+        .and(path(format!("{gateway_path}/openai/responses")))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
@@ -227,7 +236,7 @@ async fn builtin_cloudflare_ai_gateway_sends_all_three_wire_requests() {
 
     let claude_id = "claude-sonnet-5-5";
     let mut claude = models.get_model(PROVIDER, claude_id).unwrap();
-    claude.base_url = Some(format!("{}/anthropic", server.uri()));
+    claude.base_url = Some(format!("{custom_base}/anthropic"));
     let claude_spec = format!("{PROVIDER}:{claude_id}");
     let mut claude_request = super::minimal_request(&claude_spec);
     claude_request.max_tokens = Some(12_345);
@@ -247,7 +256,7 @@ async fn builtin_cloudflare_ai_gateway_sends_all_three_wire_requests() {
 
     let deepseek_id = "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017";
     let mut deepseek = models.get_model(PROVIDER, deepseek_id).unwrap();
-    deepseek.base_url = Some(format!("{}/compat", server.uri()));
+    deepseek.base_url = Some(format!("{custom_base}/compat"));
     let deepseek_spec = format!("{PROVIDER}:{deepseek_id}");
     let mut deepseek_request = super::minimal_request(&deepseek_spec);
     deepseek_request.max_tokens = Some(54_321);
@@ -267,7 +276,7 @@ async fn builtin_cloudflare_ai_gateway_sends_all_three_wire_requests() {
 
     let terra_id = "gpt-6.1-terra";
     let mut terra = models.get_model(PROVIDER, terra_id).unwrap();
-    terra.base_url = Some(format!("{}/openai", server.uri()));
+    terra.base_url = Some(format!("{custom_base}/openai"));
     let terra_spec = format!("{PROVIDER}:{terra_id}");
     let mut terra_request = super::minimal_request(&terra_spec);
     terra_request.max_tokens = Some(1_024);
@@ -297,7 +306,7 @@ async fn builtin_cloudflare_ai_gateway_sends_all_three_wire_requests() {
     }
     let anthropic = sent
         .iter()
-        .find(|request| request.url.path() == "/anthropic/v1/messages")
+        .find(|request| request.url.path() == format!("{gateway_path}/anthropic/v1/messages"))
         .unwrap();
     let anthropic_body: Value = serde_json::from_slice(&anthropic.body).unwrap();
     assert_eq!(anthropic_body["model"], claude_id);
@@ -306,7 +315,7 @@ async fn builtin_cloudflare_ai_gateway_sends_all_three_wire_requests() {
 
     let deepseek = sent
         .iter()
-        .find(|request| request.url.path() == "/compat/chat/completions")
+        .find(|request| request.url.path() == format!("{gateway_path}/compat/chat/completions"))
         .unwrap();
     let deepseek_body: Value = serde_json::from_slice(&deepseek.body).unwrap();
     assert_eq!(deepseek_body["model"], deepseek_id);
@@ -316,7 +325,7 @@ async fn builtin_cloudflare_ai_gateway_sends_all_three_wire_requests() {
 
     let terra = sent
         .iter()
-        .find(|request| request.url.path() == "/openai/responses")
+        .find(|request| request.url.path() == format!("{gateway_path}/openai/responses"))
         .unwrap();
     let terra_body: Value = serde_json::from_slice(&terra.body).unwrap();
     assert_eq!(terra_body["model"], terra_id);

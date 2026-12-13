@@ -29,6 +29,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use secrecy::SecretString;
 use time::OffsetDateTime;
@@ -139,10 +140,13 @@ pub enum Credential {
         /// Copilot; `None` is the public `github.com` deployment). Non-secret
         /// and optional for version-1 decode compatibility.
         enterprise_domain: Option<String>,
-        /// Model ids the account can use per the provider's models metadata
+        /// Chat model ids the account can use per the provider's models metadata
         /// (GitHub Copilot). Non-secret and optional for version-1 decode
         /// compatibility.
         available_model_ids: Option<Vec<String>>,
+        /// Classifier ids reported by the Copilot account catalog. Missing
+        /// metadata preserves legacy availability. An empty list hides every classifier.
+        available_classifier_model_ids: Option<Arc<Vec<String>>>,
         /// Validated scopes issued by the OAuth server. Non-secret metadata.
         scopes: Option<Vec<String>>,
     },
@@ -162,6 +166,7 @@ impl std::fmt::Debug for Credential {
                 client_id,
                 enterprise_domain,
                 available_model_ids,
+                available_classifier_model_ids,
                 scopes,
                 ..
             } => f
@@ -174,6 +179,10 @@ impl std::fmt::Debug for Credential {
                 .field("client_id", client_id)
                 .field("enterprise_domain", enterprise_domain)
                 .field("available_model_ids", available_model_ids)
+                .field(
+                    "available_classifier_model_ids",
+                    available_classifier_model_ids,
+                )
                 .field("scopes", scopes)
                 .finish(),
         }

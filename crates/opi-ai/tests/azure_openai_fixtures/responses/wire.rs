@@ -15,7 +15,7 @@ fn azure_endpoint_resolution_prefers_explicit_then_resource_then_model_base() {
     );
     assert_eq!(
         resolve_azure_base_url(None, Some("myresource"), None).unwrap(),
-        "https://myresource.openai.azure.com"
+        "https://myresource.openai.azure.com/openai/v1"
     );
     assert_eq!(
         resolve_azure_base_url(None, None, Some("https://model.example.com/")).unwrap(),
@@ -31,22 +31,23 @@ fn azure_endpoint_resolution_prefers_explicit_then_resource_then_model_base() {
 }
 
 #[test]
-fn azure_endpoint_normalizes_azure_host_paths_to_resource_root() {
-    for base in [
-        "https://myresource.openai.azure.com/openai",
-        "https://myresource.openai.azure.com/openai/v1",
-        "https://myresource.openai.azure.com/openai/v1/responses",
-        "https://myresource.cognitiveservices.azure.com/openai/v1/",
+fn azure_endpoint_normalizes_only_legacy_resource_paths() {
+    for host in [
+        "myresource.openai.azure.com",
+        "myresource.cognitiveservices.azure.com",
+        "myresource.ai.azure.com",
     ] {
-        let expected = if base.contains("cognitiveservices") {
-            "https://myresource.cognitiveservices.azure.com"
-        } else {
-            "https://myresource.openai.azure.com"
-        };
+        for path in ["", "/", "/openai", "/openai/v1/responses"] {
+            let base = format!("https://{host}:9443{path}?fixture=removed");
+            assert_eq!(
+                resolve_azure_base_url(Some(&base), None, None).unwrap(),
+                format!("https://{host}:9443/openai/v1")
+            );
+        }
+        let versioned = format!("https://{host}:9443/openai/v1?fixture=preserved");
         assert_eq!(
-            resolve_azure_base_url(Some(base), None, None).unwrap(),
-            expected,
-            "azure host base {base} normalizes to the resource root"
+            resolve_azure_base_url(Some(&versioned), None, None).unwrap(),
+            versioned,
         );
     }
     assert_eq!(
@@ -97,6 +98,11 @@ fn azure_responses_url_construction() {
         provider
             .build_azure_responses_url("my-gpt4o")
             .ends_with("/openai/v1/responses?api-version=v1")
+    );
+    let gateway = azure_responses_provider("https://gateway.example.com/proxy/responses/".into());
+    assert_eq!(
+        gateway.build_azure_responses_url("my-gpt4o"),
+        "https://gateway.example.com/proxy/responses/responses?api-version=v1"
     );
 }
 

@@ -1,12 +1,16 @@
 //! Radius gateway OAuth flow.
 //!
-//! Radius is a `pi-messages` gateway: every OAuth client API lives on the
-//! configured gateway (`/v1/oauth` discovery, `/v1/oauth/device`,
+//! Radius is a `pi-messages` gateway: every OAuth client API is rooted at the
+//! configured gateway's origin (`/v1/oauth` discovery, `/v1/oauth/device`,
 //! `/v1/oauth/token`) and only the interactive browser authorization
-//! endpoint is discovered. The Radius provider owns gateway catalog loading.
+//! endpoint is discovered. The authorization endpoint and device verification
+//! URI are normalized absolute HTTP(S) URLs. The Radius provider owns gateway
+//! catalog loading.
 //! The login method selection mirrors
 //! pi's prompt through [`LoginPresenter::select_login_method`] with browser
-//! as the recommended default; the device mode never runs discovery first.
+//! as the recommended default. Login cancellation covers method selection
+//! and discovery in addition to the interactive and token-exchange steps.
+//! Device mode starts with device authorization.
 //!
 //! Browser mode is the shared PKCE skeleton (`run_pkce_login`) with the
 //! corpus's fixed loopback callback `http://127.0.0.1:1456/oauth/callback`,
@@ -17,10 +21,9 @@
 //! input prompt. Device mode reuses the
 //! shared RFC 8628 polling machine: wait one interval before the first
 //! poll, a 1-second floor, `slow_down` honoring a server-provided interval
-//! or adding 5 seconds, and a device-deadline typed timeout; unlike xAI the
-//! verification URI passes through verbatim (the corpus applies no scheme
-//! validation) and denial has the single RFC spelling. Token responses
-//! require the full access/refresh/expiry triple on every grant. Device
+//! or adding 5 seconds, and a device-deadline typed timeout. Denial has the
+//! single RFC spelling.
+//! Token responses require the full access/refresh/expiry triple on every grant. Device
 //! expiry must be positive finite; browser and refresh use the shared
 //! integer-expiry validation without an added positivity rule. Refresh is
 //! `refresh_oauth_token` in
@@ -28,13 +31,10 @@
 //! preservation (that tolerance is xAI's sdk-contracts row 146 fixture) —
 //! and 401/403 is a revoked session for relogin via the shared helper.
 //!
-//! The stored expiry is the real service lifetime: pi's 60-second write-time
-//! skew (`TOKEN_EXPIRY_SKEW_MS`) is not reproduced; the single five-minute
-//! near-expiry correction stays in
-//! [`OAuthCredential::needs_refresh`](crate::auth::OAuthCredential::needs_refresh),
-//! consistent with the OAuth family. Failure bodies are never echoed
-//! (pi's discovery and token errors concatenate response text); statuses
-//! and fixed OAuth error classes are.
+//! Store-owned lookups include Radius's 60-second refresh margin in their
+//! reuse window and explicit minimum lifetime checks. The actual service
+//! expiry stays in the credential for the post-write expiry check. Failures
+//! expose statuses and fixed OAuth error classes with redacted response bodies.
 
 use std::time::Duration;
 
@@ -75,7 +75,8 @@ pub const RADIUS_SLOW_DOWN_INCREMENT: Duration = Duration::from_secs(5);
 pub const RADIUS_BROWSER_LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
 const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
-const PROVIDER_ID: &str = "radius";
+pub(super) const PROVIDER_ID: &str = "radius";
+const REFRESH_MARGIN: Duration = Duration::from_secs(60);
 
 /// Normalize a gateway URL the way pi `normalizeRadiusGatewayUrl` does:
 /// default a missing scheme to `https://` and strip trailing slashes.
@@ -88,12 +89,15 @@ fn normalize_gateway(value: &str) -> String {
     with_scheme.trim_end_matches('/').to_owned()
 }
 
+fn trusted_interactive_url(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.into())
+}
+
 /// Parsed device authorization response (pi `DeviceAuthorizationResponse`).
 ///
-/// Stricter than the corpus's truthy field check (deviation pre-annotated):
-/// strings must be non-empty and `expires_in` positive finite; the
-/// verification URI passes through verbatim — pi applies no scheme
-/// validation here, unlike xAI's https-only URIs.
+/// Strings must be non-empty, `expires_in` positive finite, and the
+/// verification URI a normalized absolute HTTP(S) URL.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RadiusDeviceAuthorization {
     pub device_code: String,
@@ -112,7 +116,7 @@ fn invalid_device_response() -> ProviderError {
 }
 
 /// Parse and validate a device authorization response: `device_code`,
-/// `user_code`, `verification_uri` (verbatim, no scheme check), and a
+/// `user_code`, an absolute HTTP(S) `verification_uri`, and a
 /// positive finite `expires_in` are required; `interval` falls back to the
 /// 5-second default when absent or not a positive finite number
 /// (RFC 8628 §3.2).
@@ -133,6 +137,8 @@ pub fn parse_radius_device_authorization(
     ) else {
         return Err(invalid_device_response());
     };
+    let verification_uri = trusted_interactive_url(&verification_uri)
+        .ok_or_else(|| provider_config_error("untrusted radius device verification URI"))?;
     Ok(RadiusDeviceAuthorization {
         device_code,
         user_code,
@@ -151,11 +157,18 @@ enum RadiusPoll {
         access: String,
         refresh: String,
         expires_in: f64,
+        scopes: Option<Vec<String>>,
     },
     Pending,
     SlowDown {
         interval_seconds: Option<f64>,
     },
+}
+
+pub(super) fn granted_scopes(value: &serde_json::Value) -> Option<Vec<String>> {
+    value
+        .as_str()
+        .map(|scopes| scopes.split_ascii_whitespace().map(str::to_owned).collect())
 }
 
 /// Terminal poll failures with their user-facing reason.
@@ -193,6 +206,7 @@ fn parse_token_response(body: &serde_json::Value) -> Result<RadiusPoll, Provider
         access,
         refresh,
         expires_in,
+        scopes: body.get("scope").and_then(granted_scopes),
     })
 }
 
@@ -216,9 +230,8 @@ impl RadiusOAuthProvider {
         Self::with_gateway_client(RADIUS_DEFAULT_GATEWAY, client)
     }
 
-    /// Injected gateway (tests and alternate deployments); the URL is
-    /// normalized and then fixed for the provider's lifetime (pi pins
-    /// gateway/id/name at construction; requests never rewrite them).
+    /// Injected gateway (tests and alternate deployments). The OAuth request
+    /// paths resolve from this URL's origin for the provider's lifetime.
     pub fn new_with_gateway(gateway: impl Into<String>) -> Self {
         Self::with_gateway_client(&gateway.into(), reqwest::Client::new())
     }
@@ -252,26 +265,19 @@ impl RadiusOAuthProvider {
         }
     }
 
-    fn discovery_url(&self) -> String {
-        format!("{}/v1/oauth", self.gateway)
-    }
-
-    fn device_url(&self) -> String {
-        format!("{}/v1/oauth/device", self.gateway)
-    }
-
-    fn token_url(&self) -> String {
-        format!("{}/v1/oauth/token", self.gateway)
+    fn gateway_endpoint(&self, path: &str) -> Result<reqwest::Url, ProviderError> {
+        reqwest::Url::parse(&self.gateway)
+            .and_then(|gateway| gateway.join(path))
+            .map_err(|_| provider_config_error("invalid radius oauth gateway"))
     }
 
     /// Fetch the browser authorization endpoint (pi `loadRadiusOAuthDiscovery`):
-    /// a GET on the gateway's `/v1/oauth`; non-ok responses and a missing or
-    /// non-string `authorizationEndpoint` fail typed (no scheme validation —
-    /// pi hands the discovered endpoint to the browser verbatim).
+    /// a GET on the gateway's `/v1/oauth`. Non-ok responses and a missing or
+    /// invalid HTTP(S) `authorizationEndpoint` fail with a typed error.
     async fn load_discovery(&self) -> Result<String, ProviderError> {
         let send = self
             .client
-            .get(self.discovery_url())
+            .get(self.gateway_endpoint("/v1/oauth")?)
             .header("accept", "application/json")
             .send();
         let response = tokio::time::timeout(RADIUS_REQUEST_TIMEOUT, send)
@@ -293,8 +299,7 @@ impl RadiusOAuthProvider {
                 .unwrap_or(serde_json::Value::Null);
         body.get("authorizationEndpoint")
             .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+            .and_then(trusted_interactive_url)
             .ok_or_else(|| provider_config_error("invalid radius oauth discovery response"))
     }
 
@@ -303,7 +308,7 @@ impl RadiusOAuthProvider {
     /// callers classify by status first.
     async fn post_form_json(
         &self,
-        url: &str,
+        url: reqwest::Url,
         form: &[(&str, &str)],
     ) -> Result<(reqwest::StatusCode, serde_json::Value), ProviderError> {
         let send = self
@@ -336,7 +341,7 @@ impl RadiusOAuthProvider {
     ) -> Result<RadiusDeviceAuthorization, ProviderError> {
         let (status, body) = self
             .post_form_json(
-                &self.device_url(),
+                self.gateway_endpoint("/v1/oauth/device")?,
                 &[
                     ("client_id", RADIUS_OAUTH_CLIENT_ID),
                     ("scope", RADIUS_OAUTH_SCOPE),
@@ -358,9 +363,12 @@ impl RadiusOAuthProvider {
     /// parsed first (the full triple), then non-ok responses classify
     /// through the RFC 8628 error codes.
     async fn poll_device_token(&self, device_code: &str) -> Result<RadiusPoll, PollError> {
+        let url = self
+            .gateway_endpoint("/v1/oauth/token")
+            .map_err(PollError::RequestFailed)?;
         let (status, body) = self
             .post_form_json(
-                &self.token_url(),
+                url,
                 &[
                     ("client_id", RADIUS_OAUTH_CLIENT_ID),
                     ("device_code", device_code),
@@ -388,18 +396,24 @@ impl RadiusOAuthProvider {
 
     /// Browser login: discovery then the shared PKCE skeleton with the
     /// corpus's fixed callback and authorize parameters.
-    async fn login_browser(
+    async fn login_browser<'a>(
         &self,
-        presenter: &dyn LoginPresenter,
+        presenter: &'a dyn LoginPresenter,
+        mut cancellation: BoxAuthFuture<'a, Result<(), ProviderError>>,
     ) -> Result<OAuthCredential, ProviderError> {
-        let authorize_url = self
-            .load_discovery()
-            .await
-            .inspect_err(|_| presenter.notify_failure("radius oauth discovery failed"))?;
+        let authorize_url = tokio::select! {
+            biased;
+            cancelled = cancellation.as_mut() => {
+                cancelled?;
+                return Err(login_cancelled(presenter, PROVIDER_ID));
+            }
+            discovery = self.load_discovery() => discovery
+                .inspect_err(|_| presenter.notify_failure("radius oauth discovery failed"))?,
+        };
         let config = PkceLoginConfig {
             provider_id: PROVIDER_ID,
             authorize_url,
-            token_url: self.token_url(),
+            token_url: self.gateway_endpoint("/v1/oauth/token")?.to_string(),
             client_id: RADIUS_OAUTH_CLIENT_ID.to_owned(),
             authorize_params: vec![
                 ("scope".to_owned(), RADIUS_OAUTH_SCOPE.to_owned()),
@@ -418,23 +432,16 @@ impl RadiusOAuthProvider {
             authorize_style: AuthorizeStyle::Standard,
             listening_progress: None,
         };
-        run_pkce_login_callback_only(
-            config,
-            presenter,
-            Ok,
-            Some(presenter.await_login_cancelled()),
-            None,
-        )
-        .await
+        run_pkce_login_callback_only(config, presenter, Ok, Some(cancellation), None).await
     }
 
     /// Device login: authorization, presenter notification, then the shared
     /// polling machine under the device deadline.
-    async fn login_device_code(
+    async fn login_device_code<'a>(
         &self,
-        presenter: &dyn LoginPresenter,
+        presenter: &'a dyn LoginPresenter,
+        mut cancellation: BoxAuthFuture<'a, Result<(), ProviderError>>,
     ) -> Result<OAuthCredential, ProviderError> {
-        let mut cancellation = presenter.await_login_cancelled();
         let device = tokio::select! {
             biased;
             cancelled = cancellation.as_mut() => {
@@ -487,6 +494,7 @@ impl RadiusOAuthProvider {
                     access,
                     refresh,
                     expires_in,
+                    scopes,
                 }) => {
                     let expires_at = super::checked_token_expiry(expires_in)?;
                     return Ok(OAuthCredential {
@@ -496,9 +504,10 @@ impl RadiusOAuthProvider {
                         base_url: None,
                         account_id: None,
                         client_id: None,
-                        scopes: None,
+                        scopes,
                         enterprise_domain: None,
                         available_model_ids: None,
+                        available_classifier_model_ids: None,
                     });
                 }
                 Ok(RadiusPoll::Pending) => {}
@@ -568,6 +577,10 @@ impl OAuthProvider for RadiusOAuthProvider {
         &self.name
     }
 
+    fn refresh_margin(&self) -> Duration {
+        REFRESH_MARGIN
+    }
+
     fn to_auth(&self, cred: &OAuthCredential) -> crate::auth::ResolvedAuth {
         // The configured gateway owns routing for fresh and refreshed tokens;
         // credential metadata never supplies a Radius endpoint.
@@ -593,17 +606,25 @@ impl OAuthProvider for RadiusOAuthProvider {
         Box::pin(async move {
             // pi's select prompt, mirrored through the presenter seam with
             // browser as the recommended default.
-            let method = presenter
-                .select_login_method(
-                    self.id(),
-                    &[OAuthLoginMethod::Browser, OAuthLoginMethod::DeviceCode],
-                    OAuthLoginMethod::Browser,
-                )
-                .await
-                .map_err(|error| self.identity_error(error))?;
+            let mut cancellation = presenter.await_login_cancelled();
+            let method = tokio::select! {
+                biased;
+                cancelled = cancellation.as_mut() => cancelled
+                    .and_then(|()| Err(login_cancelled(presenter, PROVIDER_ID))),
+                method = async {
+                    presenter.select_login_method(
+                        self.id(),
+                        &[OAuthLoginMethod::Browser, OAuthLoginMethod::DeviceCode],
+                        OAuthLoginMethod::Browser,
+                    ).await
+                } => method,
+            }
+            .map_err(|error| self.identity_error(error))?;
             match method {
-                OAuthLoginMethod::Browser => self.login_browser(presenter).await,
-                OAuthLoginMethod::DeviceCode => self.login_device_code(presenter).await,
+                OAuthLoginMethod::Browser => self.login_browser(presenter, cancellation).await,
+                OAuthLoginMethod::DeviceCode => {
+                    self.login_device_code(presenter, cancellation).await
+                }
                 other => Err(provider_config_error(format!(
                     "OAuth provider 'radius' supplied an invalid default login method: {other:?}"
                 ))),
@@ -622,7 +643,7 @@ impl OAuthProvider for RadiusOAuthProvider {
             // provider-owned construction state, never credential state.
             refresh_oauth_token(
                 &self.client,
-                &self.token_url(),
+                self.gateway_endpoint("/v1/oauth/token")?.as_str(),
                 RADIUS_OAUTH_CLIENT_ID,
                 cred,
                 self.id(),

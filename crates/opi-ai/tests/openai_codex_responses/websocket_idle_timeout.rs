@@ -279,8 +279,8 @@ async fn application_idle_timeout_ignores_websocket_control_traffic() {
                 "{name}/{transport}"
             );
             let expected_posts = match outcome {
-                "fallback" => json!([{"items":1,"previous":null}, {"items":2,"previous":null}]),
-                "terminal" => json!([{"items":2,"previous":null}]),
+                "fallback" => json!([{"items":2,"previous":null}, {"items":3,"previous":null}]),
+                "terminal" => json!([{"items":3,"previous":null}]),
                 _ => json!([]),
             };
             let mut expected_raw: Vec<_> = fixture["frames"][row["prefix"].as_str().unwrap()]
@@ -332,7 +332,7 @@ async fn application_idle_timeout_ignores_websocket_control_traffic() {
             let expected_close = expires.then(|| json!({"code":1000,"reason":"idle_timeout"}));
             if !matches_first
                 || first["raw"] != json!(expected_raw)
-                || traffic.creates != [json!({"connection":1,"items":1,"previous":null})]
+                || traffic.creates != [json!({"connection":1,"items":2,"previous":null})]
                 || observation["posts"] != expected_posts
                 || first_posts != usize::from(outcome == "fallback")
                 || traffic.early_close != expected_close

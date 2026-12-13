@@ -710,6 +710,69 @@ fn provider_headers_reject_all_reserved_configured_and_request_names() {
     assert!(ProviderHeaders::try_new(vec![("X-Acme".into(), "bad\nvalue".into())]).is_err());
 }
 
+#[test]
+fn responses_affinity_header_admission_keeps_shared_protection() {
+    for name in ["Session-Id", "X-Client-Request-Id"] {
+        let scoped =
+            ProviderHeaders::try_for_openai_responses(vec![(name.into(), "configured".into())])
+                .unwrap();
+        assert!(scoped.merge_request(&[], &[]).is_err());
+
+        for (wire, admitted) in [
+            (WireApi::OpenAiResponses, true),
+            (WireApi::OpenAiCompletions, false),
+            (WireApi::AzureOpenAiResponses, false),
+            (WireApi::OpenAiCodexResponses, false),
+        ] {
+            let mut record = model("model", wire);
+            record.headers.push((name.into(), Some("model".into())));
+            assert_eq!(record.validate().is_ok(), admitted, "{wire:?}: {name}");
+        }
+    }
+    for name in ["Authorization", "session_id", "x-session-affinity"] {
+        assert!(
+            ProviderHeaders::try_for_openai_responses(vec![(name.into(), "configured".into())])
+                .is_err()
+        );
+        let mut record = model("model", WireApi::OpenAiResponses);
+        record.headers.push((name.into(), None));
+        assert!(record.validate().is_err(), "{name}");
+    }
+}
+
+#[test]
+fn anthropic_beta_model_header_admission_keeps_shared_protection() {
+    let beta = vec![("Anthropic-Beta".into(), "fixture-beta".into())];
+    let scoped = ProviderHeaders::try_for_anthropic_messages(beta.clone()).unwrap();
+    assert!(ProviderHeaders::try_new(beta.clone()).is_err());
+    assert!(ProviderHeaders::try_for_openai_responses(beta).is_err());
+    assert!(scoped.merge_request(&[], &[]).is_err());
+    for (wire, admitted) in [
+        (WireApi::AnthropicMessages, true),
+        (WireApi::BedrockConverseStream, false),
+        (WireApi::OpenAiCompletions, false),
+        (WireApi::OpenAiResponses, false),
+    ] {
+        let mut record = model("model", wire);
+        record
+            .headers
+            .push(("Anthropic-Beta".into(), Some("fixture-beta".into())));
+        assert_eq!(record.validate().is_ok(), admitted, "{wire:?}");
+        record.headers[0].1 = None;
+        assert_eq!(record.validate().is_ok(), admitted, "{wire:?}");
+    }
+    for name in ["Authorization", "Host", "X-Api-Key", "Anthropic-Version"] {
+        assert!(
+            ProviderHeaders::try_for_anthropic_messages(vec![(name.into(), "configured".into())])
+                .is_err(),
+            "{name}"
+        );
+        let mut record = model("model", WireApi::AnthropicMessages);
+        record.headers.push((name.into(), None));
+        assert!(record.validate().is_err(), "{name}");
+    }
+}
+
 #[tokio::test]
 async fn concrete_custom_route_ignores_credential_base_url_and_uses_model_base_url() {
     use wiremock::matchers::{method, path};

@@ -1,21 +1,21 @@
 # opi-ai
 
-[Simplified Chinese](README.zh.md)
+[简体中文](README.zh.md)
 
-Use `opi-ai` in your Rust application to stream chat, call tools, generate images and classify structured data. One `Models` collection lets you switch providers while keeping the conversation in your application. You can depend on the SDK independently of the opi CLI and agent crates.
+Call chat, image and classification models from Rust. Start with a complete reply, switch to a stream for interactive output, or add tools and pass their results back to the model. Your application owns the conversation history. For an agent that runs the tool loop for you, see [opi-agent](../opi-agent/README.md).
 
-[Installation](#installation) · [Quick start](#quick-start) · [Providers and models](#providers-and-models) · [Streaming](#streaming) · [Tools](#context-tools-and-continuation) · [Images and classification](#images-and-classification)
+[Quick start](#quick-start) · [Models and credentials](#providers-and-models) · [Streaming](#streaming) · [Tools](#context-tools-and-continuation) · [Images and classification](#images-and-classification) · [Guides](#reference)
 
 ## Installation
 
-Use Rust 1.97 or later. To run this guide against a checkout that may contain unreleased changes, create a binary project **next to** your checkout of `opi`:
+Use Rust 1.97 or later. The examples below use this checkout of `0.8.4`, which includes APIs added since the registry release. Create a binary project next to the `opi` directory.
 
 ```sh
 cargo new hello-opi
 cd hello-opi
 ```
 
-Add these entries to `Cargo.toml`. Adjust the path if your checkout is elsewhere.
+Add the following dependencies to `Cargo.toml`, adjusting the path if needed.
 
 ```toml
 [dependencies]
@@ -23,15 +23,11 @@ opi-ai = { path = "../opi/crates/opi-ai" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-For the published `0.8.4` crate, replace the path dependency with the following line. The published `0.8.3` crate has an earlier API.
-
-```toml
-opi-ai = "0.8.4"
-```
-
 ## Quick start
 
-Set `ANTHROPIC_API_KEY` in the environment of your application. Save this program as `src/main.rs` and run `cargo run`. It prints the assistant’s reply. For OpenAI, change the provider and model passed to `ask` to `"openai", "gpt-4o-mini"` and set `OPENAI_API_KEY`.
+Set `ANTHROPIC_API_KEY` in your shell. To try a call immediately from the opi repository root, run `cargo run -p opi-ai --example quick_start`. It prints the model's reply. [Complete example](examples/quick_start.rs)
+
+For your own project, save this program as `src/main.rs` and run `cargo run`. Register the built-in providers once, select a model and send it a user message. To use OpenAI instead, set `OPENAI_API_KEY` and pass `"openai", "gpt-4o-mini"` to `ask`.
 
 ```rust
 use std::error::Error;
@@ -95,11 +91,9 @@ pub async fn ask(
 }
 ```
 
-Register the built-ins once and reuse the collection. Model lookup works offline. The first call resolves the selected provider’s credentials. For an example with separately injectable authentication and HTTP transport, see [quick_start.rs](examples/quick_start.rs).
-
 ## Providers and models
 
-The [bundled catalog](resources/catalog/builtin/manifest.json) contains **42 providers and 1,712 operation-specific model entries**. A model ID belongs to a provider and an operation. For example, `get_model` selects a chat model, `image_model` selects an image generator and `classifier_model` selects a classifier.
+Model IDs are scoped to a provider and an operation. Use `get_model` for chat, `image_model` for image generation and `classifier_model` for classification. These entries are in the [bundled catalog](resources/catalog/builtin/catalog.json).
 
 | Provider | Operation | Example model ID | API key |
 | --- | --- | --- | --- |
@@ -110,7 +104,7 @@ The [bundled catalog](resources/catalog/builtin/manifest.json) contains **42 pro
 | `openrouter` | Image generation | `black-forest-labs/flux.2-pro` | `OPENROUTER_API_KEY` |
 | `typesafe` | Classification | `jev-latest` | `TYPESAFE_API_KEY` |
 
-To list **every** registered provider, operation and ID without credentials, add this function to the quick start. Replace the `ask` and `println!` lines in `main` with `list_models(&models);`.
+You can browse the catalog offline. Add this function to the quick start and replace the `ask` and `println!` lines in `main` with `list_models(&models);`.
 
 ```rust
 pub fn list_models(models: &Models) {
@@ -122,11 +116,11 @@ pub fn list_models(models: &Models) {
 }
 ```
 
-Use `models.get_models(Some("anthropic"))` to browse chat capabilities such as `supports_images` and `context_window` on each model’s `capabilities`. To filter by configured credentials, use `models.get_available(Some("anthropic")).await?`. The remote service determines account access to each model. Azure also needs a deployment endpoint, Bedrock uses AWS credentials, and Vertex supports Google Cloud authentication. For OAuth login, credential stores, custom endpoints and Radius catalog refresh, see the [provider and auth reference](docs/provider-auth.md).
+To list chat models with credentials configured on this machine, use `models.get_available(Some("anthropic")).await?`. The provider determines which models your account can call. For OAuth login, Azure deployments, AWS credentials and Vertex setup, see [connect a provider](docs/provider-auth.md).
 
 ## Streaming
 
-Add `futures-util = "0.3"` to your dependencies. In `ask`, replace the final `complete_simple` expression with `stream_reply(models, record, request).await`. Remove the final `println!` from `main` if you only want the streamed text.
+Add `futures-util = "0.3"`. Replace the final `complete_simple` expression in `ask` with `stream_reply(models, record, request).await`. Remove the final `println!` from `main` to avoid printing the reply twice.
 
 ```rust
 pub async fn stream_reply(
@@ -151,11 +145,11 @@ pub async fn stream_reply(
 }
 ```
 
-`TextDelta` carries new text. `Done` carries the final message, including `stop_reason` and `usage`. A `CallFailure` gives you the typed cause via `cause()` and the partial message via `message()`. To cancel a request, clone `request.cancel` before dispatch and call `cancel()` on the clone. See the [complete streaming example](examples/quick_start_stream.rs).
+Display `TextDelta` as it arrives. `Done` contains the final message, stop reason and usage. On failure, `CallFailure::message()` gives you the partial message and `cause()` gives you the error. To cancel from another task, clone `request.cancel` before dispatch and call `cancel()` on that token. [Complete streaming example](examples/quick_start_stream.rs)
 
 ## Context, tools, and continuation
 
-Add `serde_json = "1"` and declare a tool with JSON Schema. In the quick start’s `Context`, set `tools: vec![weather_tool()]` and ask for the weather in Tokyo.
+Add `serde_json = "1"`. Set `tools: vec![weather_tool()]` in the quick start's `Context`, then ask for the weather in Tokyo.
 
 ```rust
 pub fn weather_tool() -> opi_ai::message::ToolDef {
@@ -172,17 +166,17 @@ pub fn weather_tool() -> opi_ai::message::ToolDef {
 }
 ```
 
-1. Read the successful assistant message and collect its `AssistantContent::ToolCall` blocks. Keep the complete assistant message in history.
-2. Check each tool name and its final arguments against your declaration, then run the handler in your application. Streamed argument fragments are for previews.
-3. Append a `Message::ToolResult` for each call using the original `tool_call_id` and `tool_name`. Normalize the updated history and send it to the model. Stop when the assistant returns a reply without a tool call.
+1. Keep the assistant's reply in history. Read its `AssistantContent::ToolCall` blocks. Streamed argument fragments let you display progress.
+2. Resolve the tool name, validate the final arguments and apply your application's authorization policy before running the handler. [Schema guide](src/schema/README.md)
+3. Append one `Message::ToolResult` for each call, using its original `tool_call_id` and `tool_name`. Normalize the updated history and send it in the next request. Finish when the model answers without calling a tool.
 
-The [runnable tool loop](examples/tool_loop.rs) demonstrates both requests and the weather result. To use any of the three linked example files as your own `src/main.rs`, also add `tokio-util = "0.7"`. For saving transcripts and handing a conversation to another provider, see [context and replay](docs/utilities.md).
+The [weather tool example](examples/tool_loop.rs) shows the full exchange. If you copy the linked example files into your own project, add `tokio-util = "0.7"` for their cancellation tokens and the dependencies named above for streaming and tools. For saving history or switching providers mid-conversation, see [context and replay](docs/utilities.md).
 
 ## Images and classification
 
-For vision chat, include `InputContent::Image` with its media type and source alongside the user’s text. Select a chat model advertising `capabilities.supports_images`.
+**Send an image in chat.** Select a chat model with `capabilities.supports_images`. Include an `InputContent::Image` with its media type and source alongside the user's text.
 
-**Generate an image.** Add the following function to the quick start and set `OPENROUTER_API_KEY`. In `main`, replace the chat call and its `println!` with `let blocks = draw(&models).await?;`. The result holds ordered text and image blocks. An `ImagesOutput::Image` contains a MIME type and base64 data for your application to decode or save.
+**Generate an image.** Set `OPENROUTER_API_KEY` and add this function to the quick start. Replace the chat call and print statement in `main` with `let blocks = draw(&models).await?;`. Read the MIME type and base64 data in each `ImagesOutput::Image` to display or save the result.
 
 ```rust
 pub async fn draw(models: &Models) -> AppResult<Vec<opi_ai::images::ImagesOutput>> {
@@ -198,7 +192,7 @@ pub async fn draw(models: &Models) -> AppResult<Vec<opi_ai::images::ImagesOutput
 }
 ```
 
-**Classify structured data.** With `TYPESAFE_API_KEY` and `serde_json = "1"`, replace the chat call and its `println!` in `main` with `classify_build(&models).await?;`. The answer is keyed by your question ID. Both operations return provider failures in the result’s `error` field. Built-in image generation runs through OpenRouter. TypeSafe serves classifiers.
+**Classify structured data.** Set `TYPESAFE_API_KEY` and add `serde_json = "1"`. Call `classify_build(&models).await?;` in place of the chat call and print statement. The question ID (`passing` here) identifies the answer in the result.
 
 ```rust
 pub async fn classify_build(models: &Models) -> AppResult<()> {
@@ -227,25 +221,25 @@ pub async fn classify_build(models: &Models) -> AppResult<()> {
 
 ## Feature profiles
 
-| Your application needs | Cargo features |
+| Your application needs | Cargo configuration |
 | --- | --- |
-| All built-in providers and catalog, OAuth and tracing support | Default |
-| Built-in providers without the tracing carrier | `default-features = false, features = ["builtins"]` |
+| Built-in providers, catalog, OAuth and tracing integration | Default features |
+| Built-ins without tracing integration | `default-features = false, features = ["builtins"]` |
 | Offline catalog lookup with `Catalog::builtin()` | `default-features = false, features = ["catalog-bundled"]` |
-| Core types, custom registration and scripted tests | `default-features = false` |
+| A Pi model-stream proxy or custom Pi Decision classifier | `default-features = false, features = ["http-transport"]` |
+| JSON Schema, core types or scripted model tests | `default-features = false` |
 
 ## Reference
 
-| Task | Where to look |
+| Task | Guide |
 | --- | --- |
-| Set credentials, choose providers, or refresh a catalog | [Connect a provider](docs/provider-auth.md) |
-| Connect a compatible endpoint or use native options and image input | [Choose an API or connect an endpoint](docs/providers.md) |
-| Validate tool arguments, replay a conversation, or inspect requests | [Validate tools and replay context](docs/utilities.md) |
-| Interpret reported usage and display a cost estimate | [Read usage and estimate cost](docs/cost-pricing.md) |
-| Configure proxies or TLS, cancel a call, or fetch a deferred response | [HTTP, streaming, and deferred responses](docs/transport.md) |
-| Test an integration with scripted model responses | [Test an SDK integration offline](docs/testing.md) |
-
-Set `Request::telemetry_context` to observe a call with your host’s telemetry recorder. To browse type signatures for this checkout, run `cargo doc -p opi-ai --no-deps --open` from the opi repository root.
+| Configure credentials, log in or refresh a catalog | [Providers and authentication](docs/provider-auth.md) |
+| Use a custom endpoint, native options or image inputs | [Provider APIs](docs/providers.md) |
+| Validate tool arguments or save and replay a conversation | [Tools and context](docs/utilities.md) |
+| Read usage and estimate cost | [Usage and pricing](docs/cost-pricing.md) |
+| Configure TLS and proxies, cancel a call or fetch a deferred result | [Transport](docs/transport.md) |
+| Test your integration with scripted responses | [Offline testing](docs/testing.md) |
+| Observe a model request | Pass the context from [opi-telemetry](../opi-telemetry/README.md) in `Request::telemetry_context`. |
 
 ## License
 

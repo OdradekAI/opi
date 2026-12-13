@@ -11,12 +11,17 @@ use super::aws::local::{
     resolve_local_aws_auth,
 };
 use super::aws::process::{CredentialProcessRunner, SpawnedCredentialProcess};
+use super::aws::proxy::BedrockProxy;
 use super::aws::source_http::{
     AwsSourceTransport, ReqwestSourceTransport, SourceHttpError, SourceHttpRequest,
     SourceHttpResponse,
 };
-use super::{AuthContext, AuthProvenanceSource, AuthResolver, ResolvedAuth};
+use super::{
+    AuthContext, AuthEnv, AuthProvenanceSource, AuthResolver, ChatAuthOptions, ResolvedAuth,
+    ResolvedChatAuth,
+};
 use crate::credential::{BoxAuthFuture, CredentialStore};
+use crate::model_info::ModelInfo;
 use crate::models::{
     AuthCheck, AuthCheckKind, BuiltinAuthBindings, BuiltinAuthFactory, BuiltinAuthStatus,
 };
@@ -71,12 +76,42 @@ impl AwsSourceTransport for LazyTransport {
     }
 }
 
+struct ProxiedTransport {
+    direct: Arc<dyn AwsSourceTransport>,
+    proxy: url::Url,
+    service: OnceLock<Result<ReqwestSourceTransport, SourceHttpError>>,
+}
+
+impl AwsSourceTransport for ProxiedTransport {
+    fn send(
+        &self,
+        request: SourceHttpRequest,
+    ) -> BoxAuthFuture<'_, Result<SourceHttpResponse, SourceHttpError>> {
+        self.direct.send(request)
+    }
+
+    fn send_service(
+        &self,
+        request: SourceHttpRequest,
+    ) -> BoxAuthFuture<'_, Result<SourceHttpResponse, SourceHttpError>> {
+        Box::pin(async move {
+            self.service
+                .get_or_init(|| ReqwestSourceTransport::with_proxy(self.proxy.to_string()))
+                .as_ref()
+                .map_err(|error| *error)?
+                .send(request)
+                .await
+        })
+    }
+}
+
 #[derive(Clone)]
 struct Resolver {
     context: Arc<dyn AuthContext>,
     store: Option<Arc<dyn CredentialStore>>,
     config: BuiltinAwsConfig,
     transport: Arc<dyn AwsSourceTransport>,
+    proxy: Arc<BedrockProxy>,
     process: Arc<dyn CredentialProcessRunner>,
     cache: AwsSourceCache,
 }
@@ -90,7 +125,7 @@ struct Selection {
     scoped: ScopedAwsEnv,
     context: Arc<dyn AuthContext>,
     env: BTreeMap<String, SecretString>,
-    stored_key: bool,
+    key_source: Option<AuthProvenanceSource>,
 }
 
 fn scoped_env(configured: &ScopedAwsEnv, env: &BTreeMap<String, SecretString>) -> ScopedAwsEnv {
@@ -137,7 +172,12 @@ fn scoped_env(configured: &ScopedAwsEnv, env: &BTreeMap<String, SecretString>) -
         container_authorization_token_file,
         "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
     );
-    text!(metadata_service_endpoint, "AWS_METADATA_SERVICE_ENDPOINT");
+    if scoped.metadata_service_endpoint.is_none() {
+        scoped.metadata_service_endpoint = env
+            .get(super::aws::local::ENV_METADATA_SERVICE_ENDPOINT)
+            .filter(|value| !value.expose_secret().trim().is_empty())
+            .map(|value| value.expose_secret().to_owned());
+    }
     text!(
         metadata_service_endpoint_mode,
         "AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE"
@@ -158,7 +198,7 @@ impl Resolver {
             .filter(|selection| !matches!(selection, AwsAuthSelection::Auto))
     }
 
-    async fn selection(&self) -> Result<Selection, ProviderError> {
+    async fn selection(&self, options: ChatAuthOptions<'_>) -> Result<Selection, ProviderError> {
         // An explicit source must not consult an unrelated credential store.
         if let Some(selection) = self.explicit_selection() {
             return Ok(Selection {
@@ -166,29 +206,42 @@ impl Resolver {
                 scoped: self.config.scoped.clone(),
                 context: self.context.clone(),
                 env: BTreeMap::new(),
-                stored_key: false,
+                key_source: None,
             });
         }
-        let stored = super::builtin::stored_api_key(self.store.as_ref(), "amazon-bedrock").await?;
-        let env = stored
-            .as_ref()
-            .map(|stored| stored.env().clone())
-            .unwrap_or_default();
-        let key = stored.as_ref().and_then(|stored| stored.key()).cloned();
+        let super::builtin::CloudApiKeyInput { key, env } =
+            super::builtin::cloud_api_key_input(self.store.as_ref(), "amazon-bedrock", options)
+                .await?;
+        let (selection, key_source) = match key {
+            Some((key, source)) if !key.expose_secret().is_empty() => {
+                (AwsAuthSelection::Bearer(key), Some(source))
+            }
+            _ => (AwsAuthSelection::Auto, None),
+        };
+        let mut context_env = env.clone();
+        // The selected credential profile may come from the credential store.
+        // Metadata's own AWS_PROFILE and service destination overrides use the
+        // registered host context.
+        for name in [
+            "AWS_PROFILE",
+            "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS",
+            "AWS_ENDPOINT_URL_STS",
+            "AWS_ENDPOINT_URL_SSO",
+            "AWS_ENDPOINT_URL_SSO_OIDC",
+        ] {
+            context_env.remove(name);
+        }
         Ok(Selection {
-            selection: key
-                .clone()
-                .map(AwsAuthSelection::Bearer)
-                .unwrap_or(AwsAuthSelection::Auto),
+            selection,
             scoped: scoped_env(&self.config.scoped, &env),
-            context: super::builtin::scoped_context(self.context.clone(), &env),
+            context: super::builtin::scoped_context(self.context.clone(), &context_env),
             env,
-            stored_key: key.is_some(),
+            key_source,
         })
     }
 
     async fn status(&self) -> Result<Option<BuiltinAuthStatus>, ProviderError> {
-        let selection = self.selection().await?;
+        let selection = self.selection(Default::default()).await?;
         let env = |name| {
             selection
                 .context
@@ -220,55 +273,125 @@ impl Resolver {
                 kind: AuthCheckKind::ApiKey,
             },
             available_model_ids: None,
+            available_classifier_model_ids: None,
             responses_only: false,
             classifiers_allowed: false,
         }))
+    }
+
+    async fn resolve_with_options(
+        &self,
+        model_base_url: Option<&str>,
+        options: ChatAuthOptions<'_>,
+    ) -> Result<ResolvedAuth, ProviderError> {
+        let selected = self.selection(options).await?;
+        let catalog_region = model_base_url.and_then(super::aws::local::bedrock_endpoint_region);
+        let default_region = catalog_region.as_deref().unwrap_or("us-east-1");
+        let native = matches!(
+            &selected.selection,
+            AwsAuthSelection::Auto | AwsAuthSelection::Profile(_)
+        );
+        let transport: Arc<dyn AwsSourceTransport> = if native && self.config.transport.is_none() {
+            let default_url = super::aws::local::bedrock_runtime_url(
+                self.config.region.as_deref().unwrap_or(default_region),
+            );
+            let target = model_base_url
+                .or(self.config.base_url.as_deref())
+                .unwrap_or(&default_url);
+            match self.proxy.select(target, &selected.env)? {
+                Some(proxy) => Arc::new(ProxiedTransport {
+                    direct: self.transport.clone(),
+                    proxy,
+                    service: OnceLock::new(),
+                }),
+                None => self.transport.clone(),
+            }
+        } else {
+            self.transport.clone()
+        };
+        let cache = self
+            .cache
+            .clone()
+            .with_passive_deps(Arc::new(PassiveRefreshDeps {
+                transport: transport.clone(),
+                clock: Arc::new(SystemSourceClock),
+                jti: Arc::new(RandomDpopJti),
+            }));
+        let input = AwsLocalChainInput {
+            selection: selected.selection,
+            scoped: selected.scoped,
+            ambient: selected.context.as_ref(),
+            credentials_file: None,
+            config_file: None,
+            process: self.process.as_ref(),
+            transport: transport.as_ref(),
+            mfa: None,
+            sts_endpoint: None,
+            source_cache: Some(&cache),
+            clock: &SystemSourceClock,
+            dpop_jti: &RandomDpopJti,
+            sso_cache_dir: None,
+            login_cache_dir: None,
+            sso_endpoint: None,
+            oidc_endpoint: None,
+            signin_endpoint: None,
+            region: self.config.region.as_deref(),
+            default_region,
+        };
+        let mut auth = resolve_local_aws_auth(&input)
+            .await
+            .map_err(|error| match error {
+                CredentialResolutionError::Exhausted => ProviderError::CredentialNeeded {
+                    provider_id: "amazon-bedrock".into(),
+                },
+                error => ProviderError::Config(error.into_safe_provider_summary()),
+            })?;
+        if let Some(source) = selected.key_source {
+            auth.provenance.source = source;
+        }
+        auth.env = selected.env;
+        if let Some(base_url) = &self.config.base_url {
+            auth.base_url = Some(base_url.clone());
+        }
+        Ok(auth)
     }
 }
 
 impl AuthResolver for Resolver {
     fn resolve(&self) -> BoxAuthFuture<'_, Result<ResolvedAuth, ProviderError>> {
+        self.resolve_for_endpoint(None)
+    }
+
+    fn resolve_for_endpoint<'a>(
+        &'a self,
+        model_base_url: Option<&'a str>,
+    ) -> BoxAuthFuture<'a, Result<ResolvedAuth, ProviderError>> {
+        Box::pin(self.resolve_with_options(model_base_url, Default::default()))
+    }
+
+    fn resolve_scoped_chat<'a>(
+        &'a self,
+        model: Option<&'a ModelInfo>,
+        env: &'a AuthEnv,
+    ) -> BoxAuthFuture<'a, Result<ResolvedChatAuth, ProviderError>> {
+        self.resolve_chat_lookup(
+            model,
+            ChatAuthOptions {
+                env,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn resolve_chat_lookup<'a>(
+        &'a self,
+        model: Option<&'a ModelInfo>,
+        options: ChatAuthOptions<'a>,
+    ) -> BoxAuthFuture<'a, Result<ResolvedChatAuth, ProviderError>> {
         Box::pin(async move {
-            let selected = self.selection().await?;
-            let input = AwsLocalChainInput {
-                selection: selected.selection,
-                scoped: selected.scoped,
-                ambient: selected.context.as_ref(),
-                credentials_file: None,
-                config_file: None,
-                process: self.process.as_ref(),
-                transport: self.transport.as_ref(),
-                mfa: None,
-                sts_endpoint: None,
-                source_cache: Some(&self.cache),
-                clock: &SystemSourceClock,
-                dpop_jti: &RandomDpopJti,
-                sso_cache_dir: None,
-                login_cache_dir: None,
-                sso_endpoint: None,
-                oidc_endpoint: None,
-                signin_endpoint: None,
-                region: self.config.region.as_deref(),
-                default_region: "us-east-1",
-            };
-            let mut auth = resolve_local_aws_auth(&input)
-                .await
-                .map_err(|error| match error {
-                    CredentialResolutionError::Exhausted => ProviderError::CredentialNeeded {
-                        provider_id: "amazon-bedrock".into(),
-                    },
-                    error => ProviderError::Config(error.into_safe_provider_summary()),
-                })?;
-            if selected.stored_key {
-                auth.provenance.source = AuthProvenanceSource::CredentialStore {
-                    kind: "amazon-bedrock".into(),
-                };
-            }
-            auth.env = selected.env;
-            if let Some(base_url) = &self.config.base_url {
-                auth.base_url = Some(base_url.clone());
-            }
-            Ok(auth)
+            let endpoint = model.and_then(|model| model.base_url.as_deref());
+            let auth = self.resolve_with_options(endpoint, options).await?;
+            Ok(ResolvedChatAuth::new(auth, Vec::new()))
         })
     }
 }
@@ -276,6 +399,7 @@ impl AuthResolver for Resolver {
 pub(crate) fn factory(
     context: Arc<dyn AuthContext>,
     config: BuiltinAwsConfig,
+    proxy: Arc<BedrockProxy>,
 ) -> BuiltinAuthFactory {
     Arc::new(move |store, _flow| {
         let transport: Arc<dyn AwsSourceTransport> = config
@@ -290,18 +414,13 @@ pub(crate) fn factory(
             .as_ref()
             .and_then(|store| store.mutation_queue())
             .unwrap_or_else(|| Arc::new(crate::mutation::MutationQueue::new()));
-        let cache = AwsSourceCache::with_mutation_queue(queue).with_passive_deps(Arc::new(
-            PassiveRefreshDeps {
-                transport: transport.clone(),
-                clock: Arc::new(SystemSourceClock),
-                jti: Arc::new(RandomDpopJti),
-            },
-        ));
+        let cache = AwsSourceCache::with_mutation_queue(queue);
         let resolver = Arc::new(Resolver {
             context: context.clone(),
             store,
             config: config.clone(),
             transport,
+            proxy: proxy.clone(),
             process,
             cache,
         });
@@ -309,6 +428,7 @@ pub(crate) fn factory(
         BuiltinAuthBindings {
             chat: resolver.clone(),
             classifier: resolver,
+            catalog: None,
             check: Arc::new(move || {
                 let check = check.clone();
                 Box::pin(async move { check.status().await })

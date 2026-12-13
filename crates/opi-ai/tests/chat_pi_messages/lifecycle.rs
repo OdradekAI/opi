@@ -86,27 +86,31 @@ async fn rate_limit_keeps_retryable_identity() {
 }
 
 #[tokio::test]
-async fn empty_body_response_fails_typed() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/messages"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let provider = PiMessagesProvider::new(Some(server.uri()))
-        .with_models(vec![model_44(MODEL_44)])
-        .with_native_options(PiMessagesOptions::native(None, None, false));
-    let events = run_44(&provider, req_44("hi")).await;
-    let error = first_error_44(&events).await;
-    match error {
-        ProviderError::StreamError(summary) => {
-            let text = summary.to_string();
-            assert!(text.contains("no body"), "got {text}");
+async fn distinguishes_bodyless_status_from_empty_stream() {
+    for (status, diagnostic) in [
+        (200, "without a terminal event"),
+        (204, "no body"),
+        (205, "no body"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .respond_with(ResponseTemplate::new(status))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let provider = PiMessagesProvider::new(Some(server.uri()))
+            .with_models(vec![model_44(MODEL_44)])
+            .with_native_options(PiMessagesOptions::native(None, None, false));
+        let events = run_44(&provider, req_44("hi")).await;
+        match first_error_44(&events).await {
+            ProviderError::StreamError(summary) => {
+                assert!(summary.as_str().contains(diagnostic), "got {summary}")
+            }
+            other => panic!("expected StreamError, got {other}"),
         }
-        other => panic!("expected StreamError, got {other}"),
+        server.verify().await;
     }
-    server.verify().await;
 }
 
 #[tokio::test]

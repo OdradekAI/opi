@@ -50,4 +50,6 @@ pub fn chat_cost(reply: &AssistantMessage, model: &ChatModelRecord) -> Option<f6
 - 一小时缓存写入按输入费率的两倍计价。剩余写入使用短缓存费率。
 - `Usage::service_tier` 保留供应商报告的档位。`effective_service_tier` 记录
   协议用于计费的档位，例如 OpenAI Responses 的档位。Codex Fast 无加价，Azure 无档位倍率。
+- 流式 OpenAI Responses 在回复提供可用 token 用量与受支持的服务档位时，按所选模型的
+  目录费率填充 `AssistantMessage::usage.cost`。
 - OpenRouter 图像生成使用基础费率。从 `ImagesResult::cost` 读取估算值。

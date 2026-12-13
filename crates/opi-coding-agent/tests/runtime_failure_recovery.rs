@@ -1229,7 +1229,7 @@ async fn persisted_turn_commits_before_finalization_failure_and_retains_tool_pro
         );
         assert!(events.iter().any(|event| matches!(
             event,
-            AgentEvent::AgentEnd { messages }
+            AgentEvent::AgentEnd { messages, .. }
                 if messages.iter().any(|message| matches!(message, AgentMessage::Llm(Message::ToolResult(_))))
                     && messages.iter().any(|message| matches!(message, AgentMessage::Llm(Message::Assistant(_))))
         )), "the live public terminal event retains the completed assistant/tool outcome");
@@ -1786,7 +1786,7 @@ async fn automatic_compaction_terminal_failure_retains_mutation_and_recovers_nex
     assert!(
         live_events.lock().unwrap().iter().any(|event| matches!(
             event,
-            AgentEvent::AgentEnd { messages }
+            AgentEvent::AgentEnd { messages, .. }
                 if messages.iter().any(|message| matches!(
                     message,
                     AgentMessage::Llm(Message::Assistant(assistant))

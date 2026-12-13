@@ -5,7 +5,10 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use opi_agent::hooks::{AgentHooks, InitialTurnContext, PreparationCommit, PreparationEvidence};
+use opi_agent::hooks::{
+    AgentHooks, FinishTurnContext, InitialTurnContext, PreparationCommit, PreparationEvidence,
+    TurnDecision,
+};
 use opi_agent::loop_types::{InferenceConfig, ModelSelection, NextTurnState};
 use opi_agent::{Agent, AgentError, AgentLoopConfig, AgentMessage};
 use opi_ai::message::{InputContent, Message, UserMessage};
@@ -471,12 +474,13 @@ impl AgentHooks for SummaryHooks {
         })
     }
 
-    fn should_stop_after_turn(
-        &self,
-        _: opi_agent::hooks::ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn finish_turn<'a>(
+        &'a self,
+        _: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
         self.completed.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { false })
+        Box::pin(async { Ok(TurnDecision::Natural) })
     }
 }
 
@@ -928,13 +932,28 @@ async fn accepted_projection_auth_cancellation_keeps_agent_cancel_outcome_and_un
                 .and_then(serde_json::Value::as_str)
                 == Some("during_prepare")
     }));
-    assert!(!events.lock().unwrap().iter().any(|event| matches!(
-        event,
-        opi_agent::AgentEvent::MessageStart { .. }
-            | opi_agent::AgentEvent::MessageUpdate { .. }
-            | opi_agent::AgentEvent::MessageEnd { .. }
-            | opi_agent::AgentEvent::TurnEnd { .. }
-    )));
+    {
+        use opi_agent::AgentEvent;
+        let events = events.lock().unwrap();
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            AgentEvent::MessageStart {
+                message: AgentMessage::Llm(Message::Assistant(_))
+            } | AgentEvent::MessageUpdate { .. }
+                | AgentEvent::MessageEnd {
+                    message: AgentMessage::Llm(Message::Assistant(_))
+                }
+                | AgentEvent::TurnEnd { .. }
+        )));
+        let completed_input = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::MessageEnd { message } => Some(message.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(texts(&completed_input), ["new prompt", "selected queue"]);
+    }
     let queue_selections = events
         .lock()
         .unwrap()

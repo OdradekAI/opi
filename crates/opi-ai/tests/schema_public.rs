@@ -8,16 +8,123 @@
 //! recorded `normalized` outputs are the expectations here — the conversions
 //! are fixed by that JS corpus, not guessed from Rust parsing.
 //!
-//! One recorded case asserts the mandated RDF-09 correctness fix instead of
-//! the recorded output: `root-correctness` records Pi returning the raw
-//! unvalidated value when a coerced root primitive fails the final check;
-//! the adopted design requires the final original-schema validation to
-//! reject it.
+//! The active expectations also cover final validation of coerced roots,
+//! exact integers and Pi 1.6.1 code-point length bounds. Historical normalized
+//! values and TypeBox verdicts remain available in the fixture.
 
 use std::path::Path;
 
-use opi_ai::schema::{ToolArgumentOutcome, compile, validate_tool_arguments, validate_tool_call};
+use opi_ai::schema::{
+    CompileOptions, Draft, SchemaError, ToolArgumentOutcome, compile, compile_tool_schema,
+    compile_with_formats, compile_with_options, validate_tool_arguments, validate_tool_call,
+};
 use serde_json::Value;
+
+#[path = "schema_public/pi_1_6_1.rs"]
+mod pi_1_6_1;
+
+#[path = "schema_public/alignment.rs"]
+mod alignment;
+
+#[path = "schema_public/finish.rs"]
+mod finish;
+
+#[test]
+fn pi_1_6_1_formats_are_opt_in_for_direct_validation() {
+    use serde_json::json;
+    let date = json!({
+        "type": "object",
+        "properties": {"when": {"type": "string", "format": "date"}},
+        "required": ["when"],
+    });
+    let invalid = json!({"when": "2026-02-30"});
+    assert!(compile(date.clone()).unwrap().check(&invalid).unwrap());
+    assert!(
+        compile_with_formats(date.clone(), false)
+            .unwrap()
+            .check(&invalid)
+            .unwrap()
+    );
+    let enabled = compile_with_formats(date, true).unwrap();
+    assert!(!enabled.check(&invalid).unwrap());
+    let outcome = validate_tool_arguments(&enabled, &invalid, None).unwrap();
+    assert!(matches!(outcome, ToolArgumentOutcome::Invalid { failures }
+        if failures.len() == 1 && failures[0].instance_path == "/when" && failures[0].keyword == "format"));
+    let length = compile_with_formats(json!({"type": "string", "maxLength": 1}), false).unwrap();
+    assert!(length.check(&json!("😀")).unwrap());
+    assert!(!length.check(&json!("😀x")).unwrap());
+}
+
+#[test]
+fn pi_1_6_1_string_bounds_count_code_points_in_schema_and_tool_arguments() {
+    use serde_json::json;
+
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("data/pi-1.6.1-string-length.json")).unwrap();
+    for case in cases {
+        let points = case["points"].as_i64().unwrap();
+        for (keyword, bound, valid) in [
+            ("minLength", points, true),
+            ("maxLength", points, true),
+            ("minLength", points + 1, false),
+            ("maxLength", points - 1, false),
+        ] {
+            let args = json!({"text": case["text"]});
+            let compiled = compile(json!({
+                "type": "object", "required": ["text"],
+                "properties": {"text": {"type": "string", (keyword): bound}},
+            }))
+            .unwrap();
+            let checked = compiled.check(&args).unwrap();
+            assert_eq!(checked, valid, "{} {keyword} {bound}", case["id"]);
+            let outcome = validate_tool_arguments(&compiled, &args, None).unwrap();
+            let errors = match outcome {
+                ToolArgumentOutcome::Valid { normalized } => {
+                    assert!(valid);
+                    assert_eq!(normalized, args);
+                    vec![]
+                }
+                ToolArgumentOutcome::Invalid { failures } => {
+                    assert!(!valid);
+                    assert_eq!(failures.len(), 1);
+                    assert_eq!(failures[0].instance_path, "/text");
+                    assert_eq!(failures[0].keyword, keyword);
+                    vec![json!([failures[0].instance_path, failures[0].keyword])]
+                }
+                other => panic!("unexpected tool validation outcome {other:?}"),
+            };
+            println!(
+                "LENGTH {}",
+                json!({
+                    "id": case["id"], "keyword": keyword, "bound": bound,
+                    "check": checked, "toolValid": errors.is_empty(), "errors": errors,
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn pi_1_6_1_fractional_tool_integer_coercion_preserves_raw_arguments() {
+    use serde_json::json;
+    let schema = compile(json!({
+        "type": "object",
+        "properties": {"n": {"type": "integer", "minimum": -100, "maximum": 100}},
+        "required": ["n"],
+    }))
+    .unwrap();
+    for (raw, expected) in [("42.1", 42), ("-42.9", -42)] {
+        let arguments = json!({"n": raw});
+        assert!(!schema.check(&arguments).unwrap());
+        assert_eq!(
+            validate_tool_arguments(&schema, &arguments, None).unwrap(),
+            ToolArgumentOutcome::Valid {
+                normalized: json!({"n": expected})
+            }
+        );
+        assert_eq!(arguments, json!({"n": raw}));
+    }
+}
 
 #[test]
 fn annotations_do_not_admit_validation_keywords() {
@@ -36,13 +143,17 @@ fn annotations_do_not_admit_validation_keywords() {
         compile(serde_json::json!({"items":[true], "additionalItems":{"pattern":"["}})).is_err()
     );
     let referenced = compile(serde_json::json!({
-        "$id":"https://offline.invalid/root", "metadata":{"$id":"leaf", "pattern":"^ok$"}, "$ref":"leaf"
-    })).unwrap();
+        "$id":"https://offline.invalid/root", "metadata":{"pattern":"^ok$"}, "$ref":"#/metadata"
+    }))
+    .unwrap();
     assert!(referenced.check(&serde_json::json!("ok")).unwrap());
     assert!(!referenced.check(&serde_json::json!("no")).unwrap());
-    assert!(compile(serde_json::json!({
-        "$id":"https://offline.invalid/root", "metadata":{"$id":"leaf", "pattern":"["}, "$ref":"leaf"
-    })).is_err());
+    assert!(
+        compile(serde_json::json!({
+            "$id":"https://offline.invalid/root", "metadata":{"pattern":"["}, "$ref":"#/metadata"
+        }))
+        .is_err()
+    );
     for keyword in ["const", "enum"] {
         let schema = serde_json::json!({"metadata":{keyword:{"pattern":"^ok$"}}, "$ref":format!("#/metadata/{keyword}")});
         let compiled = compile(schema).unwrap();
@@ -52,44 +163,58 @@ fn annotations_do_not_admit_validation_keywords() {
 }
 
 #[test]
-fn malformed_schema_maps_are_inert_as_a_whole() {
+fn properties_reject_primitive_children_at_compilation() {
     use serde_json::json;
 
-    for keyword in ["properties", "patternProperties"] {
-        for invalid in [json!(1), Value::Null, json!([]), json!("schema")] {
-            let schema = json!({keyword: {"a": false, "ignored": invalid}});
-            let compiled = compile(schema.clone()).unwrap();
-            let raw = json!({"a": 1});
-            assert!(compiled.check(&raw).unwrap(), "{schema}");
-            assert_eq!(
-                validate_tool_arguments(&compiled, &raw, None).unwrap(),
-                ToolArgumentOutcome::Valid {
-                    normalized: raw.clone()
-                },
-                "{schema}"
-            );
-
-            // An inert map contributes no covered properties to its sibling.
-            let mut closed = schema;
-            closed["additionalProperties"] = json!(false);
-            let compiled = compile(closed).unwrap();
-            assert!(!compiled.check(&raw).unwrap());
-        }
-
-        let active = compile(json!({keyword: {"a": false, "ok": true}})).unwrap();
-        assert!(!active.check(&json!({"a": 1})).unwrap());
-        assert!(active.check(&json!({"ok": 1})).unwrap());
+    for invalid in [json!(1), Value::Null, json!([]), json!("schema")] {
+        let schema = json!({"properties": {"a": false, "bad/~": invalid}});
+        let expected = SchemaError::InvalidSchema {
+            path: "/properties/bad~1~0".into(),
+        };
+        assert_eq!(compile(schema.clone()).unwrap_err(), expected);
+        assert_eq!(compile_tool_schema(schema).unwrap_err(), expected);
     }
+    let empty = compile(json!({"properties": 1})).unwrap();
+    assert_eq!(empty.check(&json!({"a":1})), Ok(true));
+    let active = compile(json!({"properties": {"a": false, "ok": true}})).unwrap();
+    assert_eq!(active.check(&json!({"a": 1})), Ok(false));
+    assert_eq!(active.check(&json!({"ok": 1})), Ok(true));
 }
 
 #[test]
-fn malformed_schema_maps_do_not_admit_regexes() {
+fn malformed_pattern_property_maps_are_inert() {
+    use serde_json::json;
+
+    for invalid in [json!(1), Value::Null, json!([]), json!("schema")] {
+        let mut schema = json!({"patternProperties": {"a": false, "ignored": invalid}});
+        let compiled = compile(schema.clone()).unwrap();
+        let raw = json!({"a": 1});
+        assert!(compiled.check(&raw).unwrap(), "{schema}");
+        assert_eq!(
+            validate_tool_arguments(&compiled, &raw, None).unwrap(),
+            ToolArgumentOutcome::Valid {
+                normalized: raw.clone()
+            },
+            "{schema}"
+        );
+
+        // An inert map contributes no covered properties to its sibling.
+        schema["additionalProperties"] = json!(false);
+        let compiled = compile(schema).unwrap();
+        assert!(!compiled.check(&raw).unwrap());
+    }
+    let active = compile(json!({"patternProperties": {"a": false, "ok": true}})).unwrap();
+    assert!(!active.check(&json!({"a": 1})).unwrap());
+    assert!(active.check(&json!({"ok": 1})).unwrap());
+}
+
+#[test]
+fn regex_admission_respects_the_selected_keyword() {
     use serde_json::json;
 
     for schema in [
         json!({"patternProperties": {"[": 1}}),
         json!({"patternProperties": {"[": true, "ignored": 1}}),
-        json!({"properties": {"a": {"pattern": "["}, "ignored": 1}}),
     ] {
         let compiled = compile(schema.clone()).expect("malformed map is inert");
         let raw = json!({"a": "text"});
@@ -103,15 +228,96 @@ fn malformed_schema_maps_do_not_admit_regexes() {
     for schema in [
         json!({"patternProperties": {"[": true}}),
         json!({"properties": {"a": {"pattern": "["}, "allowed": true}}),
+        json!({"properties": {"a": {"pattern": "["}, "invalid": 1}}),
     ] {
         assert!(
             matches!(
                 compile(schema),
                 Err(opi_ai::schema::SchemaError::Regex { .. })
             ),
-            "a structurally valid map must admit its regexes"
+            "admission must visit the first active regex"
         );
     }
+}
+
+#[test]
+fn mixed_type_arrays_use_known_members_and_keep_ordered_diagnostics() {
+    use serde_json::json;
+
+    let compiled = compile(json!({
+        "type": "object",
+        "properties": {
+            "n": {"type": [0, "integer"]},
+            "tag": {"const": "ok"}
+        }
+    }))
+    .unwrap();
+    let input = json!({"n": "no", "tag": "bad"});
+    assert_eq!(compiled.check(&input), Ok(false));
+    assert_eq!(compiled.coerce(&input), Ok(input.clone()));
+    let errors = compiled.errors(&input).unwrap();
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| (
+                error.instance_path.as_str(),
+                error.keyword.as_str(),
+                error.reason.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("/n", "type", "expected 0 or integer, got string"),
+            ("/tag", "const", "expected \"ok\""),
+        ]
+    );
+    let counts = json!({"n": "42", "tag": "ok"});
+    assert_eq!(compiled.check(&counts), Ok(false));
+    let converted = compiled.coerce(&counts).unwrap();
+    assert_eq!(converted, json!({"n":42, "tag":"ok"}));
+    assert_eq!(compiled.check(&converted), Ok(true));
+
+    let unknown = compile(json!({"type": [null, [false, {}], 0]})).unwrap();
+    let diagnostic = unknown.first_error(&json!(0)).unwrap().unwrap();
+    assert_eq!(
+        diagnostic.reason,
+        "expected  or false,[object Object] or 0, got integer"
+    );
+}
+
+#[test]
+fn draft7_ref_sibling_property_regex_is_checked_only_when_coercion_visits_an_object() {
+    use serde_json::json;
+
+    let mut schema = json!({
+        "$ref": "#/definitions/shape",
+        "definitions": {"shape": {"type": "object"}},
+        "type": "object",
+        "patternProperties": {"[": {"type": "integer"}}
+    });
+    let options = CompileOptions {
+        draft: Draft::Draft7,
+        ..Default::default()
+    };
+    let compiled = compile_with_options(schema.clone(), options.clone()).unwrap();
+    for input in [json!({"n":"7"}), json!({})] {
+        assert_eq!(compiled.check(&input), Ok(true));
+        assert!(
+            matches!(compiled.coerce(&input), Err(SchemaError::Regex { path, .. }) if path == "/patternProperties/[")
+        );
+        assert_eq!(compiled.errors(&input), Ok(Vec::new()));
+    }
+    let scalar = json!("no");
+    assert_eq!(compiled.check(&scalar), Ok(false));
+    assert_eq!(compiled.coerce(&scalar), Ok(scalar));
+    assert!(matches!(
+        compile(schema.clone()),
+        Err(SchemaError::Regex { .. })
+    ));
+
+    schema["pattern"] = json!("[");
+    schema["patternProperties"] = json!({"^n$": {"type": "integer"}});
+    let compiled = compile_with_options(schema, options).unwrap();
+    assert_eq!(compiled.coerce(&json!({"n": "7"})), Ok(json!({"n":7})));
 }
 
 #[test]
@@ -207,7 +413,7 @@ fn upstream_regex_data_reaches_all_public_schema_paths() {
         assert!(compiled.check(&json!({"\u{16ea0}":3})).unwrap());
         assert!(!compiled.check(&json!({"1":3})).unwrap());
     }
-    let regex = compile(json!({"format":"regex"})).unwrap();
+    let regex = compile_with_formats(json!({"format":"regex"}), true).unwrap();
     assert!(regex.check(&json!("^\\p{Script=Beria_Erfe}$")).unwrap());
     assert!(!regex.check(&json!("[")).unwrap());
     assert!(compile(json!({"pattern":"["})).is_err());
@@ -218,7 +424,8 @@ fn upstream_domain_data_preserves_format_specific_rejection() {
     use serde_json::json;
 
     for format in ["url", "iri", "iri-reference"] {
-        let compiled = compile(json!({"type":"string", "format":format})).unwrap();
+        let compiled =
+            compile_with_formats(json!({"type":"string", "format":format}), true).unwrap();
         for value in [
             "http://\u{16ea0}.example/",
             "http://%F0%96%BA%A0.example/",
@@ -239,12 +446,12 @@ fn upstream_domain_data_preserves_format_specific_rejection() {
         ("idn-hostname", "\u{16ea0}.example", "a\u{200d}.example"),
         ("idn-email", "a@\u{16ea0}.example", "a@a\u{200d}.example"),
     ] {
-        let compiled = compile(json!({"format":format})).unwrap();
+        let compiled = compile_with_formats(json!({"format":format}), true).unwrap();
         assert!(compiled.check(&json!(good)).unwrap(), "{format}");
         assert!(!compiled.check(&json!(bad)).unwrap(), "{format}");
     }
     // The URI formats keep their source regex algorithm, separate from URL.
-    let uri = compile(json!({"format":"uri"})).unwrap();
+    let uri = compile_with_formats(json!({"format":"uri"}), true).unwrap();
     assert!(!uri.check(&json!("http://\u{16ea0}.example/")).unwrap());
     assert!(uri.check(&json!("http://xn--zs0f.example/")).unwrap());
 }
@@ -271,7 +478,7 @@ fn upstream_idna_mapping_survives_schema_roundtrip_and_relative_refs() {
                 };
                 let schema = json!({
                     "$id":format!("http://{reference_host}/dir/root"),
-                    "metadata":{"$id":format!("http://{target_host}/dir/leaf"),"const":3},
+                    "$defs":{"leaf":{"$id":format!("http://{target_host}/dir/leaf"),"const":3}},
                     "$ref":reference
                 });
                 let restored =
@@ -282,10 +489,9 @@ fn upstream_idna_mapping_survives_schema_roundtrip_and_relative_refs() {
             }
         }
     }
-    let invalid = compile(json!({"$id":"http://xn--7r0f.example/", "$ref":"leaf"})).unwrap();
     assert!(matches!(
-        invalid.check(&json!(3)),
-        Err(opi_ai::schema::SchemaError::Uri { .. })
+        compile(json!({"$id":"http://xn--7r0f.example/", "$ref":"leaf"})),
+        Err(opi_ai::schema::SchemaError::UnresolvedRef { .. })
     ));
 }
 
@@ -320,7 +526,8 @@ fn public_validation_uses_supported_upstream_data() {
     let letter = compile(serde_json::json!({"type":"string", "pattern":"^\\p{Letter}$"})).unwrap();
     assert!(letter.check(&serde_json::json!("\u{16ea0}")).unwrap());
     assert!(letter.check(&serde_json::json!("\u{105c0}")).unwrap());
-    let url = compile(serde_json::json!({"type":"string", "format":"url"})).unwrap();
+    let url =
+        compile_with_formats(serde_json::json!({"type":"string", "format":"url"}), true).unwrap();
     for value in ["http://\u{16ea0}.example", "http://%F0%96%BA%A0.example"] {
         assert!(url.check(&serde_json::json!(value)).unwrap(), "{value}");
     }
@@ -405,8 +612,14 @@ fn cases() -> Vec<(String, Value, Value, Value, String)> {
                 row["id"].as_str().expect("id").to_owned(),
                 row["schema"].clone(),
                 row["arguments"].clone(),
-                row["pi_normalized"].clone(),
-                row["expected"].as_str().expect("expected").to_owned(),
+                row.get("pi_1_6_1_normalized")
+                    .unwrap_or(&row["pi_normalized"])
+                    .clone(),
+                row["pi_1_6_1_expected"]
+                    .as_str()
+                    .or_else(|| row["expected"].as_str())
+                    .expect("expected")
+                    .to_owned(),
             )
         })
         .collect()
@@ -415,7 +628,7 @@ fn cases() -> Vec<(String, Value, Value, Value, String)> {
 #[test]
 fn frozen_public_pi_corpus_matches_recorded_normalized_outputs() {
     for (id, schema, arguments, pi_normalized, expected) in cases() {
-        let compiled = compile(schema.clone()).expect("schema admits");
+        let compiled = compile_tool_schema(schema).unwrap_or_else(|error| panic!("{id}: {error}"));
         let outcome = validate_tool_arguments(&compiled, &arguments, None)
             .unwrap_or_else(|err| panic!("{id}: engine error {err}"));
         match expected.as_str() {
@@ -586,9 +799,18 @@ fn raw_input_is_never_mutated() {
 }
 
 #[test]
-fn null_coercion_preserves_existing_controls_and_rejects_literal_strings() {
+fn null_coercion_accepts_pi_literal_spellings_without_mutating_raw() {
     let compiled = compile(serde_json::json!({"type": "null"})).unwrap();
-    for input in ["0", "false", "\"\"", "null"] {
+    for input in [
+        "0",
+        "false",
+        "\"\"",
+        "null",
+        "\"0\"",
+        "\"null\"",
+        "\"NULL\"",
+        "\"undefined\"",
+    ] {
         let raw: Value = serde_json::from_str(input).unwrap();
         let before = serde_json::to_vec(&raw).unwrap();
         assert_eq!(
@@ -606,9 +828,7 @@ fn null_coercion_preserves_existing_controls_and_rejects_literal_strings() {
         "0.5",
         "-0.5",
         "true",
-        "\"0\"",
         "\"0.0\"",
-        "\"null\"",
         "\"false\"",
         "\" \"",
         "[]",
@@ -698,7 +918,7 @@ fn optional_null_kept_when_subschema_accepts_null_or_uses_ref() {
         }
         other => panic!("expected Valid, got {other:?}"),
     }
-    // $ref properties are skipped by optional-null deletion (upstream guard).
+    // A referenced property keeps its key and is converted by the target.
     let compiled = compile(serde_json::json!({
         "$defs": { "text": { "type": "string" } },
         "type": "object",
@@ -706,13 +926,15 @@ fn optional_null_kept_when_subschema_accepts_null_or_uses_ref() {
     }))
     .unwrap();
     match validate_tool_arguments(&compiled, &serde_json::json!({"s": null}), None).unwrap() {
-        ToolArgumentOutcome::Invalid { .. } => {}
-        other => panic!("expected Invalid (null fails the referenced string), got {other:?}"),
+        ToolArgumentOutcome::Valid { normalized } => {
+            assert_eq!(normalized, serde_json::json!({"s": "null"}));
+        }
+        other => panic!("expected Valid, got {other:?}"),
     }
 }
 
 #[test]
-fn optional_null_subcompile_failure_keeps_the_key_in_inert_properties() {
+fn optional_null_subcompile_failure_keeps_the_key_beside_a_draft7_ref() {
     use serde_json::json;
 
     let bad_regex = json!({"pattern": "["});
@@ -727,18 +949,26 @@ fn optional_null_subcompile_failure_keeps_the_key_in_inert_properties() {
         (bad_regex, true, json!({"a": null})),
         (json!({"$ref": "#/$defs/text"}), false, json!({"a": null})),
     ] {
-        // The malformed sibling makes the evaluator's whole properties map
-        // inert; the normalizer still visits each present property.
+        // Draft 7 validation uses the reference. The normalizer still visits
+        // each present sibling property.
         let mut schema = json!({
             "type": "object",
-            "$defs": {"text": {"type": "string"}},
-            "properties": {"a": property, "ignored": 1}
+            "$ref": "#/definitions/object",
+            "definitions": {"object": {"type": "object"}, "text": {"type": "string"}},
+            "properties": {"a": property}
         });
         if required {
             schema["required"] = json!(["a"]);
         }
         let original_schema = schema.clone();
-        let compiled = compile(schema.clone()).expect("malformed properties map is inert");
+        let compiled = compile_with_options(
+            schema.clone(),
+            CompileOptions {
+                draft: Draft::Draft7,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let raw = json!({"a": null});
         let original_raw = raw.clone();
         assert!(compiled.check(&raw).unwrap(), "{schema}");
@@ -774,13 +1004,21 @@ fn union_subcompile_failure_does_not_select_the_failed_arm() {
     for keyword in ["anyOf", "oneOf"] {
         let schema = json!({
             "type": "object",
+            "$ref": "#/definitions/object",
+            "definitions": {"object": {"type": "object"}},
             "properties": {
-                "a": {keyword: [failed_arm, {"type": "number"}]},
-                "ignored": 1
+                "a": {keyword: [failed_arm, {"type": "number"}]}
             }
         });
         let original_schema = schema.clone();
-        let compiled = compile(schema.clone()).expect("malformed properties map is inert");
+        let compiled = compile_with_options(
+            schema.clone(),
+            CompileOptions {
+                draft: Draft::Draft7,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let raw = json!({"a": true});
         let original_raw = raw.clone();
         // Neither arm accepts the original boolean. The failed string arm's
@@ -867,8 +1105,7 @@ fn additional_properties_and_tuple_items_coercion() {
         }
         other => panic!("expected Valid, got {other:?}"),
     }
-    // Tuple coercion follows the upstream: only an `items` ARRAY coerces
-    // index-wise (`prefixItems` is not consulted by the coercion walk).
+    // Legacy tuple item schemas still coerce each existing position.
     let compiled = compile(serde_json::json!({
         "type": "array",
         "items": [{ "type": "string" }, { "type": "boolean" }],
@@ -948,8 +1185,8 @@ fn validate_tool_call_resolves_by_name() {
 }
 
 #[test]
-fn deep_schema_normalization_and_subvalidator_clone_release_normally() {
-    const NAME: &str = "deep_schema_normalization_and_subvalidator_clone_release_normally";
+fn deep_schema_normalization_and_optional_null_probe_release_normally() {
+    const NAME: &str = "deep_schema_normalization_and_optional_null_probe_release_normally";
     if std::env::var("OPI_SCHEMA_NORMALIZE_CHILD").as_deref() != Ok(NAME) {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
@@ -982,8 +1219,8 @@ fn deep_schema_normalization_and_subvalidator_clone_release_normally() {
                 }
             );
             drop(compiled);
-            // Optional-null admission independently compiles this deep child;
-            // unlike the scalar fold above, this exercises the schema clone.
+            // Draft 7's validation plan bypasses the sibling properties.
+            // Coercion still probes the optional declaration in its document.
             let mut property = serde_json::json!({"type":"integer"});
             for _ in 0..10_000 {
                 let mut map = serde_json::Map::new();
@@ -993,9 +1230,20 @@ fn deep_schema_normalization_and_subvalidator_clone_release_normally() {
             let mut properties = serde_json::Map::new();
             properties.insert("n".into(), property);
             let mut root = serde_json::Map::new();
-            root.insert("type".into(), serde_json::json!("object"));
+            root.insert("$ref".into(), serde_json::json!("#/definitions/root"));
+            root.insert(
+                "definitions".into(),
+                serde_json::json!({"root": {"type":"object"}}),
+            );
             root.insert("properties".into(), Value::Object(properties));
-            let compiled = compile(Value::Object(root)).unwrap();
+            let compiled = compile_with_options(
+                Value::Object(root),
+                CompileOptions {
+                    draft: Draft::Draft7,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             assert_eq!(
                 validate_tool_arguments(&compiled, &serde_json::json!({"n":null}), None).unwrap(),
                 ToolArgumentOutcome::Valid {

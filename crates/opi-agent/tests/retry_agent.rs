@@ -665,7 +665,7 @@ mod prepared_call_auth {
 
     use opi_agent::agent::Agent;
     use opi_agent::hooks::{
-        AgentHooks, BeforeToolCallContext, BeforeToolCallResult, ShouldStopAfterTurnContext,
+        AgentHooks, BeforeToolCallContext, BeforeToolCallResult, FinishTurnContext, TurnDecision,
     };
     use opi_agent::loop_types::{AgentError, AgentLoopConfig, InferenceConfig};
     use opi_agent::message::AgentMessage;
@@ -687,11 +687,14 @@ mod prepared_call_auth {
                 })
                 .collect())
         }
-        fn should_stop_after_turn(
-            &self,
-            _ctx: ShouldStopAfterTurnContext,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
-            Box::pin(async { true })
+        fn finish_turn<'a>(
+            &'a self,
+            _: FinishTurnContext<'a>,
+            _: tokio_util::sync::CancellationToken,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>,
+        > {
+            Box::pin(async { Ok(TurnDecision::Stop) })
         }
         fn before_tool_call(
             &self,

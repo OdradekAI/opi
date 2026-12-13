@@ -4,7 +4,6 @@
 use std::future::Future;
 use std::future::poll_fn;
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
 
 use futures_core::Stream;
@@ -13,10 +12,32 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::execution::StartedChatStream;
 pub use crate::types::usage::*;
+mod tool_call_delta_partial;
 #[cfg(any(feature = "builtins", feature = "provider-protocol-common", test))]
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+pub use tool_call_delta_partial::{ToolCallArgumentMapper, ToolCallDeltaPartial};
 
 use crate::provider::{ProviderError, ProviderErrorSummary};
+use crate::types::{ChatModelRecord, RequestedRoute};
+
+/// Await owned adapter setup once, then poll the installed source directly.
+pub(crate) fn lazy_event_stream(
+    setup: impl std::future::Future<Output = crate::provider::EventStream> + Send + 'static,
+) -> crate::provider::EventStream {
+    let mut setup = Some(Box::pin(setup));
+    let mut inner = None;
+    Box::pin(futures_util::stream::poll_fn(move |cx| {
+        if let Some(start) = setup.as_mut() {
+            inner = Some(ready!(start.as_mut().poll(cx)));
+            setup = None;
+        }
+        inner
+            .as_mut()
+            .expect("adapter setup finished")
+            .as_mut()
+            .poll_next(cx)
+    }))
+}
 
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,7 +90,7 @@ pub enum AssistantStreamEvent {
     ToolCallDelta {
         content_index: usize,
         delta: String,
-        partial: crate::message::AssistantMessage,
+        partial: ToolCallDeltaPartial,
     },
     #[serde(rename = "tool_call_end")]
     ToolCallEnd {
@@ -105,8 +126,8 @@ impl AssistantStreamEvent {
             | Self::ThinkingDelta { partial, .. }
             | Self::ThinkingEnd { partial, .. }
             | Self::ToolCallStart { partial, .. }
-            | Self::ToolCallDelta { partial, .. }
             | Self::ToolCallEnd { partial, .. } => partial.projection = Some(facts.clone()),
+            Self::ToolCallDelta { partial, .. } => partial.set_projection(facts),
             Self::Done { message, .. } | Self::Error { message, .. } => {
                 message.projection = Some(facts.clone())
             }
@@ -119,10 +140,9 @@ impl AssistantStreamEvent {
 
     /// The latest partial-message snapshot carried by this event, if any.
     ///
-    /// Every streaming event clones the producer's partial message at event
-    /// time, so consumers observe immutable event-time snapshots regardless of
-    /// later stream progress. Terminal events carry their complete payload in
-    /// `message`.
+    /// Consumers observe an immutable event-time snapshot regardless of later
+    /// stream progress. Reading a tool delta's partial materializes its
+    /// argument preview. Terminal events carry their complete payload in `message`.
     pub(crate) fn latest_partial(&self) -> Option<&crate::message::AssistantMessage> {
         match self {
             Self::Start { partial }
@@ -133,8 +153,8 @@ impl AssistantStreamEvent {
             | Self::ThinkingDelta { partial, .. }
             | Self::ThinkingEnd { partial, .. }
             | Self::ToolCallStart { partial, .. }
-            | Self::ToolCallDelta { partial, .. }
             | Self::ToolCallEnd { partial, .. } => Some(partial),
+            Self::ToolCallDelta { partial, .. } => Some(partial.as_ref()),
             Self::Done { message, .. } | Self::Error { message, .. } => Some(message),
         }
     }
@@ -151,8 +171,9 @@ impl AssistantStreamEvent {
 /// provenance, stop reason (`Error`, or `Aborted` when the cause is a
 /// cancellation), diagnostics in `error_message` and known usage. A synthetic
 /// failure has no generated content and unknown usage. The ordinary
-/// [`Models`](crate::Models) chat setup and deferred fetch paths include the
-/// requested provider and model IDs in synthesized failure messages.
+/// [`Models`](crate::Models) chat path includes the requested provider, model
+/// and wire in synthesized failure messages. Deferred fetch includes the
+/// provider and model IDs from the handle.
 ///
 /// `cause` supplies the typed, redacted classification. An aborted provider
 /// terminal carries [`ProviderError::Cancelled`]. The caller's cancellation
@@ -162,6 +183,7 @@ impl AssistantStreamEvent {
 pub struct CallFailure {
     message: Box<crate::message::AssistantMessage>,
     cause: ProviderError,
+    requested_route_only: bool,
 }
 
 impl CallFailure {
@@ -180,6 +202,14 @@ impl CallFailure {
         &self.cause
     }
 
+    /// Whether the message identifies only the requested route.
+    ///
+    /// A synthetic fallback carries this identity for routing diagnostics.
+    /// Actual route evidence comes from a provider response or partial.
+    pub fn requested_route_only(&self) -> bool {
+        self.requested_route_only
+    }
+
     /// Split into the canonical message and the typed cause.
     pub fn into_parts(self) -> (crate::message::AssistantMessage, ProviderError) {
         (*self.message, self.cause)
@@ -187,15 +217,31 @@ impl CallFailure {
 
     /// Use the frozen record for the fallback message. A producer-supplied
     /// partial still takes precedence.
-    pub(crate) fn from_setup(record: &crate::ChatModelRecord, cause: ProviderError) -> Self {
-        Self::from_requested_route(record.provider_id(), record.model_id(), cause)
+    pub(crate) fn from_setup(record: &ChatModelRecord, cause: ProviderError) -> Self {
+        Self::from_requested_route(&RequestedRoute::from(record), cause)
     }
 
-    fn from_requested_route(provider: &str, model: &str, cause: ProviderError) -> Self {
-        let mut message = setup_failure_message(&cause);
-        message.provider = provider.to_owned();
-        message.model = model.to_owned();
-        Self::from_partial(Some(message), cause)
+    pub(crate) fn from_requested_route(route: &RequestedRoute, cause: ProviderError) -> Self {
+        let mut failure = Self::from_partial(None, cause);
+        let message = &mut failure.message;
+        // Projection and retry advice may wrap a synthetic message before
+        // the call binds its identity. Preserve the attached facts.
+        if message.provider.is_empty() && message.model.is_empty() && message.wire.is_none() {
+            failure.requested_route_only = true;
+            message.provider.clone_from(&route.provider);
+            message.model.clone_from(&route.model);
+            if let Some(wire) = route.wire {
+                message.api = crate::ApiKind::for_wire(wire);
+                message.wire = Some(wire);
+            }
+            if let Some(id) = &route.api_id
+                && route.wire.is_none_or(|wire| wire.as_str() != id.as_str())
+            {
+                message.api = crate::ApiKind::Custom(id.clone());
+                message.wire = None;
+            }
+        }
+        failure
     }
 
     /// Build a failure from the latest event-time partial (if any) and a typed
@@ -224,6 +270,7 @@ impl CallFailure {
         Self {
             message: Box::new(message),
             cause,
+            requested_route_only: false,
         }
     }
 
@@ -242,6 +289,7 @@ impl CallFailure {
         Self {
             message: Box::new(message),
             cause,
+            requested_route_only: false,
         }
     }
 
@@ -286,26 +334,6 @@ pub(crate) fn setup_failure_message(cause: &ProviderError) -> crate::message::As
     }
 }
 
-/// Retain an attested classification fact without replacing the acquisition
-/// cause or admitting provider-controlled text into the canonical message.
-#[cfg(any(
-    feature = "builtins",
-    feature = "provider-protocol-common",
-    feature = "http-transport"
-))]
-#[cfg_attr(
-    not(any(feature = "builtins", feature = "provider-protocol-common")),
-    allow(dead_code)
-)]
-pub(crate) fn setup_failure_with_detail(
-    cause: ProviderError,
-    detail: &'static str,
-) -> ProviderError {
-    let mut message = setup_failure_message(&cause);
-    message.error_message = Some(detail.to_owned());
-    cause.with_partial(message)
-}
-
 // ---------------------------------------------------------------------------
 // ChatStream (task 20.2, AIR-003/AIR-047 / P20-FINAL)
 // ---------------------------------------------------------------------------
@@ -316,9 +344,8 @@ pub(crate) fn setup_failure_with_detail(
 /// events are delivered with their immutable event-time partials, and the
 /// first delivered terminal fixes the outcome and absorbs later source items.
 /// [`ChatStream::result`] drains the retained source after that terminal.
-/// Streams from [`Models::stream_deferred`](crate::Models::stream_deferred) also
-/// drive that drain before returning public EOF. Once iteration reaches EOF,
-/// it stays exhausted. Failures surface as exactly one `Err(CallFailure)` carrying
+/// Once iteration reaches EOF, it stays exhausted. Failures surface as
+/// exactly one `Err(CallFailure)` carrying
 /// the canonical partial and a typed, redacted cause; a stream that ends
 /// without a terminal yields one typed protocol failure. Cancellation before
 /// any delivery is a setup failure with an `Aborted` stop reason.
@@ -330,16 +357,15 @@ pub(crate) fn setup_failure_with_detail(
 /// reusing a delivered terminal cache without resubmission or self-cancel.
 /// Dropping the handle without polling performs no inner work; dropping it
 /// mid-stream ends the attempt and releases the producer.
-/// A direct deferred collector dropped after a successful `Done` releases
-/// the source before settling its enabled poll observer with the cached result.
 pub struct ChatStream {
     inner: Option<crate::provider::EventStream>,
-    partial: Option<crate::message::AssistantMessage>,
-    requested_route: Option<(String, String)>,
+    partial: Option<ToolCallDeltaPartial>,
+    interrupted_progress: Option<ProducerSnapshot>,
+    projection: Option<Box<crate::types::transcript::ProjectionFacts>>,
+    requested_route: Option<RequestedRoute>,
+    cancellation_tail: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     terminal: Option<Result<crate::message::AssistantMessage, CallFailure>>,
     ai_telemetry: Option<crate::telemetry::SharedAiRequestObserver>,
-    drain_tail_on_completion: bool,
-    execution_owns_completion: bool,
 }
 
 fn poll_source_tail(
@@ -357,8 +383,30 @@ struct ProjectionStream {
     inner: Option<crate::provider::EventStream>,
     facts: crate::transcript::ProjectionFacts,
     terminal: bool,
-    partial: Option<crate::message::AssistantMessage>,
+    partial: Option<ToolCallDeltaPartial>,
 }
+
+fn store_progress<'a>(
+    slot: &'a mut Option<ToolCallDeltaPartial>,
+    message: &crate::message::AssistantMessage,
+) -> &'a mut ToolCallDeltaPartial {
+    match slot {
+        Some(stored) => {
+            stored.replace_with_message(message);
+            stored
+        }
+        None => slot.insert(message.clone().into()),
+    }
+}
+
+fn store_event_progress(slot: &mut Option<ToolCallDeltaPartial>, event: &AssistantStreamEvent) {
+    if let AssistantStreamEvent::ToolCallDelta { partial, .. } = event {
+        *slot = Some(partial.clone());
+    } else if let Some(message) = event.latest_partial() {
+        store_progress(slot, message);
+    }
+}
+
 impl Stream for ProjectionStream {
     type Item = Result<AssistantStreamEvent, ProviderError>;
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -376,7 +424,7 @@ impl Stream for ProjectionStream {
         {
             Poll::Ready(Some(Ok(mut event))) => {
                 event.set_projection(&this.facts);
-                this.partial = event.latest_partial().cloned();
+                store_event_progress(&mut this.partial, &event);
                 if event.is_terminal() {
                     this.terminal = true;
                 }
@@ -386,7 +434,7 @@ impl Stream for ProjectionStream {
                 this.terminal = true;
                 this.inner.take();
                 let cause = match &this.partial {
-                    Some(partial) => cause.with_partial(partial.clone()),
+                    Some(partial) => cause.with_partial(partial.as_ref().clone()),
                     None => cause,
                 };
                 Poll::Ready(Some(Err(cause.with_projection(&this.facts))))
@@ -400,7 +448,7 @@ impl Stream for ProjectionStream {
                     ),
                 );
                 let cause = match &this.partial {
-                    Some(partial) => cause.with_partial(partial.clone()),
+                    Some(partial) => cause.with_partial(partial.as_ref().clone()),
                     None => cause,
                 };
                 Poll::Ready(Some(Err(cause.with_projection(&this.facts))))
@@ -437,20 +485,14 @@ impl ChatStream {
     /// progress. Its Drop does not cancel the source. Existing partial
     /// consumption and a delivered terminal are preserved. See
     /// [`StartedChatStream`] for buffering, cancellation and panic behavior.
-    /// Streams from [`Models::stream_deferred`](crate::Models::stream_deferred)
-    /// cache and forward a successful `Done` before draining the source.
-    /// The task uses [`Self::result`] to release the retained source and
-    /// settle the poll before public EOF or the started result. This also
-    /// drives the tail of a terminal consumed before `start`.
     ///
     /// # Panics
     ///
-    /// Panics outside a Tokio runtime when starting an unfinished stream or
-    /// a deferred stream with a retained tail. The source may first be polled
+    /// Panics outside a Tokio runtime when starting an unfinished stream.
+    /// The source may first be polled
     /// after this method returns.
     pub fn start(mut self) -> StartedChatStream {
-        let terminal_delivered = self.terminal.is_some();
-        if terminal_delivered && (!self.drain_tail_on_completion || self.inner.is_none()) {
+        if self.terminal.is_some() {
             self.finish_ai_telemetry();
             let outcome = self
                 .terminal
@@ -458,45 +500,13 @@ impl ChatStream {
                 .expect("terminal presence checked before conversion");
             return StartedChatStream::finished(outcome);
         }
-        // The worker and its join own settlement after the source is handed off.
-        self.execution_owns_completion = true;
-        let progress = self.progress_snapshot();
-        let observer = self.ai_telemetry.clone();
-        if !self.drain_tail_on_completion {
-            return StartedChatStream::spawn(
-                self,
-                Self::result_without_tail,
-                progress,
-                observer,
-                None,
-            );
-        }
-        let committed_success = Some(Arc::new(
-            self.terminal
-                .as_ref()
-                .and_then(|outcome| outcome.as_ref().ok())
-                .cloned()
-                .map_or_else(OnceLock::new, OnceLock::from),
-        ));
-        if terminal_delivered {
-            // Skip event iteration so result owns both tail release and poll settlement.
-            return StartedChatStream::spawn(
-                futures_util::stream::empty(),
-                move |_| self.result(),
-                progress,
-                observer,
-                committed_success,
-            );
-        }
-        StartedChatStream::spawn(self, Self::result, progress, observer, committed_success)
-    }
-
-    pub(crate) fn progress_snapshot(&self) -> ProducerSnapshot {
         let progress = ProducerSnapshot::default();
-        if let Some(partial) = &self.partial {
-            progress.record(partial);
-        }
-        progress
+        self.interrupted_progress = Some(progress.clone());
+        let observer = self.ai_telemetry.clone();
+        let requested_route = self.requested_route.clone();
+        let cancellation_tail = self.cancellation_tail.take();
+        StartedChatStream::spawn(self, Self::result_without_tail, progress, observer)
+            .with_attempt_context(requested_route, cancellation_tail)
     }
 
     /// Wrap one provider event stream (for example
@@ -508,11 +518,12 @@ impl ChatStream {
         Self {
             inner: Some(stream),
             partial: None,
+            interrupted_progress: None,
+            projection: None,
             requested_route: None,
+            cancellation_tail: None,
             terminal: None,
             ai_telemetry: None,
-            drain_tail_on_completion: false,
-            execution_owns_completion: false,
         }
     }
 
@@ -534,7 +545,7 @@ impl ChatStream {
     ) -> Self {
         Self::with_shared_telemetry(
             stream,
-            crate::telemetry::SharedAiRequestObserver::start(context, attributes),
+            crate::telemetry::SharedAiRequestObserver::start(context, || attributes),
         )
     }
 
@@ -543,26 +554,74 @@ impl ChatStream {
         observer: crate::telemetry::SharedAiRequestObserver,
     ) -> Self {
         let mut stream = Self::new(stream);
-        stream.ai_telemetry = Some(observer);
+        stream.ai_telemetry = observer.is_active().then_some(observer);
         stream
     }
 
-    pub(crate) fn with_requested_route(mut self, provider: String, model: String) -> Self {
-        self.requested_route = Some((provider, model));
+    pub(crate) fn with_requested_model(
+        mut self,
+        provider: String,
+        model: String,
+        wire: Option<crate::WireApi>,
+        api_id: Option<crate::types::ApiId>,
+    ) -> Self {
+        self.requested_route = Some(RequestedRoute {
+            provider,
+            model,
+            wire,
+            api_id,
+        });
         self
     }
 
-    pub(crate) fn with_tail_drain_on_completion(mut self) -> Self {
-        self.drain_tail_on_completion = true;
+    pub(crate) fn with_requested_record(mut self, record: &ChatModelRecord) -> Self {
+        self.requested_route = Some(RequestedRoute::from(record));
+        self
+    }
+
+    pub(crate) fn with_cancellation_tail(
+        mut self,
+        ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.cancellation_tail = Some(ready);
+        self
+    }
+
+    /// Publish the last locally observed message if the task is interrupted.
+    pub(crate) fn with_interrupted_progress(mut self, progress: ProducerSnapshot) -> Self {
+        self.interrupted_progress = Some(progress);
+        self
+    }
+
+    pub(crate) fn with_call_projection(
+        mut self,
+        projection: crate::types::transcript::ProjectionFacts,
+    ) -> Self {
+        self.projection = Some(Box::new(projection));
         self
     }
 
     fn source_failure(&self, cause: ProviderError) -> CallFailure {
-        if let (None, Some((provider, model))) = (&self.partial, &self.requested_route) {
-            CallFailure::from_requested_route(provider, model, cause)
+        let partial = self
+            .partial
+            .as_ref()
+            .map(|partial| partial.as_ref().clone());
+        let failure = if let (None, Some(route)) = (&partial, &self.requested_route) {
+            CallFailure::from_requested_route(route, cause)
         } else {
-            CallFailure::from_partial(self.partial.clone(), cause)
+            CallFailure::from_partial(partial, cause)
+        };
+        match self.projection.as_deref() {
+            Some(facts) => failure.with_projection(facts),
+            None => failure,
         }
+    }
+
+    fn cache_terminal(&mut self, outcome: Result<crate::message::AssistantMessage, CallFailure>) {
+        // The terminal now carries canonical progress, even if the source tail
+        // is still pending. Release any lazy tool argument prefixes now.
+        self.partial = None;
+        self.terminal = Some(outcome);
     }
 
     /// Consume the handle and actively drive the remaining bounded stream to
@@ -586,6 +645,7 @@ impl ChatStream {
         }
         poll_fn(|cx| poll_source_tail(&mut stream.inner, cx)).await;
         stream.finish_ai_telemetry();
+        stream.interrupted_progress = None;
         stream
             .terminal
             .take()
@@ -596,33 +656,10 @@ impl ChatStream {
         mut self,
     ) -> Result<crate::message::AssistantMessage, CallFailure> {
         self.finish_ai_telemetry();
+        self.interrupted_progress = None;
         self.terminal
             .take()
             .expect("started execution observes a terminal before finalization")
-    }
-
-    pub(crate) async fn first_outcome(
-        mut self,
-    ) -> Result<crate::message::AssistantMessage, CallFailure> {
-        self.execution_owns_completion = true;
-        let (send, ready) = tokio::sync::oneshot::channel();
-        let progress = self.progress_snapshot();
-        let observer = self.ai_telemetry.clone();
-        StartedChatStream::spawn(
-            self,
-            move |source| async move {
-                // The worker has polled through the first normalized terminal.
-                if let Some(outcome) = &source.terminal {
-                    let _ = send.send(outcome.clone());
-                }
-                source.result().await
-            },
-            progress,
-            observer,
-            None,
-        )
-        .await_ready(ready)
-        .await
     }
 
     fn finish_ai_telemetry(&mut self) {
@@ -639,14 +676,19 @@ impl ChatStream {
 
 impl Drop for ChatStream {
     fn drop(&mut self) {
-        if self.drain_tail_on_completion
-            && !self.execution_owns_completion
-            && matches!(&self.terminal, Some(Ok(_)))
-            && self.ai_telemetry.is_some()
-            && !std::thread::panicking()
-        {
-            drop(self.inner.take());
-            self.finish_ai_telemetry();
+        let Some(progress) = self.interrupted_progress.take() else {
+            return;
+        };
+        // The execution handle reads this only after Tokio has joined the task.
+        // Keep progress local while polling, including across pending reads.
+        match &self.terminal {
+            Some(Ok(message)) => progress.record(message),
+            Some(Err(failure)) => progress.record(failure.message()),
+            None => {
+                if let Some(partial) = self.partial.take() {
+                    progress.record_partial(partial);
+                }
+            }
         }
     }
 }
@@ -657,9 +699,6 @@ impl Stream for ChatStream {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
         if this.terminal.is_some() {
-            if this.drain_tail_on_completion {
-                ready!(poll_source_tail(&mut this.inner, cx));
-            }
             this.finish_ai_telemetry();
             return Poll::Ready(None);
         }
@@ -678,12 +717,12 @@ impl Stream for ChatStream {
                 let failure = this.source_failure(ProviderError::StreamError(
                     ProviderErrorSummary::attested_static("stream ended without a terminal event"),
                 ));
-                this.terminal = Some(Err(failure.clone()));
+                this.cache_terminal(Err(failure.clone()));
                 Poll::Ready(Some(Err(failure)))
             }
-            Poll::Ready(Some(Ok(event))) => {
-                if let Some(partial) = event.latest_partial() {
-                    this.partial = Some(partial.clone());
+            Poll::Ready(Some(Ok(mut event))) => {
+                if let Some(facts) = this.projection.as_deref() {
+                    event.set_projection(facts);
                 }
                 match &event {
                     AssistantStreamEvent::Done { reason, message } => {
@@ -709,23 +748,26 @@ impl Stream for ChatStream {
                             ),
                         };
                         // Cache the terminal and retain the source for tail draining.
-                        this.terminal = Some(outcome.clone());
+                        this.cache_terminal(outcome.clone());
                         Poll::Ready(Some(outcome.map(|_| event)))
                     }
                     AssistantStreamEvent::Error { reason, message } => {
                         let failure =
                             CallFailure::from_legacy_error_event(*reason, message.clone());
                         // Retain the source for the drain after terminal delivery.
-                        this.terminal = Some(Err(failure.clone()));
+                        this.cache_terminal(Err(failure.clone()));
                         Poll::Ready(Some(Err(failure)))
                     }
-                    _ => Poll::Ready(Some(Ok(event))),
+                    _ => {
+                        store_event_progress(&mut this.partial, &event);
+                        Poll::Ready(Some(Ok(event)))
+                    }
                 }
             }
             Poll::Ready(Some(Err(cause))) => {
                 let failure = this.source_failure(cause);
                 this.inner = None;
-                this.terminal = Some(Err(failure.clone()));
+                this.cache_terminal(Err(failure.clone()));
                 Poll::Ready(Some(Err(failure)))
             }
         };
@@ -744,10 +786,12 @@ pub(crate) struct ProducerSnapshot(std::sync::Arc<std::sync::Mutex<ProducerState
 #[derive(Default)]
 struct ProducerState {
     projection: Option<crate::transcript::ProjectionFacts>,
-    message: Option<crate::message::AssistantMessage>,
+    message: Option<ToolCallDeltaPartial>,
     response_received: bool,
     #[cfg(any(feature = "builtins", feature = "provider-protocol-common", test))]
     terminal_delivered: bool,
+    #[cfg(any(feature = "builtins", feature = "provider-protocol-common", test))]
+    cancelled_frame: std::collections::VecDeque<AssistantStreamEvent>,
 }
 
 impl ProducerSnapshot {
@@ -774,9 +818,21 @@ impl ProducerSnapshot {
     }
     pub(crate) fn record(&self, message: &crate::message::AssistantMessage) {
         let mut state = self.0.lock().expect("producer snapshot lock");
-        let mut message = message.clone();
+        let ProducerState {
+            message: slot,
+            projection,
+            ..
+        } = &mut *state;
+        let stored = store_progress(slot, message);
+        if let Some(facts) = projection {
+            stored.set_projection(facts);
+        }
+    }
+
+    pub(crate) fn record_partial(&self, mut message: ToolCallDeltaPartial) {
+        let mut state = self.0.lock().expect("producer snapshot lock");
         if let Some(facts) = &state.projection {
-            message.projection = Some(facts.clone());
+            message.set_projection(facts);
         }
         state.message = Some(message);
     }
@@ -790,10 +846,42 @@ impl ProducerSnapshot {
             .response_received = true;
     }
 
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-openai-responses"
+    ))]
+    pub(crate) fn retain_cancelled_frame(
+        &self,
+        events: Vec<Result<AssistantStreamEvent, ProviderError>>,
+    ) {
+        use AssistantStreamEvent::{
+            TextDelta, TextEnd, TextStart, ThinkingDelta, ThinkingEnd, ThinkingStart,
+        };
+        // The current frame passed the raw hook before cancellation was
+        // observed. Keep its display events only. It cannot commit a tool or
+        // a business terminal after cancellation.
+        self.0
+            .lock()
+            .expect("producer snapshot lock")
+            .cancelled_frame
+            .extend(events.into_iter().filter_map(|item| match item {
+                Ok(
+                    event @ (TextStart { .. }
+                    | TextDelta { .. }
+                    | TextEnd { .. }
+                    | ThinkingStart { .. }
+                    | ThinkingDelta { .. }
+                    | ThinkingEnd { .. }),
+                ) => Some(event),
+                _ => None,
+            }));
+    }
+
     pub(crate) fn failure(&self, cause: ProviderError) -> ProviderError {
         let state = self.0.lock().expect("producer snapshot lock");
         let cause = match &state.message {
-            Some(message) => cause.with_partial(message.clone()),
+            Some(message) => cause.with_partial(message.as_ref().clone()),
             None => cause,
         };
         let cause = if let Some(facts) = &state.projection {
@@ -809,13 +897,29 @@ impl ProducerSnapshot {
     }
 }
 
+#[cfg(any(feature = "builtins", feature = "provider-protocol-common", test))]
+#[derive(Default)]
+pub(crate) enum CancellationTail {
+    #[default]
+    Immediate,
+    #[cfg(any(feature = "provider-anthropic", feature = "provider-openai-responses"))]
+    InFlightFrame,
+    #[cfg(feature = "provider-openai-chat")]
+    CloseChatBlocks,
+}
+
 /// Gives cancellation priority over buffered events while retaining the
-/// producer's canonical partial, then closes delivery permanently.
+/// producer's canonical partial and any provider-specific cancellation tail.
 #[cfg(any(feature = "builtins", feature = "provider-protocol-common", test))]
 pub(crate) struct CancelAwareReceiverStream {
     rx: Option<tokio::sync::mpsc::Receiver<Result<AssistantStreamEvent, ProviderError>>>,
     cancelled: Pin<Box<WaitForCancellationFutureOwned>>,
     snapshot: ProducerSnapshot,
+    tail: CancellationTail,
+    delivered: bool,
+    drained: bool,
+    #[cfg(feature = "provider-openai-chat")]
+    open_chat_blocks: [Option<usize>; 2],
 }
 
 #[cfg(any(feature = "builtins", feature = "provider-protocol-common", test))]
@@ -837,7 +941,74 @@ impl CancelAwareReceiverStream {
             rx: Some(rx),
             cancelled: Box::pin(cancel.cancelled_owned()),
             snapshot,
+            tail: CancellationTail::Immediate,
+            delivered: false,
+            drained: false,
+            #[cfg(feature = "provider-openai-chat")]
+            open_chat_blocks: [None; 2],
         }
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-openai-responses"
+    ))]
+    pub(crate) fn with_cancellation_tail(mut self, tail: CancellationTail) -> Self {
+        self.tail = tail;
+        self
+    }
+
+    fn project_delivery(&mut self, event: &mut AssistantStreamEvent) {
+        self.delivered = true;
+        self.snapshot.project_event(event);
+        #[cfg(feature = "provider-openai-chat")]
+        if matches!(self.tail, CancellationTail::CloseChatBlocks) {
+            use AssistantStreamEvent::{TextEnd, TextStart, ThinkingEnd, ThinkingStart};
+            match event {
+                TextStart { content_index, .. } => self.open_chat_blocks[0] = Some(*content_index),
+                ThinkingStart { content_index, .. } => {
+                    self.open_chat_blocks[1] = Some(*content_index)
+                }
+                TextEnd { .. } => self.open_chat_blocks[0] = None,
+                ThinkingEnd { .. } => self.open_chat_blocks[1] = None,
+                _ => {}
+            }
+        }
+    }
+
+    fn take_cancelled_event(&mut self) -> Option<AssistantStreamEvent> {
+        let mut state = self.snapshot.0.lock().expect("producer snapshot lock");
+        if let Some(event) = state.cancelled_frame.pop_front() {
+            return Some(event);
+        }
+        #[cfg(feature = "provider-openai-chat")]
+        if matches!(self.tail, CancellationTail::CloseChatBlocks) {
+            use crate::message::AssistantContent;
+            let partial = state.message.as_ref()?;
+            let (slot, index) = self
+                .open_chat_blocks
+                .iter_mut()
+                .filter_map(|slot| slot.map(|index| (slot, index)))
+                .min_by_key(|(_, index)| *index)?;
+            *slot = None;
+            return match partial.content.get(index)? {
+                AssistantContent::Text { text, .. } => Some(AssistantStreamEvent::TextEnd {
+                    content_index: index,
+                    content: text.clone(),
+                    partial: partial.as_ref().clone(),
+                }),
+                AssistantContent::Thinking { thinking, .. } => {
+                    Some(AssistantStreamEvent::ThinkingEnd {
+                        content_index: index,
+                        content: thinking.clone(),
+                        partial: partial.as_ref().clone(),
+                    })
+                }
+                _ => None,
+            };
+        }
+        None
     }
 }
 
@@ -855,6 +1026,26 @@ impl Stream for CancelAwareReceiverStream {
             return Poll::Ready(None);
         }
         if this.cancelled.as_mut().poll(cx).is_ready() {
+            if this.delivered && !matches!(this.tail, CancellationTail::Immediate) {
+                // The producer's own cancellation select interrupts pending I/O
+                // and hooks. Wait for its sender to close so an already-admitted
+                // frame cannot race with the consumer's cancellation poll.
+                if !this.drained {
+                    let rx = this.rx.as_mut().expect("active receiver stream");
+                    loop {
+                        match rx.poll_recv(cx) {
+                            Poll::Pending => return Poll::Pending,
+                            Poll::Ready(Some(_)) => {}
+                            Poll::Ready(None) => break,
+                        }
+                    }
+                    this.drained = true;
+                }
+                if let Some(mut event) = this.take_cancelled_event() {
+                    this.project_delivery(&mut event);
+                    return Poll::Ready(Some(Ok(event)));
+                }
+            }
             this.snapshot
                 .0
                 .lock()
@@ -870,7 +1061,7 @@ impl Stream for CancelAwareReceiverStream {
             .expect("active receiver stream")
             .poll_recv(cx);
         if let Poll::Ready(Some(Ok(event))) = &mut item {
-            this.snapshot.project_event(event);
+            this.project_delivery(event);
         }
         if let Poll::Ready(Some(Err(error))) = &mut item {
             *error = this

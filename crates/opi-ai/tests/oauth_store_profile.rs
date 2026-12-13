@@ -22,6 +22,7 @@ fn provider_oauth_and_store_owner_are_constructible_without_builtins() {
         client_id: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
         scopes: None,
     }
     .into();
@@ -37,4 +38,18 @@ fn pkce_primitives_remain_public_on_the_independent_owner() {
         43
     );
     assert!(!opi_ai::auth::oauth::generate_state().is_empty());
+}
+
+#[test]
+fn builtin_oauth_catalog_matches_the_independent_flow_factory() {
+    for profile in opi_ai::providers::builtin_provider_profiles() {
+        let flow = opi_ai::auth::oauth::builtin_oauth_provider(profile.id);
+        assert_eq!(flow.is_some(), profile.oauth, "{}", profile.id);
+    }
+    assert_eq!(
+        opi_ai::auth::oauth::builtin_oauth_provider("openai")
+            .unwrap()
+            .id(),
+        "openai-chatgpt"
+    );
 }

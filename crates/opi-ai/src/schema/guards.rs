@@ -75,11 +75,10 @@ pub(crate) fn is_enum(schema: &Value) -> bool {
     key(schema, "enum").is_some_and(Value::is_array)
 }
 pub(crate) fn is_type(schema: &Value) -> bool {
-    match key(schema, "type") {
-        Some(Value::String(_)) => true,
-        Some(Value::Array(items)) => items.iter().all(Value::is_string),
-        _ => false,
-    }
+    matches!(
+        key(schema, "type"),
+        Some(Value::String(_) | Value::Array(_))
+    )
 }
 // object keywords
 schema_guard!(is_additional_properties, "additionalProperties");
@@ -100,7 +99,9 @@ pub(crate) fn is_dependent_required(schema: &Value) -> bool {
 schema_guard_object!(is_dependent_schemas, "dependentSchemas");
 
 schema_guard_object!(is_pattern_properties, "patternProperties");
-schema_guard_object!(is_properties, "properties");
+pub(crate) fn is_properties(schema: &Value) -> bool {
+    key(schema, "properties").is_some_and(Value::is_object)
+}
 pub(crate) fn is_property_names(schema: &Value) -> bool {
     key(schema, "propertyNames").is_some_and(|value| value.is_object() || is_schema(value))
 }
@@ -155,23 +156,8 @@ pub(crate) fn is_multiple_of(schema: &Value) -> bool {
 pub(crate) fn is_ref(schema: &Value) -> bool {
     key(schema, "$ref").is_some_and(Value::is_string)
 }
-pub(crate) fn is_recursive_ref(schema: &Value) -> bool {
-    key(schema, "$recursiveRef").is_some_and(Value::is_string)
-}
 pub(crate) fn is_dynamic_ref(schema: &Value) -> bool {
     key(schema, "$dynamicRef").is_some_and(Value::is_string)
-}
-pub(crate) fn is_id(schema: &Value) -> bool {
-    key(schema, "$id").is_some_and(Value::is_string)
-}
-pub(crate) fn is_anchor(schema: &Value) -> bool {
-    key(schema, "$anchor").is_some_and(Value::is_string)
-}
-pub(crate) fn is_dynamic_anchor(schema: &Value) -> bool {
-    key(schema, "$dynamicAnchor").is_some_and(Value::is_string)
-}
-pub(crate) fn is_recursive_anchor_true(schema: &Value) -> bool {
-    key(schema, "$recursiveAnchor").is_some_and(|v| v == &Value::Bool(true))
 }
 
 // combinator keywords
@@ -256,10 +242,10 @@ mod tests {
     }
 
     #[test]
-    fn type_guard_accepts_string_or_all_string_array() {
+    fn type_guard_selects_strings_and_arrays() {
         assert!(is_type(&json!({"type": "object"})));
         assert!(is_type(&json!({"type": ["object", "null"]})));
-        assert!(!is_type(&json!({"type": ["object", 1]})));
+        assert!(is_type(&json!({"type": ["object", 1]})));
         assert!(!is_type(&json!({"type": 1})));
     }
 }

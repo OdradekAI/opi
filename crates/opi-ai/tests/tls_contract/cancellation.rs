@@ -497,6 +497,16 @@ async fn public_tls_partial_cancellation_preserves_known_usage_and_eof() {
         }
     }
     cancel.cancel();
+    let end = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        end,
+        opi_ai::AssistantStreamEvent::TextEnd { content_index: 0, ref content, .. }
+            if content == "retained"
+    ));
     let failure = timeout(Duration::from_secs(5), stream.next())
         .await
         .unwrap()

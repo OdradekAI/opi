@@ -23,11 +23,16 @@ fn frozen_differential_corpus_matches_expected_outcomes() {
                 Err(_) => "mechanism-error".to_string(),
             },
         };
-        let expected_outcome = match expectation["outcome"].as_str().unwrap() {
+        let expected_outcome = match case["pi_1_6_1_outcome"]
+            .as_str()
+            .unwrap_or_else(|| expectation["outcome"].as_str().unwrap())
+        {
             "mechanism-error" => "mechanism-error".to_string(),
             _ => format!(
                 "evaluated-{}",
-                expectation["valid"].as_bool().unwrap_or(false)
+                case["pi_1_6_1_valid"]
+                    .as_bool()
+                    .unwrap_or_else(|| expectation["valid"].as_bool().unwrap())
             ),
         };
 

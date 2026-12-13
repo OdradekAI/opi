@@ -28,10 +28,11 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PROVIDER: &str = "github-copilot";
-const RETIRED_MODELS: [&str; 20] = [
+const RETIRED_MODELS: [&str; 22] = [
     "claude-opus-4.5",
     "claude-opus-4.6",
     "claude-opus-4.7",
+    "claude-opus-5",
     "claude-sonnet-4",
     "claude-sonnet-4.5",
     "gemini-2.5-pro",
@@ -47,6 +48,7 @@ const RETIRED_MODELS: [&str; 20] = [
     "gpt-5.4",
     "gpt-5.4-mini",
     "gpt-5.5",
+    "gpt-5.6-terra",
     "kimi-k2.7-code",
     "mai-code-1-flash-picker",
 ];
@@ -60,8 +62,8 @@ async fn github_copilot_catalog_and_factory_match_the_published_chat_records() {
         .map(|record| record.to_chat_model_info().unwrap())
         .collect();
     let listed = github_copilot_catalog();
-    assert_eq!(listed.len(), 27, "CLI Copilot catalog count");
-    assert_eq!(reviewed.len(), 27, "SDK Copilot catalog count");
+    assert_eq!(listed.len(), 33, "CLI Copilot catalog count");
+    assert_eq!(reviewed.len(), 33, "SDK Copilot catalog count");
     assert_eq!(listed, reviewed);
 
     let mut by_wire = BTreeMap::new();
@@ -71,9 +73,9 @@ async fn github_copilot_catalog_and_factory_match_the_published_chat_records() {
     assert_eq!(
         by_wire,
         BTreeMap::from([
-            (WireApi::OpenAiResponses, 14),
+            (WireApi::OpenAiResponses, 17),
             (WireApi::AnthropicMessages, 10),
-            (WireApi::OpenAiCompletions, 3),
+            (WireApi::OpenAiCompletions, 6),
         ]),
     );
 
@@ -110,6 +112,7 @@ fn oauth_credential(
         client_id: None,
         enterprise_domain: None,
         available_model_ids,
+        available_classifier_model_ids: None,
         scopes: None,
     }
 }
@@ -383,7 +386,7 @@ async fn github_copilot_retired_models_are_rejected_and_cannot_be_restored_by_ac
         available[0].1,
         builtin.get_model(PROVIDER, "gpt-6.1-terra").unwrap()
     );
-    assert_eq!(builtin.get_models(Some(PROVIDER)).len(), 27);
+    assert_eq!(builtin.get_models(Some(PROVIDER)).len(), 33);
 
     let catalog = Catalog::builtin().unwrap();
     for id in RETIRED_MODELS {
@@ -461,7 +464,7 @@ async fn github_copilot_anthropic_model_posts_v1_messages_with_bearer() {
 
 #[tokio::test]
 async fn factory_built_copilot_anthropic_models_apply_catalog_compatibility() {
-    for model in ["claude-opus-5", "claude-opus-4.8"] {
+    for model in ["claude-opus-5.5", "claude-opus-4.8"] {
         let server = MockServer::start().await;
         mount_stream(&server, "/v1/messages", 200).await;
         let (_dir, _store, collection) =
@@ -623,6 +626,7 @@ fn call_assistant(id: &str, name: &str) -> Message {
                 id: id.into(),
                 name: name.into(),
                 arguments: "{}".into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },

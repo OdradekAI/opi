@@ -94,7 +94,7 @@ async fn builtin_vercel_lists_the_same_chat_and_classifier_records_across_sdk_en
             CatalogRecord::Classifier(record)
         })
         .collect();
-    assert_eq!((chat.len(), classifiers.len()), (303, 14));
+    assert_eq!((chat.len(), classifiers.len()), (305, 26));
 
     for (operation, expected) in [
         (CatalogOperation::Chat, &chat),

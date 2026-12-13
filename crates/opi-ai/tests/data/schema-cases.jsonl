@@ -3,19 +3,19 @@
 {"id":"mixed-pass","schema":{"type":"array","items":[{"const":1}],"prefixItems":[{"const":1},{"const":2}]},"arguments":[1,2],"topic":"keyword-mixing"}
 {"id":"mixed-fail","schema":{"type":"array","items":[{"const":1}],"prefixItems":[{"const":1},{"const":2}]},"arguments":[1,3],"topic":"keyword-mixing"}
 {"id":"malformed-minlength","schema":{"type":"string","minLength":"2"},"arguments":"","topic":"metaschema-admission"}
-{"id":"grapheme-max-combining","schema":{"type":"string","maxLength":1},"arguments":"é","topic":"length"}
-{"id":"grapheme-min-combining","schema":{"type":"string","minLength":2},"arguments":"é","topic":"length"}
-{"id":"grapheme-max-zwj","schema":{"type":"string","maxLength":1},"arguments":"👩‍💻","topic":"length"}
-{"id":"grapheme-max-flag","schema":{"type":"string","maxLength":1},"arguments":"🇨🇳","topic":"length"}
+{"id":"grapheme-max-combining","schema":{"type":"string","maxLength":1},"arguments":"é","topic":"length","pi_1_6_1_valid":false}
+{"id":"grapheme-min-combining","schema":{"type":"string","minLength":2},"arguments":"é","topic":"length","pi_1_6_1_valid":true}
+{"id":"grapheme-max-zwj","schema":{"type":"string","maxLength":1},"arguments":"👩‍💻","topic":"length","pi_1_6_1_valid":false}
+{"id":"grapheme-max-flag","schema":{"type":"string","maxLength":1},"arguments":"🇨🇳","topic":"length","pi_1_6_1_valid":false}
 {"id":"content-base64","schema":{"type":"string","contentEncoding":"base64"},"arguments":"%","topic":"content"}
 {"id":"content-json","schema":{"type":"string","contentMediaType":"application/json"},"arguments":"not-json","topic":"content"}
 {"id":"local-ref-valid","schema":{"$defs":{"n":{"type":"integer","minimum":1}},"$ref":"#/$defs/n"},"arguments":2,"topic":"refs"}
 {"id":"sibling-ref-valid","schema":{"$defs":{"n":{"type":"integer"}},"$ref":"#/$defs/n","minimum":1},"arguments":2,"topic":"refs"}
 {"id":"local-ref-invalid","schema":{"$defs":{"n":{"type":"integer","minimum":1}},"$ref":"#/$defs/n"},"arguments":0,"topic":"refs"}
 {"id":"sibling-ref-invalid","schema":{"$defs":{"n":{"type":"integer"}},"$ref":"#/$defs/n","minimum":1},"arguments":0,"topic":"refs"}
-{"id":"unresolved-ref","schema":{"$ref":"urn:probe:absent"},"arguments":1,"topic":"refs"}
-{"id":"metadata-id-ref","schema":{"$id":"https://offline.invalid/root","x-meta":{"$id":"https://offline.invalid/target","type":"integer","minimum":2},"$ref":"https://offline.invalid/target"},"arguments":3,"topic":"refs"}
-{"id":"metadata-id-ref-invalid","schema":{"$id":"https://offline.invalid/root","x-meta":{"$id":"https://offline.invalid/target","type":"integer","minimum":2},"$ref":"https://offline.invalid/target"},"arguments":0,"topic":"refs"}
+{"id":"unresolved-ref","schema":{"$ref":"urn:probe:absent"},"arguments":1,"topic":"refs","pi_1_6_1_outcome":"mechanism-error"}
+{"id":"metadata-id-ref","schema":{"$id":"https://offline.invalid/root","x-meta":{"$id":"https://offline.invalid/target","type":"integer","minimum":2},"$ref":"https://offline.invalid/target"},"arguments":3,"topic":"refs","pi_1_6_1_outcome":"mechanism-error"}
+{"id":"metadata-id-ref-invalid","schema":{"$id":"https://offline.invalid/root","x-meta":{"$id":"https://offline.invalid/target","type":"integer","minimum":2},"$ref":"https://offline.invalid/target"},"arguments":0,"topic":"refs","pi_1_6_1_outcome":"mechanism-error"}
 {"id":"regex-u1680","schema":{"type":"string","pattern":"^\\s$"},"arguments":" ","topic":"regex"}
 {"id":"normalize-integer-hex","schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]},"arguments":{"n":"0x10"},"topic":"normalization"}
 {"id":"normalize-integer-null","schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]},"arguments":{"n":null},"topic":"normalization"}

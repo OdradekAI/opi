@@ -9,13 +9,11 @@ use futures_util::StreamExt;
 use opi_ai::api::contract::{DeferredApi, DeferredCancelCall, DeferredFetchCall};
 use opi_ai::message::AssistantMessage;
 use opi_ai::provider::{EventStream, ProviderError, ProviderErrorSummary};
-use opi_ai::stream::{
-    AssistantStreamEvent, CallFailure, ChatStream, StartedChatStream, StopReason,
-};
+use opi_ai::stream::{AssistantStreamEvent, CallFailure, StartedChatStream, StopReason};
 use opi_ai::test_support::{CountingAuthResolver, base_assistant};
 use opi_ai::types::ApiId;
 use opi_ai::types::deferred::DeferredHandle;
-use opi_ai::{AuthProvenanceSource, BoxAuthFuture, Models};
+use opi_ai::{AuthProvenanceSource, BoxAuthFuture, ChatCall, Models};
 use opi_telemetry::memory::Recorder;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -105,7 +103,7 @@ fn deferred_call(
     source: EventStream,
     cancel: CancellationToken,
     recorder: &Recorder,
-) -> (ChatStream, Arc<AtomicU32>) {
+) -> (ChatCall, Arc<AtomicU32>) {
     let handle = deferred_handle();
     let (models, auth_calls) = deferred_models(source, &handle, 0);
     let stream = models.stream_deferred(
@@ -154,7 +152,7 @@ async fn assert_deferred_done(
 }
 
 async fn start_deferred_at_held_tail(
-    mut stream: ChatStream,
+    mut stream: ChatCall,
     entered: oneshot::Receiver<()>,
     read: DeferredDoneRead,
     expected: &AssistantMessage,
@@ -168,7 +166,10 @@ async fn start_deferred_at_held_tail(
         assert_deferred_done(&mut started, expected).await;
     }
     if !matches!(read, DeferredDoneRead::Unread) {
-        assert!(futures_util::poll!(started.next()).is_pending());
+        assert!(matches!(
+            futures_util::poll!(started.next()),
+            Poll::Ready(None)
+        ));
     }
     started
 }
@@ -193,13 +194,13 @@ fn assert_deferred_poll_settled(recorder: &Recorder, stop: StopReason) {
 }
 
 #[tokio::test]
-async fn direct_deferred_drop_settles_cached_success_after_source_release() {
-    for poll_tail in [false, true] {
+async fn deferred_consumer_drop_keeps_draining_the_source() {
+    for read_eof in [false, true] {
         let cancel = CancellationToken::new();
         let (expected, terminal) = deferred_ready_terminal();
         let GatedTail {
             source,
-            mut entered,
+            entered,
             release,
             mut eof,
             mut dropped,
@@ -207,26 +208,28 @@ async fn direct_deferred_drop_settles_cached_success_after_source_release() {
         let recorder = Recorder::default();
         let (mut stream, auth_calls) = deferred_call(source, cancel.clone(), &recorder);
         assert_deferred_done(&mut stream, &expected).await;
-        if poll_tail {
-            assert!(futures_util::poll!(stream.next()).is_pending());
-            assert_eq!(entered.try_recv(), Ok(()));
-        } else {
-            assert_eq!(entered.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        bounded(entered)
+            .await
+            .expect("source reaches the held tail");
+        if read_eof {
+            assert!(matches!(
+                futures_util::poll!(stream.next()),
+                Poll::Ready(None)
+            ));
         }
         assert_eq!(dropped.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         assert!(recorder.spans()[0].end_sequence.is_none());
 
         drop(stream);
 
-        assert_eq!(dropped.try_recv(), Ok(()));
-        assert_eq!(eof.try_recv(), Err(oneshot::error::TryRecvError::Closed));
-        assert!(release.send(()).is_err());
+        assert_eq!(dropped.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        assert_eq!(eof.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        assert!(recorder.spans()[0].end_sequence.is_none());
+        release.send(()).expect("release the source tail");
+        bounded(dropped).await.expect("worker releases the source");
+        assert_eq!(eof.try_recv(), Ok(()));
         assert_eq!(auth_calls.load(Ordering::SeqCst), 1);
         assert!(!cancel.is_cancelled());
-        assert!(
-            recorder.spans()[0].end_sequence.is_some(),
-            "direct Drop must settle the cached result (tail polled: {poll_tail})"
-        );
         assert_deferred_poll_settled(&recorder, StopReason::Stop);
         assert_eq!(recorder.measurements().len(), 7);
     }
@@ -269,7 +272,7 @@ async fn deferred_hard_abort_preserves_success_while_the_source_tail_is_held() {
 }
 
 #[tokio::test]
-async fn deferred_abandoned_abort_wait_settles_when_iteration_or_result_joins() {
+async fn deferred_abandoned_abort_wait_settles_on_cleanup_join() {
     for committed in [false, true] {
         for iterate in [false, true] {
             let (expected, terminal) = deferred_ready_terminal();
@@ -288,7 +291,12 @@ async fn deferred_abandoned_abort_wait_settles_when_iteration_or_result_joins() 
                     Some(Ok(AssistantStreamEvent::TextDelta { delta, .. })) if delta == "0"
                 ));
             }
-            assert!(futures_util::poll!(started.next()).is_pending());
+            let next = futures_util::poll!(started.next());
+            if committed {
+                assert!(matches!(next, Poll::Ready(None)));
+            } else {
+                assert!(next.is_pending());
+            }
             {
                 let mut waiting = std::pin::pin!(started.abort());
                 assert!(futures_util::poll!(waiting.as_mut()).is_pending());
@@ -301,9 +309,9 @@ async fn deferred_abandoned_abort_wait_settles_when_iteration_or_result_joins() 
             };
             if iterate {
                 assert!(bounded(started.next()).await.is_none());
-                assert_eq!(dropped.try_recv(), Ok(()));
             }
-            let outcome = bounded(started.result()).await;
+            let outcome = bounded(started.result_after_cleanup()).await;
+            assert_eq!(dropped.try_recv(), Ok(()));
             if committed {
                 assert_eq!(outcome, Ok(expected));
                 assert_deferred_poll_settled(&recorder, StopReason::Stop);
@@ -316,9 +324,6 @@ async fn deferred_abandoned_abort_wait_settles_when_iteration_or_result_joins() 
                 }
                 assert_deferred_poll_settled(&recorder, StopReason::Aborted);
             }
-            if !iterate {
-                assert_eq!(dropped.try_recv(), Ok(()));
-            }
             assert!(tx.is_closed());
             assert!(!cancel.is_cancelled());
             assert_eq!(auth_calls.load(Ordering::SeqCst), 1);
@@ -327,7 +332,7 @@ async fn deferred_abandoned_abort_wait_settles_when_iteration_or_result_joins() 
 }
 
 #[test]
-fn deferred_runtime_shutdown_preserves_committed_success_for_both_waiters() {
+fn deferred_runtime_shutdown_preserves_committed_success_through_cleanup_join() {
     let waiter = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -352,10 +357,11 @@ fn deferred_runtime_shutdown_preserves_committed_success_for_both_waiters() {
                 mut dropped,
             } = gated_tail(terminal, cancel.clone());
             let recorder = Recorder::default();
-            let (stream, auth_calls) = deferred_call(source, cancel.clone(), &recorder);
-            let mut started = runtime.block_on(start_deferred_at_held_tail(
-                stream, entered, read, &expected,
-            ));
+            let (mut started, auth_calls) = runtime.block_on(async {
+                let (stream, auth_calls) = deferred_call(source, cancel.clone(), &recorder);
+                let started = start_deferred_at_held_tail(stream, entered, read, &expected).await;
+                (started, auth_calls)
+            });
             assert!(recorder.spans()[0].end_sequence.is_none());
             drop(runtime);
 
@@ -371,9 +377,8 @@ fn deferred_runtime_shutdown_preserves_committed_success_for_both_waiters() {
                         assert_deferred_done(&mut started, &expected).await;
                     }
                     assert!(bounded(started.next()).await.is_none());
-                    assert_deferred_poll_settled(&recorder, StopReason::Stop);
                 }
-                assert_eq!(bounded(started.result()).await, Ok(expected));
+                assert_eq!(bounded(started.result_after_cleanup()).await, Ok(expected));
             });
             assert!(!cancel.is_cancelled());
             assert_eq!(auth_calls.load(Ordering::SeqCst), 1);
@@ -391,15 +396,15 @@ fn deferred_runtime_shutdown_before_done_keeps_typed_interruption() {
     let (source, tx, mut dropped) = channel_source();
     let cancel = CancellationToken::new();
     let recorder = Recorder::default();
-    let (stream, auth_calls) = deferred_call(source, cancel.clone(), &recorder);
-    let mut started = runtime.block_on(async {
+    let (mut started, auth_calls) = runtime.block_on(async {
+        let (stream, auth_calls) = deferred_call(source, cancel.clone(), &recorder);
         let mut started = stream.start();
         tx.send(Ok(delta(0))).await.unwrap();
         assert!(matches!(
             bounded(started.next()).await,
             Some(Ok(AssistantStreamEvent::TextDelta { delta, .. })) if delta == "0"
         ));
-        started
+        (started, auth_calls)
     });
     drop(runtime);
     assert_eq!(dropped.try_recv(), Ok(()));
@@ -423,13 +428,16 @@ fn deferred_runtime_shutdown_before_done_keeps_typed_interruption() {
 }
 
 #[tokio::test]
-async fn deferred_tail_panic_is_resumed_after_done() {
+async fn deferred_tail_panic_is_resumed_by_explicit_join() {
     use futures_util::FutureExt;
 
-    for join in ["eof", "result", "abort"] {
+    for join in ["result", "cleanup", "abort"] {
         let (expected, terminal) = deferred_ready_terminal();
+        let (reached_tail, panicked) = oneshot::channel();
+        let mut reached_tail = Some(reached_tail);
         let source = futures_util::stream::iter([Ok(delta(0)), terminal]).chain(
-            futures_util::stream::poll_fn(|_| -> Poll<Option<Item>> {
+            futures_util::stream::poll_fn(move |_| -> Poll<Option<Item>> {
+                reached_tail.take().unwrap().send(()).unwrap();
                 panic!("deferred tail panic")
             }),
         );
@@ -440,10 +448,17 @@ async fn deferred_tail_panic_is_resumed_after_done() {
         );
         let mut started = stream.start();
         assert_deferred_done(&mut started, &expected).await;
+        assert!(bounded(started.next()).await.is_none());
+        bounded(panicked)
+            .await
+            .expect("worker reached the panic before it is joined");
+        if join == "result" {
+            assert_eq!(bounded(started.result()).await, Ok(expected));
+            continue;
+        }
         let joined = std::panic::AssertUnwindSafe(async {
             match join {
-                "eof" => drop(started.next().await),
-                "result" => drop(started.result().await),
+                "cleanup" => drop(started.result_after_cleanup().await),
                 "abort" => drop(started.abort().await),
                 _ => unreachable!(),
             }
@@ -456,8 +471,8 @@ async fn deferred_tail_panic_is_resumed_after_done() {
 }
 
 #[tokio::test]
-async fn deferred_consumer_can_return_at_done_while_result_waits_for_tail() {
-    for read_done in [true, false] {
+async fn deferred_stream_ends_before_source_eof_and_explicit_cleanup_joins() {
+    for read in [DeferredDoneRead::Started, DeferredDoneRead::Direct] {
         let cancel = CancellationToken::new();
         let (expected, terminal) = deferred_ready_terminal();
         let GatedTail {
@@ -469,36 +484,15 @@ async fn deferred_consumer_can_return_at_done_while_result_waits_for_tail() {
         } = gated_tail(terminal, cancel.clone());
         let recorder = Recorder::default();
         let (stream, auth_calls) = deferred_call(source, cancel.clone(), &recorder);
-        let mut started = stream.start();
-        bounded(entered)
-            .await
-            .expect("source reaches the held tail");
-        let mut consumer = std::pin::pin!(async move {
-            if read_done {
-                while let Some(event) = started.next().await {
-                    if let AssistantStreamEvent::Done { message, .. } = event? {
-                        return Ok(message);
-                    }
-                }
-            }
-            started.result().await
-        });
-
-        let held = futures_util::poll!(consumer.as_mut());
-        assert_eq!(held.is_ready(), read_done);
-        if let Poll::Ready(outcome) = &held {
-            assert_eq!(outcome.as_ref(), Ok(&expected));
-        }
+        let started = start_deferred_at_held_tail(stream, entered, read, &expected).await;
+        let mut joined = std::pin::pin!(started.result_after_cleanup());
+        assert!(futures_util::poll!(joined.as_mut()).is_pending());
         assert_eq!(eof.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         assert_eq!(dropped.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         assert!(recorder.spans()[0].end_sequence.is_none());
 
         release.send(()).expect("release the source tail");
-        let outcome = match held {
-            Poll::Ready(outcome) => outcome,
-            Poll::Pending => bounded(consumer).await,
-        };
-        assert_eq!(outcome, Ok(expected));
+        assert_eq!(bounded(joined).await, Ok(expected));
         bounded(dropped).await.expect("worker releases the source");
         assert_eq!(eof.try_recv(), Ok(()));
         assert_eq!(auth_calls.load(Ordering::SeqCst), 1);
@@ -508,7 +502,7 @@ async fn deferred_consumer_can_return_at_done_while_result_waits_for_tail() {
 }
 
 #[tokio::test]
-async fn deferred_ready_returns_the_normalized_outcome_at_the_held_tail() {
+async fn deferred_fetch_returns_the_normalized_outcome_at_the_held_tail() {
     for (stop, cancel_tail) in [
         (StopReason::Deferred, false),
         (StopReason::Stop, false),
@@ -548,7 +542,7 @@ async fn deferred_ready_returns_the_normalized_outcome_at_the_held_tail() {
         let recorder = Recorder::default();
         let cancel = CancellationToken::new();
         let (models, auth_calls) = deferred_models(source, &handle, 37);
-        let mut ready = std::pin::pin!(models.fetch_deferred_ready(
+        let mut ready = std::pin::pin!(models.fetch_deferred(
             &handle,
             DeferredFetchCall {
                 wait_ms: 37,
@@ -602,7 +596,7 @@ async fn deferred_ready_returns_the_normalized_outcome_at_the_held_tail() {
 }
 
 #[tokio::test]
-async fn deferred_ready_preserves_typed_cancellation_before_a_terminal() {
+async fn deferred_fetch_preserves_typed_cancellation_before_a_terminal() {
     let (resource, _, dropped) = channel_source();
     let (waiting, entered) = oneshot::channel();
     let source = futures_util::stream::once(async move {
@@ -614,7 +608,7 @@ async fn deferred_ready_preserves_typed_cancellation_before_a_terminal() {
     let (models, auth_calls) = deferred_models(Box::pin(source), &handle, 0);
     let recorder = Recorder::default();
     let cancel = CancellationToken::new();
-    let mut ready = std::pin::pin!(models.fetch_deferred_ready(
+    let mut ready = std::pin::pin!(models.fetch_deferred(
         &handle,
         DeferredFetchCall {
             cancel: cancel.clone(),
@@ -639,11 +633,17 @@ async fn deferred_ready_preserves_typed_cancellation_before_a_terminal() {
         .await
         .expect("worker releases the cancelled source");
     assert_eq!(auth_calls.load(Ordering::SeqCst), 1);
+    bounded(async {
+        while recorder.spans()[0].end_sequence.is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert_deferred_poll_settled(&recorder, StopReason::Aborted);
 }
 
 #[tokio::test]
-async fn deferred_ready_starts_on_poll_and_drains_after_the_waiter_is_dropped() {
+async fn deferred_fetch_starts_on_poll_and_drains_after_the_waiter_is_dropped() {
     let (_, terminal) = deferred_ready_terminal();
     let tail = gated_tail(terminal, CancellationToken::new());
     let (waiting, entered) = oneshot::channel();
@@ -661,11 +661,11 @@ async fn deferred_ready_starts_on_poll_and_drains_after_the_waiter_is_dropped() 
         telemetry_context: Some(recorder.context()),
         ..Default::default()
     };
-    drop(models.fetch_deferred_ready(&handle, call.clone()));
+    drop(models.fetch_deferred(&handle, call.clone()));
     assert_eq!(auth_calls.load(Ordering::SeqCst), 0);
     assert!(recorder.spans().is_empty());
     {
-        let mut waiter = std::pin::pin!(models.fetch_deferred_ready(&handle, call));
+        let mut waiter = std::pin::pin!(models.fetch_deferred(&handle, call));
         assert!(futures_util::poll!(waiter.as_mut()).is_pending());
         bounded(entered)
             .await
@@ -692,7 +692,7 @@ async fn deferred_ready_resumes_a_source_panic_before_the_terminal() {
     let source = futures_util::stream::poll_fn(|_| panic!("panic before deferred terminal"));
     let handle = deferred_handle();
     let (models, _) = deferred_models(Box::pin(source), &handle, 0);
-    let _ = bounded(models.fetch_deferred_ready(&handle, Default::default())).await;
+    let _ = bounded(models.fetch_deferred(&handle, Default::default())).await;
 }
 
 #[tokio::test]
@@ -801,7 +801,7 @@ async fn deferred_ready_exposes_failure_inputs_for_durable_consumers() {
         let source = Box::pin(futures_util::stream::iter(items));
         let (models, auth_calls) = deferred_models(source, &handle, 0);
         let cancel = CancellationToken::new();
-        let failure = bounded(models.fetch_deferred_ready(
+        let failure = bounded(models.fetch_deferred(
             &handle,
             DeferredFetchCall {
                 cancel: cancel.clone(),

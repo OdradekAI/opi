@@ -56,7 +56,10 @@ async fn builtin_azure_chat_and_responses_resolve_source_endpoint_and_deployment
         let mut models = Models::new();
         register_builtin(
             &mut models,
-            Arc::new(AzureEnv(format!("{}/openai/v1", server.uri()))),
+            Arc::new(AzureEnv(format!(
+                "{}/openai/v1?fixture=first&fixture=second",
+                server.uri()
+            ))),
             Arc::new(opi_ai::http::HttpClient::new()),
             &BuiltinOverrides::default(),
         )
@@ -80,6 +83,15 @@ async fn builtin_azure_chat_and_responses_resolve_source_endpoint_and_deployment
         assert_eq!(output.model, "catalog-id");
         assert!(unused.received_requests().await.unwrap().is_empty());
         let sent = server.received_requests().await.unwrap();
+        assert_eq!(
+            sent[0]
+                .url
+                .query_pairs()
+                .filter(|(key, _)| key == "fixture")
+                .map(|(_, value)| value.into_owned())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
         let body: serde_json::Value = serde_json::from_slice(&sent[0].body).unwrap();
         assert_eq!(body["model"], "actual-deployment");
         if wire == WireApi::OpenAiCompletions {

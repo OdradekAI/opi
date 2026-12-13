@@ -1,4 +1,4 @@
-//! Kimi Coding's fixed Pi 1.5 catalog and OpenAI Completions behavior.
+//! Kimi Coding's fixed Pi 1.6.1 catalog and OpenAI Completions behavior.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,

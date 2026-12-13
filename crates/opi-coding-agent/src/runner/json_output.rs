@@ -1,13 +1,20 @@
 //! Run-scoped NDJSON output with acknowledged writes and cancellable backpressure.
 
 use std::io::{self, Write};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
 use super::{ExitCode, NonInteractiveResult};
+
+#[cfg(target_os = "linux")]
+#[path = "json_output/pipe.rs"]
+mod pipe;
+#[cfg(windows)]
+#[path = "json_output/windows_pipe.rs"]
+mod pipe;
 
 const CANCEL_POLL: Duration = Duration::from_millis(10);
 
@@ -17,33 +24,27 @@ enum Failure {
     Cancelled,
 }
 
-struct Line {
-    bytes: String,
-    acknowledged: SyncSender<Result<(), io::ErrorKind>>,
-}
-
 struct Writer {
-    sender: Option<SyncSender<Line>>,
+    sender: Option<SyncSender<String>>,
+    written: Receiver<Result<(), io::ErrorKind>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Writer {
     fn new(mut output: impl Write + Send + 'static) -> io::Result<Self> {
-        // Every producer waits for its flush acknowledgement before sending
-        // again. One slot avoids scheduling latency at the rendezvous without
-        // allowing more than a single outstanding line.
-        let (sender, receiver) = mpsc::sync_channel::<Line>(1);
+        // With one outstanding line, both queues can be reused for the run.
+        // Capacity one also lets the worker acknowledge after cancellation.
+        let (sender, receiver) = mpsc::sync_channel::<String>(1);
+        let (acknowledge, written) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("opi-json-output".into())
             .spawn(move || {
                 while let Ok(line) = receiver.recv() {
                     let result = output
-                        .write_all(line.bytes.as_bytes())
+                        .write_all(line.as_bytes())
                         .and_then(|()| output.flush())
                         .map_err(|error| error.kind());
-                    // Capacity one lets the writer finish even if cancellation
-                    // has already caused the producer to drop its receiver.
-                    let _ = line.acknowledged.send(result);
+                    let _ = acknowledge.send(result);
                     if result.is_err() {
                         break;
                     }
@@ -51,39 +52,22 @@ impl Writer {
             })?;
         Ok(Self {
             sender: Some(sender),
+            written,
             worker: Some(worker),
         })
     }
 
-    fn line(&self, bytes: String, cancel: &CancellationToken) -> Result<(), Failure> {
-        let (acknowledged, receiver) = mpsc::sync_channel(1);
-        let mut line = Line {
-            bytes,
-            acknowledged,
-        };
-        loop {
-            match self.sender.as_ref().expect("active output").try_send(line) {
-                Ok(()) => break,
-                Err(TrySendError::Disconnected(_)) => {
-                    return Err(Failure::Io(io::ErrorKind::BrokenPipe));
-                }
-                Err(TrySendError::Full(pending)) => line = pending,
-            }
-            if cancel.is_cancelled() {
-                return Err(Failure::Cancelled);
-            }
-            thread::sleep(CANCEL_POLL);
-        }
-        Self::wait_for_ack(receiver, cancel)
-    }
-
-    fn wait_for_ack(
-        receiver: Receiver<Result<(), io::ErrorKind>>,
-        cancel: &CancellationToken,
-    ) -> Result<(), Failure> {
+    fn line(&mut self, bytes: String, cancel: &CancellationToken) -> Result<(), Failure> {
+        // No later line is submitted after cancellation or a write failure.
+        // A successful acknowledgement means the submit slot is empty.
+        self.sender
+            .as_ref()
+            .expect("active output")
+            .send(bytes)
+            .map_err(|_| Failure::Io(io::ErrorKind::BrokenPipe))?;
         loop {
             // Prefer a reported write failure to the cancellation it causes.
-            match receiver.recv_timeout(CANCEL_POLL) {
+            match self.written.recv_timeout(CANCEL_POLL) {
                 Ok(result) => return result.map_err(Failure::Io),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(Failure::Io(io::ErrorKind::BrokenPipe));
@@ -111,6 +95,27 @@ impl Writer {
 enum Target {
     Capture(String),
     Stream(Writer),
+    #[cfg(any(target_os = "linux", windows))]
+    Pipe(pipe::OutputPipe),
+}
+
+/// Destination for streaming JSON. Passing any [`Write`] value keeps that
+/// writer's locking and flush behavior. A process which owns the stdout
+/// protocol exclusively can select [`Self::stdout`].
+pub struct JsonOutputWriter(Option<Box<dyn Write + Send>>);
+
+impl JsonOutputWriter {
+    /// Take over an already flushed stdout for the duration of the run.
+    /// The caller must reserve stdout for these JSON lines until completion.
+    pub fn stdout() -> Self {
+        Self(None)
+    }
+}
+
+impl<W: Write + Send + 'static> From<W> for JsonOutputWriter {
+    fn from(writer: W) -> Self {
+        Self(Some(Box::new(writer)))
+    }
 }
 
 pub(super) struct JsonOutput {
@@ -130,7 +135,19 @@ impl JsonOutput {
         }
     }
 
-    pub(super) fn stream(writer: impl Write + Send + 'static, cancel: CancellationToken) -> Self {
+    pub(super) fn stream(destination: JsonOutputWriter, cancel: CancellationToken) -> Self {
+        #[cfg(any(target_os = "linux", windows))]
+        if destination.0.is_none()
+            && let Some(pipe) = pipe::OutputPipe::from_stdout(&io::stdout(), &cancel)
+        {
+            return Self {
+                target: Target::Pipe(pipe),
+                cancel,
+                failure: None,
+                finished: false,
+            };
+        }
+        let writer = destination.0.unwrap_or_else(|| Box::new(io::stdout()));
         match Writer::new(writer) {
             Ok(writer) => Self {
                 target: Target::Stream(writer),
@@ -161,6 +178,8 @@ impl JsonOutput {
                 Ok(())
             }
             Target::Stream(writer) => writer.line(json, &self.cancel),
+            #[cfg(any(target_os = "linux", windows))]
+            Target::Pipe(pipe) => pipe.line(json.as_bytes(), &self.cancel),
         };
         if let Err(error) = result {
             self.failure = Some(error);
@@ -174,6 +193,8 @@ impl JsonOutput {
         self.finished = true;
         match &mut self.target {
             Target::Capture(buffer) => result.stdout = std::mem::take(buffer),
+            #[cfg(any(target_os = "linux", windows))]
+            Target::Pipe(pipe) => pipe.finish(matches!(self.failure, Some(Failure::Cancelled))),
             Target::Stream(writer) => {
                 writer.finish(matches!(self.failure, Some(Failure::Cancelled)))
             }

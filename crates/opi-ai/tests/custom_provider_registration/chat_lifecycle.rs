@@ -1,13 +1,14 @@
 //! Captured bindings, execution before consumption and owned calls.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::StreamExt;
 use opi_ai::Models;
 use opi_ai::api::contract::SimpleOptions;
 use opi_ai::auth::{AuthProvenanceSource, AuthResolver, AuthScheme, ResolvedAuth};
 use opi_ai::models::ChatModelRecord;
+use opi_ai::provider::{EventStream, ModelInfo, Provider, ProviderError, Request};
 use opi_ai::types::ApiId;
 use secrecy::SecretString;
 
@@ -15,6 +16,70 @@ use super::fixtures::{
     EchoChatApi, EchoOptions, Observed, assistant_text, counting_resolver, echo_record_info,
     models_request,
 };
+
+#[tokio::test]
+async fn simple_setup_skips_cancelled_calls_and_keeps_bound_model() {
+    struct PreparingProvider {
+        model: [ModelInfo; 1],
+        preparations: Arc<AtomicUsize>,
+    }
+
+    impl Provider for PreparingProvider {
+        fn id(&self) -> &str {
+            "custom"
+        }
+
+        fn models(&self) -> &[ModelInfo] {
+            &self.model
+        }
+
+        fn prepare_simple_request(&self, _model: &ModelInfo, request: &mut Request) {
+            self.preparations.fetch_add(1, Ordering::SeqCst);
+            request.model = "unused-model".into();
+            request.temperature = Some(0.25);
+        }
+
+        fn stream_prepared(&self, request: Request, _auth: ResolvedAuth) -> EventStream {
+            assert_eq!(request.model, "custom:echo-model");
+            assert_eq!(request.temperature, Some(0.25));
+            let events = opi_ai::test_support::text_response("prepared");
+            Box::pin(futures_util::stream::iter(events.into_iter().map(Ok)))
+        }
+    }
+
+    let model = echo_record_info(2_048);
+    let preparations = Arc::new(AtomicUsize::new(0));
+    let resolver = counting_resolver();
+    let mut models = Models::new();
+    models
+        .register_route(
+            Box::new(PreparingProvider {
+                model: [model.clone()],
+                preparations: preparations.clone(),
+            }),
+            resolver.clone(),
+            AuthProvenanceSource::Static,
+            Default::default(),
+        )
+        .unwrap();
+    let record = ChatModelRecord::new("custom", model);
+    let request = models_request();
+    request.cancel.cancel();
+    let failure = models
+        .stream_simple(record.clone(), request, SimpleOptions::default())
+        .result_after_cleanup()
+        .await
+        .unwrap_err();
+    assert!(matches!(failure.cause(), ProviderError::Cancelled));
+    assert_eq!(preparations.load(Ordering::SeqCst), 0);
+    assert_eq!(resolver.calls.load(Ordering::SeqCst), 0);
+
+    let call = models.stream_simple(record, models_request(), SimpleOptions::default());
+    assert_eq!(preparations.load(Ordering::SeqCst), 0);
+    assert_eq!(assistant_text(&call.result().await.unwrap()), "prepared");
+    assert_eq!(preparations.load(Ordering::SeqCst), 1);
+    assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
+}
 
 #[tokio::test]
 async fn models_old_call_survives_provider_mutation() {

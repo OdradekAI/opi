@@ -1,0 +1,28 @@
+{
+  "context": {
+    "state": {"status": "approved"},
+    "images": [{"type": "image", "data": "AAAA", "mimeType": "image/png"}],
+    "questions": {
+      "approved": {"type": "bool", "instructions": "Was it approved?", "criteria": {"true": "Approved", "false": "Rejected"}},
+      "urgency": {"type": "score", "instructions": "How urgent?", "criteria": ["low", "medium", "high"]},
+      "sentiment": {"type": "choice", "instructions": "How positive?", "criteria": {"positive": "Positive", "negative": "Negative"}}
+    }
+  },
+  "sessionId": "fixture-session",
+  "reply": {
+    "answers": {
+      "approved": {"type": "bool", "probability": 0.96},
+      "urgency": {"type": "score", "score": 0.4, "confidence": 0.8},
+      "sentiment": {"type": "choice", "choice": "positive", "probabilities": {"positive": 0.95, "negative": 0.05}, "confidence": 0.9}
+    },
+    "responseId": "fixture-responded",
+    "usage": {
+      "input": 120,
+      "output": 3,
+      "cacheRead": 20,
+      "cacheWrite": 5,
+      "totalTokens": 148,
+      "cost": {"input": 0.00013, "output": 0.00001, "cacheRead": 0.00002, "cacheWrite": 0.00001, "total": 0.00019, "totalFromProvider": true}
+    }
+  }
+}

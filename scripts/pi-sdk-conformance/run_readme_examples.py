@@ -121,7 +121,7 @@ def check_report(report: dict[str, Any]) -> None:
             raise ValueError(f"{case['name']} lacks actual auth, sends and expected final outcome")
         for request in requests:
             if (not isinstance(request, dict) or request.get("method") != "POST"
-                    or request.get("target") != "/v1/messages"
+                    or request.get("target") != "/v1/messages?beta=true"
                     or request.get("headers", {}).get("x-api-key") != "readme-synthetic-key"
                     or request.get("body", {}).get("model") != "claude-sonnet-4-5"):
                 raise ValueError(f"{case['name']} has an unexpected controlled request")
@@ -470,7 +470,7 @@ fn finish_check(
     assert_eq!(requests.len(), expected_requests);
     for request in &requests {
         assert_eq!(request["method"], "POST");
-        assert_eq!(request["target"], "/v1/messages");
+        assert_eq!(request["target"], "/v1/messages?beta=true");
         assert_eq!(request["headers"]["x-api-key"], "readme-synthetic-key");
         assert_eq!(request["body"]["model"], "claude-sonnet-4-5");
     }

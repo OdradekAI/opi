@@ -9,6 +9,11 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[[bin]]
+name = "opi-ai"
+path = "src/bin/opi-ai/main.rs"
+required-features = ["oauth-store"]
+
 [features]
 # Built-in adapters, authentication backends and the bundled catalog are optional.
 # The default retains the complete SDK; no-default keeps core + scripted Faux.
@@ -75,6 +80,7 @@ cloud-auth = [
     "http-transport",
     "dep:hmac", "dep:aws-smithy-query", "dep:aws-smithy-xml",
     "dep:xmlparser", "dep:p256", "dep:sha1",
+    "dep:hyper", "dep:hyper-util", "dep:tokio-rustls", "dep:percent-encoding",
 ]
 # Provider-owned OAuth flows and their store-backed login/refresh integration.
 # Neutral credential values, mutation, store, and OAuth trait contracts remain
@@ -118,6 +124,10 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 base64 = { workspace = true }
 thiserror = { workspace = true }
 reqwest = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true, features = ["client"] }
+hyper-util = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+percent-encoding = { workspace = true, optional = true }
 http = { workspace = true }
 futures-core = { workspace = true }
 futures-util = { workspace = true }
@@ -162,8 +172,8 @@ tempfile = { workspace = true }
 wiremock = { workspace = true }
 secrecy = { workspace = true }
 tokio-rustls = { workspace = true }
-hyper = { workspace = true }
-hyper-util = { workspace = true }
+hyper = { workspace = true, features = ["http2", "server"] }
+hyper-util = { workspace = true, features = ["server"] }
 http-body-util = { workspace = true }
 h2 = { workspace = true }
 rustls = { workspace = true, features = ["ring"] }
@@ -172,6 +182,28 @@ rustls = { workspace = true, features = ["ring"] }
 
 [[test]]
 name = "ai_telemetry"
+
+[[test]]
+name = "cancel_q05"
+
+[[test]]
+name = "local_resource_soak"
+
+[[test]]
+name = "resource_soak"
+required-features = ["provider-openai-chat"]
+
+[[test]]
+name = "transport_soak"
+required-features = ["provider-anthropic"]
+
+[[test]]
+name = "wire_q05"
+required-features = ["builtins"]
+
+[[test]]
+name = "tool_arguments_q05"
+required-features = ["builtins"]
 
 [[test]]
 name = "context_budget"
@@ -422,6 +454,10 @@ required-features = ["provider-vertex"]
 
 [[test]]
 name = "oauth_store_profile"
+required-features = ["oauth-store"]
+
+[[test]]
+name = "oauth_cli"
 required-features = ["oauth-store"]
 
 [[test]]

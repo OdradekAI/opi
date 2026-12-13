@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
-use crate::http::{HttpClient, HttpClientBuilder, RedirectPolicy};
+use crate::http::{
+    HttpClient, HttpClientBuildError, HttpClientBuilder, ProxyConfig, RedirectPolicy,
+};
+use crate::tls::TlsOptions;
 
 /// One auth-source HTTP request.
 ///
@@ -106,6 +109,16 @@ pub trait AwsSourceTransport: Send + Sync {
         &self,
         request: SourceHttpRequest,
     ) -> BoxFuture<'_, Result<SourceHttpResponse, SourceHttpError>>;
+
+    /// Send a remote AWS service leg. The builtin adapter uses the model's
+    /// selected proxy for these exchanges. Metadata continues through
+    /// [`Self::send`]. Injected transports receive both through `send` by default.
+    fn send_service(
+        &self,
+        request: SourceHttpRequest,
+    ) -> BoxFuture<'_, Result<SourceHttpResponse, SourceHttpError>> {
+        self.send(request)
+    }
 }
 
 /// Real HTTP transport backed by the controlled opi-ai client.
@@ -115,6 +128,7 @@ pub trait AwsSourceTransport: Send + Sync {
 /// can never be redirected to another destination.
 pub struct ReqwestSourceTransport {
     client: HttpClient,
+    service_client: Option<HttpClient>,
 }
 
 impl Default for ReqwestSourceTransport {
@@ -131,7 +145,53 @@ impl ReqwestSourceTransport {
                 .redirects(RedirectPolicy::None)
                 .build()
                 .expect("source transport construction should not fail with valid defaults"),
+            service_client: None,
         }
+    }
+
+    /// Extend TLS trust with PEM CA certificates for AWS credential exchanges.
+    ///
+    /// The optional proxy applies to STS, SSO and SSO OIDC service requests.
+    /// Metadata requests connect directly. Credential requests refuse
+    /// redirects and use trust roots independent of the model client.
+    pub fn with_extra_roots_pem(
+        pem: &[u8],
+        service_proxy: Option<&str>,
+    ) -> Result<Self, HttpClientBuildError> {
+        let tls = TlsOptions::new().with_extra_roots_pem(pem)?;
+        let builder = || {
+            HttpClientBuilder::new()
+                .redirects(RedirectPolicy::None)
+                .tls(tls.clone())
+        };
+        let client = builder().build()?;
+        let service_client = service_proxy
+            .map(|url| builder().proxy(service_proxy_config(url)).build())
+            .transpose()?;
+        Ok(Self {
+            client,
+            service_client,
+        })
+    }
+
+    #[cfg(feature = "builtins")]
+    pub(crate) fn with_proxy(url: String) -> Result<Self, SourceHttpError> {
+        let client = HttpClientBuilder::new()
+            .redirects(RedirectPolicy::None)
+            .proxy(service_proxy_config(&url))
+            .build()
+            .map_err(|_| SourceHttpError::Transport)?;
+        Ok(Self {
+            client,
+            service_client: None,
+        })
+    }
+}
+
+fn service_proxy_config(url: &str) -> ProxyConfig {
+    ProxyConfig {
+        url: Some(url.to_owned()),
+        no_proxy: None,
     }
 }
 
@@ -140,31 +200,44 @@ impl AwsSourceTransport for ReqwestSourceTransport {
         &self,
         request: SourceHttpRequest,
     ) -> BoxFuture<'_, Result<SourceHttpResponse, SourceHttpError>> {
-        Box::pin(async move {
-            let method = reqwest::Method::from_bytes(request.method.as_str().as_bytes())
-                .expect("source methods are valid HTTP methods");
-            let mut builder = self.client.client().request(method, &request.url);
-            for (name, value) in &request.headers {
-                builder = builder.header(name, value);
-            }
-            if let Some(timeout) = request.timeout {
-                builder = builder.timeout(timeout);
-            }
-            if let Some(body) = request.body.as_deref() {
-                builder = builder.body(body.to_vec());
-            }
-            let response = builder.send().await.map_err(map_reqwest_error)?;
-            let status = response.status().as_u16();
-            if response.status().is_redirection() {
-                return Err(SourceHttpError::Redirect);
-            }
-            let body = response.bytes().await.map_err(map_reqwest_error)?;
-            Ok(SourceHttpResponse {
-                status,
-                body: body.to_vec(),
-            })
-        })
+        Box::pin(exchange(&self.client, request))
     }
+
+    fn send_service(
+        &self,
+        request: SourceHttpRequest,
+    ) -> BoxFuture<'_, Result<SourceHttpResponse, SourceHttpError>> {
+        let client = self.service_client.as_ref().unwrap_or(&self.client);
+        Box::pin(exchange(client, request))
+    }
+}
+
+async fn exchange(
+    client: &HttpClient,
+    request: SourceHttpRequest,
+) -> Result<SourceHttpResponse, SourceHttpError> {
+    let method = reqwest::Method::from_bytes(request.method.as_str().as_bytes())
+        .expect("source methods are valid HTTP methods");
+    let mut builder = client.client().request(method, &request.url);
+    for (name, value) in &request.headers {
+        builder = builder.header(name, value);
+    }
+    if let Some(timeout) = request.timeout {
+        builder = builder.timeout(timeout);
+    }
+    if let Some(body) = request.body.as_deref() {
+        builder = builder.body(body.to_vec());
+    }
+    let response = builder.send().await.map_err(map_reqwest_error)?;
+    let status = response.status().as_u16();
+    if response.status().is_redirection() {
+        return Err(SourceHttpError::Redirect);
+    }
+    let body = response.bytes().await.map_err(map_reqwest_error)?;
+    Ok(SourceHttpResponse {
+        status,
+        body: body.to_vec(),
+    })
 }
 
 fn map_reqwest_error(error: reqwest::Error) -> SourceHttpError {

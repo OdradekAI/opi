@@ -20,7 +20,7 @@ use crate::auth::oauth::{
     provider_config_error, run_pkce_login_with, token_endpoint_error, unwrap_response,
 };
 use crate::auth::{BoxAuthFuture, LoginPresenter, OAuthCredential, OAuthProvider};
-use crate::provider::ProviderError;
+use crate::provider::{ProviderError, ProviderErrorSummary};
 
 use super::{AuthzInput, ParsedInputError};
 
@@ -132,6 +132,7 @@ fn chatgpt_credential_from(
         scopes: Some(scopes.into_iter().map(str::to_owned).collect()),
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
     })
 }
 
@@ -191,8 +192,14 @@ fn chatgpt_parse_input(
         };
         reqwest::Url::parse(&target).map_err(|_| parse_error("oauth redirect URL malformed", kind))
     } else {
-        reqwest::Url::parse(input)
-            .map_err(|_| parse_error("paste the full callback URL from the browser", kind))
+        reqwest::Url::parse(input).map_err(|_| {
+            reason(
+                ProviderError::Config(ProviderErrorSummary::attested_static(
+                    "Paste the full callback URL from the browser",
+                )),
+                "manual redirect error",
+            )
+        })
     }?;
     if matches!(kind, PkceInputKind::Manual) {
         let expected = reqwest::Url::parse(CHATGPT_REDIRECT_URI).expect("static redirect URI");
@@ -268,7 +275,12 @@ fn chatgpt_exchange<'x>(
             ("redirect_uri", redirect_uri),
             ("resource", CHATGPT_RESOURCE),
         ];
-        let send = config.client.post(&config.token_url).form(&params).send();
+        let send = config
+            .client
+            .post(&config.token_url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .form(&params)
+            .send();
         let resp = unwrap_response(budget.wait(send).await, "token exchange failed").await?;
         let status = resp.status();
         if !status.is_success() {
@@ -437,7 +449,11 @@ impl OAuthProvider for OpenAiChatGptOAuthProvider {
                 ("refresh_token", cred.refresh.expose_secret()),
                 ("resource", CHATGPT_RESOURCE),
             ];
-            let send = client.post(&token_url).form(&params).send();
+            let send = client
+                .post(&token_url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .form(&params)
+                .send();
             let resp = unwrap_response(budget.wait(send).await, "token refresh failed").await?;
             let status = resp.status();
             if !status.is_success() {

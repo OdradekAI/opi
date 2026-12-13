@@ -61,6 +61,10 @@ async fn unmapped_stop_reason_fails_typed_with_raw_reason() {
         ),
         ("contentBlockStop", r#"{"contentBlockIndex":0}"#),
         ("messageStop", r#"{"stopReason":"content_filtered"}"#),
+        (
+            "metadata",
+            r#"{"usage":{"inputTokens":21,"outputTokens":5,"totalTokens":26}}"#,
+        ),
     ])
     .await
     .expect_err("unmapped stop reason fails typed");
@@ -70,6 +74,15 @@ async fn unmapped_stop_reason_fails_typed_with_raw_reason() {
         "raw reason must ride the typed failure: {detail}"
     );
     assert!(detail.contains("Provider stopped with"), "{detail}");
+    let ProviderError::StreamFailure(failure) = last else {
+        panic!("the failure must keep the provider partial")
+    };
+    assert_eq!(
+        failure.message().raw_stop_reason.as_deref(),
+        Some("content_filtered")
+    );
+    assert_eq!(failure.message().usage.input_tokens, 21);
+    assert_eq!(failure.message().usage.output_tokens, 5);
 }
 
 #[tokio::test]

@@ -129,6 +129,22 @@ pub enum AuthInvalidPolicy {
 }
 
 impl AuthInvalidPolicy {
+    /// Only Copilot OAuth grants have an opi-owned refresh lifecycle.
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-openai-responses"
+    ))]
+    pub(crate) fn for_copilot_source(self, provider_id: &str, auth: &ResolvedAuth) -> Self {
+        if provider_id == "github-copilot"
+            && !matches!(auth.provenance.source, AuthProvenanceSource::OAuth { .. })
+        {
+            Self::Static
+        } else {
+            self
+        }
+    }
+
     #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
     pub(crate) fn error(self, provider_id: &str) -> ProviderError {
         match self {
@@ -222,10 +238,8 @@ pub enum AuthProvenanceSource {
     /// A static credential baked into provider construction.
     #[default]
     Static,
-    /// A caller-supplied per-call credential that replaced every configured
-    /// source for one resolution (see
-    /// [`crate::Models::get_auth`] overrides). No
-    /// environment, store, or resolver access happened for that resolution.
+    /// A caller-supplied credential selected ahead of configured sources.
+    /// The credential method can still resolve scoped account or header values.
     Explicit,
     /// A credential read from a named environment variable. `name` is the
     /// variable name (e.g. `ANTHROPIC_API_KEY`), never its resolved value.

@@ -13,7 +13,7 @@ pub enum BuiltinEndpoint {
     AzureDeployment,
     /// Vertex: the base URL is templated on the configured location.
     VertexLocation,
-    /// Bedrock: the regional runtime endpoint derives from credentials.
+    /// Bedrock: the configured region takes priority over the catalog region.
     BedrockRegion,
     /// A dynamic provider whose models/endpoint the catalog store owns.
     Dynamic,
@@ -45,7 +45,7 @@ pub struct BuiltinProviderProfile {
     pub endpoint: BuiltinEndpoint,
 }
 
-/// The complete builtin profile table, sorted by canonical id (42 entries).
+/// The complete builtin profile table, sorted by canonical id.
 pub fn builtin_provider_profiles() -> &'static [BuiltinProviderProfile] {
     BUILTIN_PROVIDER_PROFILES
 }
@@ -348,7 +348,7 @@ static BUILTIN_PROVIDER_PROFILES: &[BuiltinProviderProfile] = &[
     },
     BuiltinProviderProfile {
         id: "openai-codex",
-        name: "OpenAI Codex (legacy)",
+        name: "OpenAI Codex",
         base_url: Some("https://chatgpt.com/backend-api"),
         api_key_env: None,
         auth_scheme: AuthScheme::Bearer,
@@ -385,7 +385,7 @@ static BUILTIN_PROVIDER_PROFILES: &[BuiltinProviderProfile] = &[
     BuiltinProviderProfile {
         id: "openrouter",
         name: "OpenRouter",
-        base_url: None,
+        base_url: Some("https://openrouter.ai/api/v1"),
         api_key_env: Some("OPENROUTER_API_KEY"),
         auth_scheme: AuthScheme::Bearer,
         oauth: true,
@@ -396,9 +396,9 @@ static BUILTIN_PROVIDER_PROFILES: &[BuiltinProviderProfile] = &[
     },
     BuiltinProviderProfile {
         id: "qwen-token-plan",
-        name: "Qwen Token Plan",
-        base_url: Some("https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"),
-        api_key_env: Some("QWEN_TOKEN_PLAN_API_KEY"),
+        name: "Qwen Token Plan Team",
+        base_url: Some("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"),
+        api_key_env: Some("QWEN_TOKEN_PLAN_TEAM_API_KEY"),
         auth_scheme: AuthScheme::Bearer,
         oauth: false,
         hides_classifiers_on_oauth: false,
@@ -408,9 +408,9 @@ static BUILTIN_PROVIDER_PROFILES: &[BuiltinProviderProfile] = &[
     },
     BuiltinProviderProfile {
         id: "qwen-token-plan-cn",
-        name: "Qwen Token Plan CN",
-        base_url: Some("https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"),
-        api_key_env: Some("QWEN_TOKEN_PLAN_CN_API_KEY"),
+        name: "Qwen Token Plan Team CN",
+        base_url: Some("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"),
+        api_key_env: Some("QWEN_TOKEN_PLAN_TEAM_CN_API_KEY"),
         auth_scheme: AuthScheme::Bearer,
         oauth: false,
         hides_classifiers_on_oauth: false,
@@ -421,8 +421,20 @@ static BUILTIN_PROVIDER_PROFILES: &[BuiltinProviderProfile] = &[
     BuiltinProviderProfile {
         id: "qwen-token-plan-individual",
         name: "Qwen Token Plan Individual",
-        base_url: Some("https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"),
-        api_key_env: Some("QWEN_TOKEN_PLAN_API_KEY"),
+        base_url: Some("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"),
+        api_key_env: Some("QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY"),
+        auth_scheme: AuthScheme::Bearer,
+        oauth: false,
+        hides_classifiers_on_oauth: false,
+        classifier_only: false,
+        credential_label: None,
+        endpoint: BuiltinEndpoint::ProviderBaseUrl,
+    },
+    BuiltinProviderProfile {
+        id: "qwen-token-plan-individual-cn",
+        name: "Qwen Token Plan Individual CN",
+        base_url: Some("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"),
+        api_key_env: Some("QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY"),
         auth_scheme: AuthScheme::Bearer,
         oauth: false,
         hides_classifiers_on_oauth: false,

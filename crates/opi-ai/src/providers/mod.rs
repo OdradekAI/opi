@@ -1,7 +1,8 @@
 //! The builtin provider profile table.
 //!
-//! The 42 profiles describe canonical IDs, display names, endpoints,
-//! credential sources and supported auth schemes. With the `builtins`
+//! The profiles describe canonical IDs, display names, endpoints,
+//! credential sources and supported auth schemes. They are available without
+//! a transport. With the `builtins`
 //! feature, `providers::collection` combines this table and the bundled
 //! catalog with the wire adapters. The coding agent maps legacy provider
 //! IDs to canonical IDs at its configuration boundary.
@@ -23,6 +24,7 @@ pub mod bedrock;
 pub mod collection;
 #[cfg(feature = "provider-gemini")]
 pub mod gemini;
+#[cfg(feature = "provider-protocol-common")]
 pub mod mapped;
 #[cfg(feature = "provider-mistral")]
 pub mod mistral;

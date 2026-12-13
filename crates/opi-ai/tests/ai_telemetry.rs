@@ -464,33 +464,21 @@ async fn deferred_fetch_auto_records_ai_poll() {
 
     let handle = backend.submit(text_response("deferred result"), 0, None);
     let message = models
-        .fetch_deferred(
+        .stream_deferred(
             &handle,
             DeferredFetchCall {
                 telemetry_context: Some(telemetry_context),
                 ..Default::default()
             },
         )
+        .result_after_cleanup()
         .await
         .expect("deferred fetch succeeds");
     assert_eq!(message.stop_reason, StopReason::Stop);
 
-    let streamed = models
-        .stream_deferred(
-            &handle,
-            DeferredFetchCall {
-                telemetry_context: Some(recorder.context()),
-                ..Default::default()
-            },
-        )
-        .result()
-        .await
-        .expect("deferred ChatStream succeeds");
-    assert_eq!(streamed.stop_reason, StopReason::Stop);
-
     let spans = recorder.spans();
-    assert_eq!(spans.len(), 2);
-    assert!(spans.iter().all(|span| span.name == "pi.ai.poll"));
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].name, "pi.ai.poll");
     assert_eq!(
         spans[0].attributes.get("provider"),
         Some(&AttributeValue::String("probe".into()))
@@ -821,7 +809,7 @@ fn records_request_events_and_result_after_the_terminal_payload() {
         AssistantStreamEvent::ToolCallDelta {
             content_index: 1,
             delta: "😀".into(),
-            partial: partial.clone(),
+            partial: partial.clone().into(),
         },
         AssistantStreamEvent::ToolCallEnd {
             content_index: 1,
@@ -829,6 +817,7 @@ fn records_request_events_and_result_after_the_terminal_payload() {
                 id: "call-1".into(),
                 name: "sample".into(),
                 arguments: "{}".into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },

@@ -141,15 +141,6 @@ impl Diagnostic {
         self
     }
 
-    /// Return the details redacted for the given mode, or `None` if unset.
-    ///
-    /// This helper preserves the legacy internal behavior: it only touches
-    /// `details`. Use [`Self::redacted_payload`] before exposing diagnostics
-    /// outside the runtime.
-    pub fn redacted_details(&self, mode: RedactionMode) -> Option<serde_json::Value> {
-        self.details.as_ref().map(|value| redact(value, mode))
-    }
-
     /// Return a public diagnostic payload with all dynamic fields redacted.
     pub fn redacted_payload(&self, mode: RedactionMode) -> DiagnosticPayload {
         DiagnosticPayload {
@@ -157,7 +148,7 @@ impl Diagnostic {
             code: self.code.to_owned(),
             source: self.source.to_owned(),
             message: redact_text(&self.message, mode),
-            details: self.redacted_details(mode),
+            details: self.details.as_ref().map(|value| redact(value, mode)),
             action: self.action.as_ref().map(|action| redact_text(action, mode)),
         }
     }
@@ -246,6 +237,7 @@ pub mod code {
     pub const CODE_PROVIDER_ERROR: &str = "provider_error";
     pub const CODE_TOOL_FAILED: &str = "tool_failed";
     pub const CODE_HOOK_FAILED: &str = "hook_failed";
+    pub const CODE_INVALID_CONTINUATION: &str = "invalid_continuation";
     pub const CODE_AGENT_CANCELLED: &str = "agent_cancelled";
     pub const CODE_AGENT_MAX_TURNS_EXCEEDED: &str = "agent_max_turns_exceeded";
     // Runtime emission codes (agent loop).
@@ -528,6 +520,8 @@ static ABSOLUTE_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("absolute path redaction regex must compile")
 });
 
+static DEFAULT_SECRET_REDACTOR: LazyLock<SecretRedactor> = LazyLock::new(SecretRedactor::default);
+
 /// Redact a structured JSON value for the given mode.
 ///
 /// Both modes scrub known secrets via [`SecretRedactor`] (API keys, bearer
@@ -536,12 +530,9 @@ static ABSOLUTE_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// [`RedactionMode::Summary`] additionally redacts any string value that looks
 /// like an absolute path.
 pub fn redact(value: &serde_json::Value, mode: RedactionMode) -> serde_json::Value {
-    let scrubbed = SecretRedactor::default().redact(value);
-    let structurally_scrubbed = redact_structural_sensitive_fields(&scrubbed);
-    match mode {
-        RedactionMode::Summary => redact_summary_paths(&structurally_scrubbed),
-        RedactionMode::Verbose => structurally_scrubbed,
-    }
+    let mut value = value.clone();
+    redact_in_place(&mut value, mode);
+    value
 }
 
 /// Redact a value for public event/session boundaries.
@@ -553,63 +544,73 @@ pub fn redact_public_value(value: &serde_json::Value) -> serde_json::Value {
     redact(value, RedactionMode::Summary)
 }
 
+/// Scrub an owned public value without copying its parsed strings and containers.
+pub(crate) fn redact_public_value_in_place(value: &mut serde_json::Value) {
+    redact_in_place(value, RedactionMode::Summary);
+}
+
+pub(crate) fn should_redact_public_field(key: &str, text: &str) -> bool {
+    is_sensitive_key(key) || should_redact_text(text, RedactionMode::Summary)
+}
+
+/// The built-in value and path patterns cannot span an ASCII space or
+/// newline. Keep the separator itself for drive paths with a leading boundary.
+pub(crate) fn redact_growing_string(key: &str, text: &str, unchanged: usize) -> Option<String> {
+    let sensitive = if unchanged == 0 {
+        should_redact_public_field(key, text)
+    } else {
+        let start = text[..unchanged].rfind([' ', '\n']).unwrap_or(0);
+        should_redact_text(&text[start..], RedactionMode::Summary)
+    };
+    sensitive.then(|| REDACTED.to_owned())
+}
+
 /// Redact a single string using the same policy as structured details.
 pub fn redact_text(text: &str, mode: RedactionMode) -> String {
-    match redact(&serde_json::Value::String(text.to_owned()), mode) {
-        serde_json::Value::String(redacted) => redacted,
-        _ => REDACTED.to_owned(),
+    if should_redact_text(text, mode) {
+        REDACTED
+    } else {
+        text
     }
+    .to_owned()
 }
 
-fn redact_structural_sensitive_fields(value: &serde_json::Value) -> serde_json::Value {
+fn redact_in_place(value: &mut serde_json::Value, mode: RedactionMode) {
     match value {
         serde_json::Value::Object(map) => {
-            let mut out = serde_json::Map::with_capacity(map.len());
-            for (key, value) in map {
-                let redacted = if is_content_sensitive_key(key) {
-                    serde_json::Value::String(REDACTED.to_owned())
+            for (key, value) in map.iter_mut() {
+                if is_sensitive_key(key) {
+                    *value = serde_json::Value::String(REDACTED.to_owned());
                 } else {
-                    redact_structural_sensitive_fields(value)
-                };
-                out.insert(key.clone(), redacted);
+                    redact_in_place(value, mode);
+                }
             }
-            serde_json::Value::Object(out)
         }
-        serde_json::Value::Array(items) => serde_json::Value::Array(
-            items
-                .iter()
-                .map(redact_structural_sensitive_fields)
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
-fn redact_summary_paths(value: &serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Object(map) => serde_json::Value::Object(
-            map.iter()
-                .map(|(key, value)| (key.clone(), redact_summary_paths(value)))
-                .collect(),
-        ),
         serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(redact_summary_paths).collect())
-        }
-        serde_json::Value::String(s) => {
-            if ABSOLUTE_PATH_RE.is_match(s) {
-                serde_json::Value::String(REDACTED.to_owned())
-            } else {
-                serde_json::Value::String(s.clone())
+            for item in items {
+                redact_in_place(item, mode);
             }
         }
-        other => other.clone(),
+        serde_json::Value::String(text) if should_redact_text(text, mode) => {
+            *value = serde_json::Value::String(REDACTED.to_owned());
+        }
+        _ => {}
     }
 }
 
-fn is_content_sensitive_key(key: &str) -> bool {
+fn should_redact_text(text: &str, mode: RedactionMode) -> bool {
+    // Each path pattern needs a slash, a drive separator, or a UNC prefix.
+    DEFAULT_SECRET_REDACTOR.matches_value_pattern(text)
+        || (matches!(mode, RedactionMode::Summary)
+            && (text.contains('/') || text.contains(":\\") || text.contains(r"\\"))
+            && ABSOLUTE_PATH_RE.is_match(text))
+}
+
+fn is_sensitive_key(key: &str) -> bool {
     CONTENT_SENSITIVE_KEYS
         .iter()
         .any(|sensitive| sensitive.eq_ignore_ascii_case(key))
+        || DEFAULT_SECRET_REDACTOR.is_sensitive_field(key)
 }
 
 /// Resolve a tool-owned diagnostic code string (carried on a
@@ -891,6 +892,12 @@ impl From<&crate::loop_types::AgentError> for Diagnostic {
                 "hook failed",
             )
             .details(serde_json::json!({ "hook_error": message })),
+            AgentError::InvalidContinuation(reason) => Diagnostic::new(
+                Severity::Error,
+                code::CODE_INVALID_CONTINUATION,
+                SOURCE_AGENT,
+                reason.to_string(),
+            ),
             AgentError::Cancelled => Diagnostic::new(
                 Severity::Info,
                 code::CODE_AGENT_CANCELLED,
@@ -1076,10 +1083,11 @@ mod tests {
 
     #[test]
     fn content_sensitive_keys_match_case_insensitively() {
-        assert!(is_content_sensitive_key("prompt"));
-        assert!(is_content_sensitive_key("TOOL_OUTPUT"));
-        assert!(is_content_sensitive_key("Env"));
-        assert!(!is_content_sensitive_key("endpoint"));
+        assert!(is_sensitive_key("prompt"));
+        assert!(is_sensitive_key("TOOL_OUTPUT"));
+        assert!(is_sensitive_key("Env"));
+        assert!(is_sensitive_key("API_KEY"));
+        assert!(!is_sensitive_key("endpoint"));
     }
 
     #[test]

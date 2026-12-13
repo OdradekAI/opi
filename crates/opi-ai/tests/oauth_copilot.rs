@@ -27,6 +27,8 @@ mod oauth_fixtures;
 #[path = "support/tls_fixtures.rs"]
 #[allow(dead_code)]
 mod oauth_tls_fixtures;
+#[path = "oauth_copilot/paired_catalog.rs"]
+mod paired_catalog;
 
 use oauth_assembly::{
     assert_oauth_identity, oauth_assembly_request, register_oauth_assembly_route,
@@ -744,6 +746,7 @@ async fn copilot_refresh_reexchanges_rediscovers_and_never_enables_policy() {
         scopes: None,
         enterprise_domain: Some("ghe.test".to_owned()),
         available_model_ids: Some(vec!["stale-model".to_owned()]),
+        available_classifier_model_ids: None,
     };
 
     let refreshed = OAuthProvider::refresh(&flow, &cred).await.expect("refresh");
@@ -806,6 +809,7 @@ async fn copilot_refresh_401_is_credential_revoked() {
         scopes: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
     };
 
     let error = OAuthProvider::refresh(&flow, &cred)
@@ -825,7 +829,7 @@ fn copilot_normalize_domain_variants() {
         Some("company.ghe.com".to_owned())
     );
     assert_eq!(
-        copilot::normalize_enterprise_domain("  https://company.ghe.com/orgs/acme  "),
+        copilot::normalize_enterprise_domain("  HTTPS://Company.Ghe.COM/orgs/acme  "),
         Some("company.ghe.com".to_owned())
     );
     assert_eq!(

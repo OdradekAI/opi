@@ -515,11 +515,6 @@ mod anthropic_strict_wire_tests {
         let provider = strict_capable_provider(None, true);
         let unconvertible = serde_json::json!({
             "type": "object",
-            "properties": {"path": {"type": "string", "minLength": 1}}
-        });
-        let _ = unconvertible;
-        let unconvertible = serde_json::json!({
-            "type": "object",
             "properties": {"n": {"type": "integer", "minimum": 1}}
         });
         let tool = tool_def_in_body(
@@ -532,11 +527,13 @@ mod anthropic_strict_wire_tests {
             0,
         );
         assert!(tool.get("strict").is_none());
-        assert_eq!(tool["input_schema"], unconvertible);
+        let mut projected = unconvertible;
+        projected["required"] = serde_json::json!([]);
+        assert_eq!(tool["input_schema"], projected);
     }
 
     #[test]
-    fn malformed_required_prefer_preserves_raw_schema_on_the_wire() {
+    fn malformed_required_prefer_uses_anthropic_object_projection() {
         let provider = strict_capable_provider(None, true);
         for required in [
             serde_json::Value::Null,
@@ -560,6 +557,12 @@ mod anthropic_strict_wire_tests {
                 let canonical = request.context.clone();
                 let body = provider.build_request_body(&request).unwrap();
                 assert!(body["tools"][0].get("strict").is_none());
+                if schema["properties"].is_null() {
+                    schema["properties"] = serde_json::json!({});
+                }
+                if schema["required"].is_null() {
+                    schema["required"] = serde_json::json!([]);
+                }
                 assert_eq!(body["tools"][0]["input_schema"], schema);
                 assert_eq!(request.context, canonical);
             }
@@ -930,7 +933,7 @@ mod anthropic_strict_variant_tests {
         assert_eq!(sent[0].headers["x-api-key"], sent[1].headers["x-api-key"]);
         assert_eq!(payload_calls.load(Ordering::SeqCst), 2);
         assert_eq!(header_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(*responses.lock().unwrap(), vec![200]);
+        assert_eq!(*responses.lock().unwrap(), vec![400, 200]);
         assert_eq!(
             message
                 .diagnostics
@@ -1176,8 +1179,8 @@ mod anthropic_strict_variant_tests {
         );
         assert_eq!(
             *response_statuses.lock().unwrap(),
-            vec![200],
-            "onResponse fires only on the successfully acquired response"
+            vec![400, 200],
+            "the strict rejection is observed before the fallback response"
         );
         assert_eq!(
             message
@@ -1280,16 +1283,64 @@ mod anthropic_strict_variant_tests {
             .await
             .expect_err("first variant fails");
         assert!(call.strict_variant_admission().is_some());
-        ChatStream::new(call.start_attempt().expect("variant dispatch"))
+        let failure = ChatStream::new(call.start_attempt().expect("variant dispatch"))
             .result()
             .await
             .expect_err("the rebuilt variant surfaces the second 400");
+        assert_eq!(failure.message().diagnostics.len(), 1);
+        assert_eq!(
+            failure.message().diagnostics[0].kind,
+            "anthropic_strict_tools_fallback"
+        );
         assert!(
             call.strict_variant_admission().is_none(),
             "at most one downgrade variant exists"
         );
         let sent = server.received_requests().await.unwrap();
         assert_eq!(sent.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn strict_rebuild_callback_failure_has_no_reported_response_model() {
+        let server = MockServer::start().await;
+        let models = strict_variant_setup(&server, 400, strict_limits_400()).await;
+        let payloads = Arc::new(AtomicUsize::new(0));
+        let callbacks = RequestCallbacks::new().with_on_payload(Arc::new({
+            let payloads = payloads.clone();
+            move |_| {
+                if payloads.fetch_add(1, Ordering::SeqCst) == 1 {
+                    Err(opi_ai::callbacks::CallbackError::new(
+                        "reject the rebuilt payload",
+                    ))
+                } else {
+                    Ok(None)
+                }
+            }
+        }));
+        let failure = models
+            .complete_simple(
+                opi_ai::ChatModelRecord::new(
+                    "test",
+                    models.get_model("test", "strict-model").unwrap(),
+                ),
+                variant_request(
+                    vec![strict_tool("prefer-tool", StrictPreference::Prefer)],
+                    callbacks,
+                ),
+                Default::default(),
+            )
+            .await
+            .expect_err("the rebuilt payload is rejected before the next send");
+        assert!(matches!(failure.cause(), ProviderError::CallbackPhase(_)));
+        assert_eq!(payloads.load(Ordering::SeqCst), 2);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(failure.message().model, "strict-model");
+        assert_eq!(failure.message().response_model.as_deref(), Some(""));
+        assert_eq!(failure.message().diagnostics.len(), 1);
+        assert_eq!(
+            failure.message().diagnostics[0].kind,
+            "anthropic_strict_tools_fallback"
+        );
     }
 
     #[tokio::test]

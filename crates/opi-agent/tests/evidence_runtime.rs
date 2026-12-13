@@ -35,9 +35,7 @@ use opi_agent::evidence::{
     RouteSelection, RuntimeInputBinding, SessionBinding, TerminalOutcome, UnknownReason,
     UsageFacts, UserPolicyFacts,
 };
-use opi_agent::hooks::{
-    AgentHooks, BeforeToolCallContext, BeforeToolCallResult, ShouldStopAfterTurnContext,
-};
+use opi_agent::hooks::{AgentHooks, BeforeToolCallContext, BeforeToolCallResult};
 use opi_agent::loop_types::{AgentError, AgentLoopConfig, InferenceConfig};
 use opi_agent::message::AgentMessage;
 use opi_agent::tool::{ExecutionMode, Tool, ToolError, ToolResult};
@@ -580,6 +578,7 @@ fn two_tool_response() -> Vec<AssistantStreamEvent> {
             id: "c1".into(),
             name: "first".into(),
             arguments: "{}".into(),
+            namespace: None,
             arguments_error: None,
             signature: None,
         },
@@ -587,6 +586,7 @@ fn two_tool_response() -> Vec<AssistantStreamEvent> {
             id: "c2".into(),
             name: "second".into(),
             arguments: "{}".into(),
+            namespace: None,
             arguments_error: None,
             signature: None,
         },
@@ -629,12 +629,6 @@ impl AgentHooks for TestHooks {
                 _ => None,
             })
             .collect())
-    }
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
-        Box::pin(async { false })
     }
     fn before_tool_call(
         &self,
@@ -861,6 +855,37 @@ async fn provider_turn_emits_correlated_provider_record() {
     assert!(
         records.windows(2).all(|w| w[0].sequence < w[1].sequence),
         "sequence is strictly monotonic"
+    );
+}
+
+#[tokio::test]
+async fn failed_call_reports_requested_identity_without_claiming_an_actual_route() {
+    let sink = Arc::new(InMemoryEvidenceSink::new());
+    let mut agent = make_agent(
+        vec![MockResponse::Error(ProviderError::Timeout)],
+        Vec::new(),
+        None,
+        None,
+        sink.clone(),
+    );
+    let run = agent.prompt("go").await;
+    assert!(run.error().is_some());
+    let Some(AgentMessage::Llm(Message::Assistant(failed))) = run.messages().last() else {
+        panic!("the returned transcript includes the failed turn");
+    };
+    assert_eq!((&*failed.provider, &*failed.model), ("mock", "mock-model"));
+    assert_eq!(failed.stop_reason, StopReason::Error);
+    let records = sink.records();
+    let actual_routes: Vec<_> = records
+        .iter()
+        .filter_map(|record| match &record.payload {
+            EvidencePayload::Provider(facts) => Some(facts.route.actual()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        actual_routes,
+        [&ActualRoute::unknown(UnknownReason::NotReported); 2],
     );
 }
 

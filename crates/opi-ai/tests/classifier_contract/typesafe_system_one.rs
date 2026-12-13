@@ -311,7 +311,7 @@ async fn classify_maps_bool_to_noul_and_parses_all_answer_types() {
     );
     assert_eq!(body["questions"]["satisfaction"]["type"], "score");
     assert_eq!(
-        body["questions"]["satisfaction"]["levels"],
+        body["questions"]["satisfaction"]["criteria"],
         serde_json::json!(["low", "neutral", "high"])
     );
     assert_eq!(body["questions"]["approved"]["type"], "noul");
@@ -464,8 +464,10 @@ async fn classify_missing_answer_is_error_but_keeps_billed_usage() {
     Mock::given(method("POST"))
         .and(path("/systemone"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "system-one-billed",
             "answers": { "approved": { "type": "noul", "noul": 0.95 } },
-            "usage": { "input_tokens": 10, "output_tokens": 2 }
+            "usage": { "input_tokens": 10, "output_tokens": 2,
+                "input_tokens_details": {"cached_tokens": 4, "cache_write_tokens": 3} }
         })))
         .expect(1)
         .mount(&server)
@@ -490,8 +492,12 @@ async fn classify_missing_answer_is_error_but_keeps_billed_usage() {
     );
     // The request was billed, so its usage survives the parsing failure.
     let usage = result.usage.expect("usage retained");
-    assert_eq!(usage.input_tokens, 10);
+    assert_eq!(result.response_id.as_deref(), Some("system-one-billed"));
+    assert_eq!(usage.input_tokens, 3);
     assert_eq!(usage.output_tokens, 2);
+    assert_eq!(usage.cache_read_tokens, 4);
+    assert_eq!(usage.cache_write_tokens, 3);
+    assert_eq!(usage.total_tokens, Some(12));
     assert!(result.error.is_some());
 }
 

@@ -13,21 +13,20 @@
 pub mod env;
 pub mod headers;
 
-#[cfg(any(
-    feature = "provider-anthropic",
-    feature = "provider-openai-chat",
-    feature = "provider-openai-responses"
-))]
-pub(super) mod copilot_headers;
-
-#[cfg(feature = "provider-protocol-common")]
+#[cfg(any(feature = "provider-protocol-common", feature = "http-transport"))]
 pub(crate) mod endpoint;
 
-#[cfg(feature = "provider-protocol-common")]
+#[cfg(any(feature = "provider-protocol-common", feature = "http-transport"))]
 pub(crate) mod text_decode;
+
+#[cfg(any(feature = "provider-mistral", feature = "provider-pi-messages"))]
+pub(crate) mod sse;
+
+#[cfg(feature = "http-transport")]
+pub(crate) mod pi_transcript;
 
 #[cfg(feature = "provider-openai-responses-shared")]
 pub(crate) mod openai_responses;
 
-#[cfg(feature = "provider-openrouter-usage")]
+#[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
 pub(crate) mod openrouter_usage;

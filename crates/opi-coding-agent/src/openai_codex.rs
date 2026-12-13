@@ -1,5 +1,7 @@
 //! OpenAI Codex catalog projection for the coding agent.
 
+pub(crate) const PROVIDER_ID: &str = "openai-codex";
+
 use opi_ai::ModelInfo;
 use opi_ai::catalog::{Catalog, CatalogModel, CatalogOperation};
 

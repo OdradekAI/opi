@@ -326,6 +326,45 @@ async fn adapter_skips_hook_not_in_capabilities() {
     );
 }
 
+#[tokio::test]
+async fn adapter_acknowledges_session_shutdown_without_vetoing_it() {
+    use opi_agent::extension::{SessionShutdownEvent, SessionShutdownReason};
+
+    let directory = tempfile::tempdir().unwrap();
+    let trace = directory.path().join("shutdown.jsonl");
+    let mut config = config_for_mode("session_shutdown");
+    config.env.push((
+        "OPI_ADAPTER_SESSION_SHUTDOWN_TRACE".into(),
+        trace.to_str().unwrap().into(),
+    ));
+    let host = Arc::new(
+        AdapterHost::start("shutdown", config, Duration::from_secs(5))
+            .await
+            .unwrap(),
+    );
+    let adapter = ProcessAdapter::from_host("shutdown", host.clone(), host.capabilities().clone());
+    let outgoing = directory.path().join("outgoing.jsonl");
+    let incoming = directory.path().join("incoming.jsonl");
+    let event = SessionShutdownEvent::new(
+        SessionShutdownReason::Fork,
+        Some(("fixture-outgoing".into(), outgoing.clone())),
+        Some(incoming.clone()),
+    );
+
+    adapter.on_session_shutdown(&event).await.unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(trace).unwrap()).unwrap();
+    assert_eq!(
+        payload,
+        serde_json::json!({
+            "reason": "fork",
+            "session_id": "fixture-outgoing",
+            "session_file": outgoing,
+            "target_session_file": incoming,
+        })
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 10. Event forwarding
 // ---------------------------------------------------------------------------

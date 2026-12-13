@@ -205,7 +205,10 @@ async fn gemini_text_streaming_produces_start_delta_done() {
         .count();
 
     assert_eq!(starts, 1, "should have exactly one Start");
-    assert_eq!(deltas, 1, "should have exactly one TextDelta");
+    assert_eq!(
+        deltas, 2,
+        "includes the empty text part from the terminal frame"
+    );
     assert_eq!(dones, 1, "should have exactly one Done");
 }
 
@@ -386,7 +389,14 @@ async fn gemini_multiple_text_deltas() {
         .iter()
         .filter(|e| matches!(e, AssistantStreamEvent::TextDelta { .. }))
         .collect();
-    assert_eq!(deltas.len(), 3, "should have three TextDelta events");
+    assert_eq!(
+        deltas.len(),
+        4,
+        "includes the terminal frame's empty text part"
+    );
+    assert!(
+        matches!(deltas.last(), Some(AssistantStreamEvent::TextDelta { delta, .. }) if delta.is_empty())
+    );
 
     // Verify accumulated text in the Done message
     let done_text = events
@@ -466,7 +476,10 @@ async fn gemini_handles_crlf_line_endings() {
         .filter(|e| matches!(e, AssistantStreamEvent::Done { .. }))
         .count();
 
-    assert_eq!(deltas, 1, "should have one TextDelta");
+    assert_eq!(
+        deltas, 2,
+        "includes the empty text part from the terminal frame"
+    );
     assert_eq!(dones, 1, "should have one Done");
 }
 

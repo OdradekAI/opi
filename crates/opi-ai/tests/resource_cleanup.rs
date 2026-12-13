@@ -818,6 +818,119 @@ async fn unconsumed_call_retains_only_its_selected_namespace_until_execution_end
     assert_eq!(Arc::strong_count(&selected), 1);
 }
 
+struct RetiredNamespace {
+    marker: Arc<()>,
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+impl opi_ai::codex_resources::SessionResourceOwner for RetiredNamespace {
+    fn new_namespace(&self) -> Arc<dyn opi_ai::codex_resources::SessionResourceOwner> {
+        Arc::new(Self {
+            marker: self.marker.clone(),
+            gate: self.gate.clone(),
+        })
+    }
+
+    fn cleanup_session_resources(&self, _: Option<&str>) -> opi_ai::codex_resources::CleanupHandle {
+        let gate = self.gate.clone();
+        opi_ai::codex_resources::CleanupHandle::from_future(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
+            Ok(Default::default())
+        })
+    }
+}
+
+impl opi_ai::Provider for RetiredNamespace {
+    fn id(&self) -> &str {
+        "retired-external"
+    }
+
+    fn models(&self) -> &[ModelInfo] {
+        &[]
+    }
+
+    fn stream_prepared(&self, _: Request, _: ResolvedAuth) -> opi_ai::provider::EventStream {
+        Box::pin(futures_util::stream::empty())
+    }
+
+    fn session_resources(&self) -> Option<&dyn opi_ai::codex_resources::SessionResourceOwner> {
+        Some(self)
+    }
+}
+
+fn register_retirement_probe(
+    models: &mut Models,
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+) -> std::sync::Weak<()> {
+    let marker = Arc::new(());
+    let witness = Arc::downgrade(&marker);
+    models
+        .register_route(
+            Box::new(RetiredNamespace { marker, gate }),
+            Arc::new(Resolver {
+                gate: None,
+                entered: Arc::default(),
+            }),
+            opi_ai::AuthProvenanceSource::Static,
+            Default::default(),
+        )
+        .unwrap();
+    witness
+}
+
+#[tokio::test]
+async fn repeated_external_registrations_release_on_full_acknowledgment() {
+    let mut models = Models::new();
+    for _ in 0..10 {
+        let witnesses = (0..1_000)
+            .map(|_| register_retirement_probe(&mut models, None))
+            .collect::<Vec<_>>();
+        models.delete_provider("retired-external");
+        models
+            .cleanup_session_resources(Some("only-this-session"))
+            .await
+            .unwrap();
+        assert_eq!(
+            witnesses
+                .iter()
+                .filter(|witness| witness.strong_count() != 0)
+                .count(),
+            1_000
+        );
+        models.cleanup_session_resources(None).await.unwrap();
+        assert!(witnesses.iter().all(|witness| witness.strong_count() == 0));
+    }
+}
+
+#[tokio::test]
+async fn retired_namespace_outlives_an_older_or_abandoned_cleanup() {
+    let mut models = Models::new();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let first = register_retirement_probe(&mut models, Some(gate.clone()));
+    models.delete_provider("retired-external");
+    let mut cleanup = Box::pin(models.cleanup_session_resources(None));
+    assert!(poll!(cleanup.as_mut()).is_pending());
+    let second = register_retirement_probe(&mut models, None);
+    models.delete_provider("retired-external");
+    drop(cleanup);
+    assert_eq!(first.strong_count(), 1);
+    assert_eq!(second.strong_count(), 1);
+
+    let mut retry = Box::pin(models.cleanup_session_resources(None));
+    assert!(poll!(retry.as_mut()).is_pending());
+    let later = register_retirement_probe(&mut models, None);
+    models.delete_provider("retired-external");
+    gate.add_permits(1);
+    retry.await.unwrap();
+    assert_eq!(first.strong_count(), 0);
+    assert_eq!(second.strong_count(), 0);
+    assert_eq!(later.strong_count(), 1);
+    models.cleanup_session_resources(None).await.unwrap();
+    assert_eq!(later.strong_count(), 0);
+}
+
 fn accepted_failure_cause<'a>(
     error: &'a opi_ai::provider::ProviderError,
     request: &opi_ai::provider::Request,

@@ -26,7 +26,7 @@ use super::fixtures::{
 fn openai_responses_sse() -> String {
     concat!(
         "event: response.created\n",
-        r#"data: {"type":"response.created","response":{"id":"resp_1","status":"in_progress","model":"gpt-4","output":[]}}"#, "\n\n",
+        r#"data: {"type":"response.created","response":{"id":"resp_1","status":"in_progress","model":"gpt-4o-mini","output":[]}}"#, "\n\n",
         "event: response.output_item.added\n",
         r#"data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","status":"in_progress","role":"assistant","content":[]}}"#, "\n\n",
         "event: response.content_part.added\n",
@@ -38,7 +38,7 @@ fn openai_responses_sse() -> String {
         "event: response.output_item.done\n",
         r#"data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hi there"}]}}"#, "\n\n",
         "event: response.completed\n",
-        r#"data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","model":"gpt-4","output":[{"type":"message","content":[{"type":"output_text","text":"Hi there"}]}],"usage":{"input_tokens":10,"output_tokens":5}}}"#, "\n\n",
+        r#"data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","model":"gpt-4o-mini","output":[{"type":"message","content":[{"type":"output_text","text":"Hi there"}]}],"usage":{"input_tokens":10,"output_tokens":5}}}"#, "\n\n",
     )
     .into()
 }
@@ -209,7 +209,9 @@ async fn assembled_matrix_drives_all_ten_published_chat_wires_through_one_instan
         .await;
     let vertex_peer = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(wiremock::matchers::path_regex("^/(v1/)?projects/"))
+        .and(path(
+            "/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent",
+        ))
         .respond_with(sse_template(google_candidates_sse()))
         .expect(1)
         .mount(&vertex_peer)
@@ -323,8 +325,8 @@ async fn assembled_matrix_drives_all_ten_published_chat_wires_through_one_instan
         .expect("builtin registration");
     assert_eq!(
         report.registered.len() + report.skipped.len(),
-        42,
-        "all 42 published provider profiles are accounted for on the assembled instance: {:?}",
+        43,
+        "all 43 published provider profiles are accounted for on the assembled instance: {:?}",
         report.skipped
     );
     assert!(
@@ -396,9 +398,9 @@ async fn assembled_matrix_drives_all_ten_published_chat_wires_through_one_instan
     // complete catalog records and the neutral entry.
     let matrix: [(&str, &str, &str); 10] = [
         ("anthropic", "claude-sonnet-4-5-20250514", "Hello world"),
-        ("openai", "gpt-4", "Hi there"),
+        ("openai", "gpt-4o-mini", "Hi there"),
         ("openrouter", "openai/gpt-4o", "Hello world"),
-        ("azure", "gpt-4", "Hi there"),
+        ("azure", "gpt-4o-mini", "Hi there"),
         ("google", "gemini-2.5-flash", "Hello"),
         ("google-vertex", "gemini-2.5-flash", "Hello"),
         ("mistral", "codestral-2508", "Hi there"),

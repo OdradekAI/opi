@@ -38,23 +38,34 @@ impl Drop for NativeKeyringGuard {
         let mut state = lock_install_state();
         debug_assert!(state.leases > 0, "native keyring lease underflow");
         state.leases -= 1;
-        if state.leases == 0 {
-            let still_owned = state
-                .store
-                .as_ref()
-                .zip(keyring_core::get_default_store())
-                .is_some_and(|(installed, current)| installed.id() == current.id());
-            if still_owned {
-                if let Some(prior) = state.prior_store.take() {
-                    keyring_core::set_default_store(prior);
-                } else {
-                    keyring_core::unset_default_store();
-                }
-            }
-            state.store = None;
-            state.prior_store = None;
-        }
         self.leased = false;
+        if state.leases != 0 {
+            return;
+        }
+        let still_owned = state
+            .store
+            .as_ref()
+            .zip(keyring_core::get_default_store())
+            .is_some_and(|(installed, current)| installed.id() == current.id());
+        if still_owned {
+            if let Some(prior) = state.prior_store.take() {
+                keyring_core::set_default_store(prior);
+            } else {
+                keyring_core::unset_default_store();
+            }
+        }
+        let retired = (state.store.take(), state.prior_store.take());
+        drop(state);
+        // The Linux store closes blocking D-Bus proxies in Drop. Finish
+        // that work outside Tokio and after releasing the install mutex.
+        #[cfg(target_os = "linux")]
+        if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::spawn(move || drop(retired))
+                .join()
+                .expect("native credential store teardown");
+            return;
+        }
+        drop(retired);
     }
 }
 
@@ -221,6 +232,11 @@ mod tests {
             ("macos", "permission denied", false),
             ("linux", "org.freedesktop.DBus.Error.ServiceUnknown", true),
             ("linux", "connection refused", true),
+            (
+                "linux",
+                "Platform failure: no secret service provider or dbus session found",
+                true,
+            ),
             ("linux", "credential store locked", false),
             ("linux", "permission denied", false),
         ] {

@@ -1,0 +1,1079 @@
+{
+  "providers": {
+    "anthropic": {"api": "anthropic-messages", "model": "claude-haiku-4-5", "stream": "anthropic"},
+    "chat": {"api": "openai-completions", "model": "gpt-4o", "stream": "chat"},
+    "responses": {"api": "openai-responses", "model": "gpt-4o", "stream": "responses"},
+    "azure": {"api": "azure-openai-responses", "model": "gpt-4o", "stream": "responses"},
+    "gemini": {"api": "google-generative-ai", "model": "gemini-2.5-flash", "stream": "google"},
+    "vertex": {"api": "google-vertex", "model": "gemini-2.5-flash", "stream": "google"},
+    "bedrock": {"api": "bedrock-converse-stream", "model": "fixture.model-1", "prefixModel": "arn:aws:bedrock:us-west-2:123456789012:inference-profile/fixture:1", "stream": "bedrock"}
+  },
+  "openCodeChat": {
+    "models": {
+      "anthropic": {"opencode": "claude-haiku-4-5", "opencode-go": "minimax-m3"},
+      "chat": {"opencode": "beam-free", "opencode-go": "beam-free"},
+      "gemini": {"opencode": "gemini-3.5-flash", "opencode-go": "gemini-4-argon"}
+    },
+    "builtinCases": {
+      "default": {
+        "entry": "models-simple", "sessionId": "conversation", "transformInput": true,
+        "transformExpected": {"x-opencode-session": "conversation"}, "opencodeSessionHeader": "conversation"
+      },
+      "model": {
+        "entry": "models-simple", "sessionId": "conversation", "transformInput": true,
+        "modelHeaders": {"X-OpenCode-Session": "model"},
+        "transformExpected": {"X-OpenCode-Session": "model"}, "opencodeSessionHeader": "model"
+      },
+      "model_null": {
+        "entry": "models-simple", "sessionId": "conversation", "transformInput": true,
+        "modelHeaders": {"X-OpenCode-Session": null},
+        "transformExpected": {"X-OpenCode-Session": null}, "opencodeSessionHeader": null
+      },
+      "call": {
+        "entry": "models-simple", "sessionId": "conversation", "transformInput": true,
+        "modelHeaders": {"X-OpenCode-Session": "model", "X-Fixture-Model": "model-only"},
+        "callHeaders": {"x-opencode-session": "call", "x-fixture-model": null},
+        "transformExpected": {"x-opencode-session": "call", "x-fixture-model": null},
+        "observeHeaders": {}, "opencodeSessionHeader": "call"
+      },
+      "call_null": {
+        "entry": "models-simple", "sessionId": "conversation", "transformInput": true,
+        "modelHeaders": {"x-opencode-session": "model"}, "callHeaders": {"X-OpenCode-SESSION": null},
+        "transformExpected": {"X-OpenCode-SESSION": null}, "opencodeSessionHeader": null
+      },
+      "prepared_omit": {
+        "entry": "prepared", "sessionId": "conversation",
+        "transformHeaders": {"X-Fixture-Hook": "prepared"},
+        "transformExpected": {"x-opencode-session": "conversation"},
+        "observeHeaders": {"x-fixture-hook": "prepared"}, "opencodeSessionHeader": "conversation"
+      },
+      "prepared_null": {
+        "entry": "prepared", "sessionId": "conversation", "transformHeaders": {"X-Opencode-Session": null},
+        "transformExpected": {"x-opencode-session": "conversation"}, "opencodeSessionHeader": null
+      },
+      "prepared_empty": {
+        "entry": "prepared", "sessionId": "conversation", "transformHeaders": {"X-Opencode-Session": ""},
+        "transformExpected": {"x-opencode-session": "conversation"}, "opencodeSessionHeader": ""
+      },
+      "latin1": {
+        "entry": "models-simple", "sessionId": " \tcafé-ÿ \t", "transformInput": true,
+        "transformExpected": {"x-opencode-session": " \tcafé-ÿ \t"}, "opencodeSessionHeader": "café-ÿ"
+      },
+      "byte_string_error": {
+        "entry": "models-simple", "sessionId": "private-fixture-😀", "transformInput": true,
+        "transformExpected": {"x-opencode-session": "private-fixture-😀"}, "headerError": true
+      },
+      "case_loser": {
+        "entry": "models-simple", "sessionId": "conversation", "transformInput": true,
+        "modelHeaders": {"X-OpenCode-Session": "private-fixture-😀"}, "callHeaders": {"x-opencode-session": "call"},
+        "transformExpected": {"x-opencode-session": "call"}, "exactOverlayError": true, "opencodeSessionHeader": "call"
+      },
+      "exact_loser": {
+        "entry": "models-simple", "sessionId": "conversation", "transformInput": true,
+        "modelHeaders": {"x-opencode-session": "private-fixture-😀"}, "callHeaders": {"x-opencode-session": "call"},
+        "transformExpected": {"x-opencode-session": "call"}, "opencodeSessionHeader": "call"
+      },
+      "invalid_null_name": {
+        "entry": "models-simple", "sessionId": "conversation", "transformInput": true,
+        "callHeaders": {"x fixture null": null},
+        "transformExpected": {"x-opencode-session": "conversation", "x fixture null": null},
+        "exactOverlayError": true, "headerErrorName": "x fixture null", "opencodeSessionHeader": "conversation"
+      },
+      "factory": {
+        "entry": "factory", "sessionId": "factory-session", "transformError": true,
+        "opencodeSessionHeader": "factory-session"
+      },
+      "factory_simple": {
+        "entry": "factory-simple", "sessionId": "factory-session", "callHeaders": {"X-OpenCode-Session": null},
+        "modelHeaders": {"x-opencode-session": "model"},
+        "transformError": true, "opencodeSessionHeader": null
+      },
+      "empty_id": {
+        "entry": "models-simple", "sessionId": "", "transformInput": true,
+        "transformExpected": {}, "opencodeSessionHeader": null
+      },
+      "no_id": {
+        "entry": "models-simple", "transformInput": true, "transformExpected": {}, "opencodeSessionHeader": null
+      }
+    },
+    "adapterCases": {
+      "typed_host": {
+        "entry": "typed", "logicalHost": "opencode.ai", "sessionId": "host-session", "transformInput": true,
+        "transformExpected": {"x-opencode-session": "host-session"}, "opencodeSessionHeader": "host-session"
+      },
+      "typed_host_omit": {
+        "entry": "typed", "logicalHost": "opencode.ai", "sessionId": "host-session", "transformHeaders": {},
+        "transformExpected": {"x-opencode-session": "host-session"}, "opencodeSessionHeader": null
+      },
+      "direct": {
+        "entry": "adapter", "logicalHost": "opencode.ai", "sessionId": "host-session", "transformError": true,
+        "modelHeaders": {"X-OpenCode-Session": "model"}, "opencodeSessionHeader": "model"
+      },
+      "resolver_leaves_host": {
+        "only": "gemini", "entry": "typed", "modelHost": "opencode.ai", "sessionId": "host-session", "transformInput": true,
+        "transformExpected": {}, "opencodeSessionHeader": null
+      },
+      "resolver_enters_host": {
+        "only": "gemini", "entry": "typed", "modelHost": "127.0.0.1", "logicalHost": "opencode.ai",
+        "sessionId": "host-session", "transformInput": true,
+        "transformExpected": {"x-opencode-session": "host-session"}, "opencodeSessionHeader": "host-session"
+      }
+    }
+  },
+  "openAiResponsesCases": {
+    "responses_resolver_native_repeat": {
+      "entry": "resolved",
+      "sessionId": "resolver-session",
+      "cacheRetention": "none",
+      "transformInput": true,
+      "resolverHeaders": {"X-Fixture-Dynamic": "first", "x-fixture-transient": "first-only"},
+      "headerHooks": [["resolver"],["headers",{"X-Fixture-Dynamic":"first","x-fixture-transient":"first-only"}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {"x-fixture-dynamic": "first", "x-fixture-transient": "first-only"},
+      "repeat": {
+        "entry": "resolved",
+        "resolverHeaders": {"x-fixture-dynamic": "second", "X-Fixture-New": "second-only"},
+        "headerHooks": [["resolver"],["headers",{"x-fixture-dynamic":"second","X-Fixture-New":"second-only"}],["headers_return"]],
+        "cacheFields": {},
+        "affinityHeaders": {},
+        "observeHeaders": {"x-fixture-dynamic": "second", "x-fixture-new": "second-only"}
+      }
+    },
+    "responses_resolver_simple_precedence": {
+      "entry": "models-simple",
+      "transformInput": true,
+      "resolverHeaders": {
+        "X-Fixture-Model": "discarded-旧",
+        "x-fixture-call": "resolver",
+        "X-Fixture-Remove": "resolver",
+        "x-fixture-model-null": "resolver",
+        "x-fixture-latin": " \tcafé-ÿ ",
+        "x-fixture-empty": "",
+        "x-fixture-tombstone": null
+      },
+      "modelHeaders": {"x-fixture-model": "model", "x-fixture-call": "model", "X-Fixture-Model-Null": null},
+      "callHeaders": {"X-Fixture-Call": "call", "x-FIXTURE-remove": null},
+      "headerHooks": [["resolver"],["headers",{
+        "x-fixture-model":"model","X-Fixture-Call":"call","x-FIXTURE-remove":null,
+        "X-Fixture-Model-Null":null,"x-fixture-latin":" \tcafé-ÿ ","x-fixture-empty":"","x-fixture-tombstone":null
+      }],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {"x-fixture-model": "model", "x-fixture-call": "call", "x-fixture-latin": "café-ÿ", "x-fixture-empty": ""}
+    },
+    "responses_resolver_prepared_transform": {
+      "entry": "prepared",
+      "resolverBase": true,
+      "resolverHeaders": {"x-fixture-omit": "resolver", "x-fixture-remove": "resolver"},
+      "modelHeaders": {"x-fixture-default": "model", "x-fixture-remove": "model"},
+      "transformHeaders": {"X-Fixture-Remove": null, "x-fixture-added": "after-await"},
+      "headerHooks": [["resolver"],["headers",{
+        "x-fixture-omit":"resolver","x-fixture-remove":"model","x-fixture-default":"model"
+      }],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {"x-fixture-default": "model", "x-fixture-added": "after-await"}
+    },
+    "responses_resolver_invalid_value": {
+      "entry": "models-simple",
+      "resolverHeaders": {"x-fixture-dynamic": "private-fixture-resolver-会話"},
+      "transformInput": true,
+      "headerHooks": [["resolver"],["headers",{"x-fixture-dynamic":"private-fixture-resolver-会話"}],["headers_return"]],
+      "headerError": true,
+      "headerErrorName": "header 'x-fixture-dynamic'"
+    },
+    "responses_resolver_protected_auth": {
+      "entry": "resolved",
+      "resolverHeaders": {"authorization": "Bearer private-fixture-resolver"},
+      "transformInput": true,
+      "protectedResolver": "authorization",
+      "headerHooks": [["resolver"],["headers",{"authorization":"Bearer private-fixture-resolver"}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {}
+    },
+    "responses_resolver_direct_bypass": {
+      "entry": "direct",
+      "resolverHeaders": {"x-fixture-dynamic": "must-not-resolve"},
+      "transformInput": true,
+      "callHeaders": {"x-fixture-call": "direct"},
+      "headerHooks": [],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {"x-fixture-call": "direct"}
+    },
+    "opencode_session_zen_prepared": {
+      "entry": "prepared",
+      "provider": "opencode",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.4",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"],["headers",{"x-opencode-session":"fixture-opencode-session"}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": "fixture-opencode-session",
+      "transformHeaders": {}
+    },
+    "opencode_session_zen_model": {
+      "entry": "models-simple",
+      "provider": "opencode",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.4",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": "model-session",
+      "modelHeaders": {"X-OpenCode-Session":"model-session"}
+    },
+    "opencode_session_zen_backfill": {
+      "entry": "models-simple",
+      "provider": "opencode",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.4",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"],["headers",{"X-OpenCode-Session":"model-session"}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": "fixture-opencode-session",
+      "modelHeaders": {"X-OpenCode-Session":"model-session"},
+      "transformHeaders": {}
+    },
+    "opencode_session_zen_call": {
+      "entry": "models-simple",
+      "provider": "opencode",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.4",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"],["headers",{"x-opencode-session":"call-session"}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": "call-session",
+      "modelHeaders": {"X-OpenCode-Session":"model-session"},
+      "callHeaders": {"x-opencode-session":"call-session"},
+      "transformHeaders": {"x-opencode-session":"call-session"}
+    },
+    "opencode_session_go_cache_enabled": {
+      "entry": "models-simple",
+      "provider": "opencode-go",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.6-luna",
+      "sessionId": "fixture-opencode-session",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"]],
+      "cacheFields": {"prompt_cache_key":"fixture-opencode-session"},
+      "affinityHeaders": {"x-client-request-id":"fixture-opencode-session"},
+      "observeHeaders": {},
+      "opencodeSessionHeader": "fixture-opencode-session"
+    },
+    "opencode_session_go_transform_null": {
+      "entry": "models-simple",
+      "provider": "opencode-go",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.6-luna",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"],["headers",{"X-OpenCode-Session":"model-session"}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": null,
+      "modelHeaders": {"X-OpenCode-Session":"model-session"},
+      "transformHeaders": {"X-OPENCODE-SESSION":null}
+    },
+    "opencode_session_go_call_null": {
+      "entry": "models-simple",
+      "provider": "opencode-go",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.6-luna",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": null,
+      "modelHeaders": {"X-OpenCode-Session":"model-session"},
+      "callHeaders": {"x-opencode-session":null}
+    },
+    "opencode_session_go_empty_value": {
+      "entry": "models-simple",
+      "provider": "opencode-go",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.6-luna",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"],["headers",{"x-opencode-session":"fixture-opencode-session"}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": "",
+      "transformHeaders": {"X-OpenCode-Session":""}
+    },
+    "opencode_session_go_empty_id": {
+      "entry": "models-simple",
+      "provider": "opencode-go",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.6-luna",
+      "sessionId": "",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"],["headers",{}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": null,
+      "transformHeaders": {}
+    },
+    "opencode_session_go_no_id": {
+      "entry": "models-simple",
+      "provider": "opencode-go",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.6-luna",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"],["headers",{}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": null,
+      "transformHeaders": {}
+    },
+    "opencode_session_go_latin1": {
+      "entry": "models-simple",
+      "provider": "opencode-go",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.6-luna",
+      "sessionId": " \t café-ÿ \t ",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"],["headers",{"x-opencode-session":" \t café-ÿ \t "}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": "café-ÿ",
+      "transformHeaders": {}
+    },
+    "opencode_session_go_unicode": {
+      "entry": "models-simple",
+      "provider": "opencode-go",
+      "opencodeBuiltin": true,
+      "modelId": "gpt-5.6-luna",
+      "sessionId": "private-fixture-會話",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai-nosession",
+      "headerHooks": [["resolver"],["headers",{"x-opencode-session":"private-fixture-會話"}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": null,
+      "transformHeaders": {},
+      "headerError": true,
+      "headerErrorName": "x-opencode-session"
+    },
+    "opencode_session_custom_id_omit": {
+      "entry": "resolved",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai",
+      "headerHooks": [["resolver"],["headers",{"x-opencode-session":"fixture-opencode-session"}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": null,
+      "provider": "opencode",
+      "transformHeaders": {}
+    },
+    "opencode_session_custom_host": {
+      "entry": "resolved",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai",
+      "headerHooks": [["resolver"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": "fixture-opencode-session",
+      "logicalHost": "OPENCODE.AI"
+    },
+    "opencode_session_custom_host_omit": {
+      "entry": "resolved",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai",
+      "headerHooks": [["resolver"],["headers",{"x-opencode-session":"fixture-opencode-session"}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": null,
+      "logicalHost": "opencode.ai",
+      "transformHeaders": {}
+    },
+    "opencode_session_custom_subdomain": {
+      "entry": "resolved",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai",
+      "headerHooks": [["resolver"],["headers",{}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": null,
+      "logicalHost": "fixture.opencode.ai",
+      "transformHeaders": {}
+    },
+    "opencode_session_custom_lookalike": {
+      "entry": "resolved",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai",
+      "headerHooks": [["resolver"],["headers",{}],["headers_return"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": null,
+      "logicalHost": "opencode.ai.example",
+      "transformHeaders": {}
+    },
+    "opencode_session_raw_direct": {
+      "entry": "direct",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai",
+      "headerHooks": [],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "opencodeSessionHeader": null,
+      "provider": "opencode",
+      "logicalHost": "opencode.ai",
+      "transformHeaders": {"X-OpenCode-Session":"unused"}
+    },
+    "opencode_session_alias_opencode": {
+      "entry": "models-simple",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai",
+      "headerHooks": [["resolver"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "provider": "opencode",
+      "innerProvider": "fixture-proxy",
+      "opencodeSessionHeader": "fixture-opencode-session"
+    },
+    "opencode_session_alias_other": {
+      "entry": "models-simple",
+      "sessionId": "fixture-opencode-session",
+      "cacheRetention": "none",
+      "sessionAffinityFormat": "openai",
+      "headerHooks": [["resolver"]],
+      "cacheFields": {},
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "provider": "fixture-proxy",
+      "innerProvider": "opencode",
+      "opencodeSessionHeader": null
+    },
+    "header_options_transform_plain_latin1": {
+      "entry": "resolved",
+      "sessionId": "options-session",
+      "sessionAffinityFormat": "openai",
+      "transformHeaders": {
+        "x-fixture-label": " \t café-ÿ \t "
+      },
+      "headerHooks": [
+        [
+          "resolver"
+        ],
+        [
+          "headers",
+          {}
+        ],
+        [
+          "headers_return"
+        ]
+      ],
+      "cacheFields": {
+        "prompt_cache_key": "options-session"
+      },
+      "affinityHeaders": {
+        "session-id": "options-session",
+        "x-client-request-id": "options-session"
+      },
+      "observeHeaders": {
+        "x-fixture-label": "café-ÿ"
+      }
+    },
+    "header_options_transform_plain_unicode": {
+      "entry": "resolved",
+      "sessionId": "options-session",
+      "sessionAffinityFormat": "openai",
+      "transformHeaders": {
+        "x-fixture-label": "private-fixture-會話"
+      },
+      "headerHooks": [
+        [
+          "resolver"
+        ],
+        [
+          "headers",
+          {}
+        ],
+        [
+          "headers_return"
+        ]
+      ],
+      "headerError": true,
+      "headerErrorName": "x-fixture-label"
+    },
+    "header_options_resolved_model": {
+      "entry": "resolved",
+      "sessionId": "options-session",
+      "sessionAffinityFormat": "openai",
+      "cacheFields": {
+        "prompt_cache_key": "options-session"
+      },
+      "affinityHeaders": {
+        "session-id": "model-session",
+        "x-client-request-id": "call-request"
+      },
+      "observeHeaders": {},
+      "resolverBase": true,
+      "routeHeaders": {
+        "session-id": "route-session"
+      },
+      "modelHeaders": {
+        "session-id": "model-session"
+      },
+      "callHeaders": {
+        "x-client-request-id": "call-request"
+      },
+      "headerHooks": [
+        [
+          "resolver"
+        ]
+      ]
+    },
+    "header_options_simple_null": {
+      "entry": "models-simple",
+      "sessionId": "options-session",
+      "sessionAffinityFormat": "openai",
+      "cacheFields": {
+        "prompt_cache_key": "options-session"
+      },
+      "affinityHeaders": {
+        "x-client-request-id": ""
+      },
+      "observeHeaders": {
+        "x-fixture-empty": ""
+      },
+      "routeHeaders": {
+        "session-id": "route-session",
+        "x-fixture-route": "route"
+      },
+      "modelHeaders": {
+        "session-id": "model-session",
+        "x-fixture-model": "model"
+      },
+      "callHeaders": {
+        "Session-Id": null,
+        "x-client-request-id": "",
+        "X-Fixture-Model": null,
+        "X-Fixture-Route": null,
+        "x-fixture-empty": ""
+      },
+      "headerHooks": [
+        [
+          "resolver"
+        ]
+      ]
+    },
+    "header_options_direct_null": {
+      "entry": "direct",
+      "sessionId": "options-session",
+      "sessionAffinityFormat": "openai",
+      "cacheFields": {
+        "prompt_cache_key": "options-session"
+      },
+      "affinityHeaders": {
+        "x-client-request-id": "options-session"
+      },
+      "observeHeaders": {},
+      "modelHeaders": {
+        "x-fixture-model": "model"
+      },
+      "callHeaders": {
+        "session-id": null,
+        "X-Fixture-Model": null
+      },
+      "headerHooks": []
+    },
+    "header_options_transform_overlay": {
+      "entry": "resolved",
+      "sessionId": "options-session",
+      "sessionAffinityFormat": "openai",
+      "cacheFields": {
+        "prompt_cache_key": "options-session"
+      },
+      "affinityHeaders": {
+        "session-id": "transformed-session"
+      },
+      "observeHeaders": {
+        "x-fixture-model": "model",
+        "x-fixture-added": "transformed"
+      },
+      "resolverBase": true,
+      "routeHeaders": {
+        "x-fixture-route": "route",
+        "x-fixture-shared": "route"
+      },
+      "modelHeaders": {
+        "x-fixture-model": "model",
+        "x-fixture-shared": "model"
+      },
+      "callHeaders": {
+        "X-Fixture-Shared": "call",
+        "x-fixture-call": null
+      },
+      "transformHeaders": {
+        "session-id": "transformed-session",
+        "x-client-request-id": null,
+        "x-fixture-shared": null,
+        "x-fixture-added": "transformed"
+      },
+      "headerHooks": [
+        [
+          "resolver"
+        ],
+        [
+          "headers",
+          {
+            "x-fixture-route": "route",
+            "x-fixture-model": "model",
+            "X-Fixture-Shared": "call",
+            "x-fixture-call": null
+          }
+        ],
+        [
+          "headers_return"
+        ]
+      ]
+    },
+    "header_options_transform_empty": {
+      "entry": "models-simple",
+      "sessionId": "options-session",
+      "sessionAffinityFormat": "openai",
+      "cacheFields": {
+        "prompt_cache_key": "options-session"
+      },
+      "affinityHeaders": {
+        "session-id": "options-session",
+        "x-client-request-id": "options-session"
+      },
+      "observeHeaders": {
+        "x-fixture-model": "model"
+      },
+      "routeHeaders": {
+        "x-fixture-route": "route"
+      },
+      "modelHeaders": {
+        "x-fixture-model": "model"
+      },
+      "callHeaders": {
+        "session-id": null,
+        "x-fixture-model": null
+      },
+      "transformHeaders": {},
+      "headerHooks": [
+        [
+          "resolver"
+        ],
+        [
+          "headers",
+          {
+            "x-fixture-route": "route",
+            "session-id": null,
+            "x-fixture-model": null
+          }
+        ],
+        [
+          "headers_return"
+        ]
+      ]
+    },
+    "header_options_transform_error": {
+      "entry": "resolved",
+      "sessionId": "options-session",
+      "sessionAffinityFormat": "openai",
+      "cacheFields": {
+        "prompt_cache_key": "options-session"
+      },
+      "affinityHeaders": {},
+      "observeHeaders": {},
+      "transformError": true,
+      "headerHooks": [
+        [
+          "resolver"
+        ],
+        [
+          "headers",
+          {}
+        ]
+      ]
+    },
+    "header_options_cache_disabled": {
+      "entry": "models-simple",
+      "sessionId": "options-session",
+      "sessionAffinityFormat": "openai",
+      "cacheFields": {},
+      "affinityHeaders": {
+        "session-id": "explicit-session"
+      },
+      "observeHeaders": {},
+      "cacheRetention": "none",
+      "transformHeaders": {
+        "session-id": "explicit-session"
+      },
+      "headerHooks": [
+        [
+          "resolver"
+        ],
+        [
+          "headers",
+          {}
+        ],
+        [
+          "headers_return"
+        ]
+      ]
+    },
+    "header_options_direct_ignores_transform": {
+      "entry": "direct",
+      "sessionId": "options-session",
+      "sessionAffinityFormat": "openai",
+      "cacheFields": {
+        "prompt_cache_key": "options-session"
+      },
+      "affinityHeaders": {
+        "session-id": "options-session",
+        "x-client-request-id": "options-session"
+      },
+      "observeHeaders": {},
+      "transformHeaders": {
+        "session-id": "should-not-send"
+      },
+      "headerHooks": []
+    },
+    "header_options_managed_auth": {
+      "entry": "resolved",
+      "sessionId": "options-session",
+      "sessionAffinityFormat": "openai",
+      "cacheFields": {
+        "prompt_cache_key": "options-session"
+      },
+      "affinityHeaders": {
+        "session-id": "options-session",
+        "x-client-request-id": "options-session"
+      },
+      "observeHeaders": {},
+      "transformHeaders": {
+        "authorization": null
+      },
+      "protectedTransform": true,
+      "headerHooks": [
+        [
+          "resolver"
+        ],
+        [
+          "headers",
+          {}
+        ],
+        [
+          "headers_return"
+        ]
+      ]
+    },
+    "header_options_transform_replaces_invalid_affinity": {
+      "entry": "resolved",
+      "sessionId": "會話",
+      "sessionAffinityFormat": "openai",
+      "cacheFields": {
+        "prompt_cache_key": "會話"
+      },
+      "affinityHeaders": {
+        "session-id": "corrected-session",
+        "x-client-request-id": "corrected-request"
+      },
+      "observeHeaders": {},
+      "transformHeaders": {
+        "session-id": "corrected-session",
+        "x-client-request-id": "corrected-request"
+      },
+      "headerHooks": [
+        [
+          "resolver"
+        ],
+        [
+          "headers",
+          {}
+        ],
+        [
+          "headers_return"
+        ]
+      ]
+    },
+    "responses_cache_default": {
+      "sessionId": "custom-session", "cacheFields": {"prompt_cache_key": "custom-session"},
+      "affinityHeaders": {"session-id": "custom-session", "x-client-request-id": "custom-session"}
+    },
+    "responses_cache_auto": {
+      "sessionId": "custom-session", "promptCacheKeyMode": "auto",
+      "cacheFields": {"prompt_cache_key": "custom-session"},
+      "affinityHeaders": {"session-id": "custom-session", "x-client-request-id": "custom-session"}
+    },
+    "responses_cache_enabled": {
+      "sessionId": "012345678901234567890123456789012345678901234567890123456789012345tail",
+      "promptCacheKeyMode": "enabled", "cacheRetention": "long",
+      "cacheFields": {"prompt_cache_key": "0123456789012345678901234567890123456789012345678901234567890123", "prompt_cache_retention": "24h"},
+      "affinityHeaders": {
+        "session-id": "012345678901234567890123456789012345678901234567890123456789012345tail",
+        "x-client-request-id": "012345678901234567890123456789012345678901234567890123456789012345tail"
+      }
+    },
+    "responses_cache_mode_disabled": {
+      "sessionId": "custom-session", "promptCacheKeyMode": "disabled", "cacheFields": {},
+      "affinityHeaders": {"session-id": "custom-session", "x-client-request-id": "custom-session"}
+    },
+    "responses_cache_retention_disabled": {
+      "sessionId": "custom-session", "promptCacheKeyMode": "enabled", "cacheRetention": "none",
+      "cacheFields": {}, "affinityHeaders": {}
+    },
+    "responses_cache_empty": {
+      "sessionId": "", "promptCacheKeyMode": "auto",
+      "cacheFields": {"prompt_cache_key": ""}, "affinityHeaders": {}
+    },
+    "responses_cache_no_session": {
+      "promptCacheKeyMode": "enabled", "cacheFields": {}, "affinityHeaders": {}
+    },
+    "responses_cache_openai_no_session": {
+      "sessionId": "custom-session", "promptCacheKeyMode": "enabled", "sessionAffinityFormat": "openai-nosession",
+      "cacheFields": {"prompt_cache_key": "custom-session"}, "affinityHeaders": {"x-client-request-id": "custom-session"}
+    },
+    "responses_cache_openrouter": {
+      "sessionId": "custom-session", "promptCacheKeyMode": "auto", "sessionAffinityFormat": "openrouter",
+      "cacheFields": {"prompt_cache_key": "custom-session"}, "affinityHeaders": {"x-session-id": "custom-session"}
+    },
+    "responses_cache_openrouter_inferred": {
+      "provider": "openrouter", "sessionId": "custom-session",
+      "cacheFields": {"prompt_cache_key": "custom-session"}, "affinityHeaders": {"x-session-id": "custom-session"}
+    },
+    "responses_headers_route": {
+      "entry": "models", "sessionId": "configured-session",
+      "routeHeaders": {"session-id": "route-session", "x-client-request-id": "route-request"},
+      "cacheFields": {"prompt_cache_key": "configured-session"},
+      "affinityHeaders": {"session-id": "route-session", "x-client-request-id": "route-request"}
+    },
+    "responses_headers_model": {
+      "entry": "models", "sessionId": "configured-session",
+      "routeHeaders": {"Session-Id": "route-session", "X-Client-Request-Id": "route-request"},
+      "modelHeaders": {"session-id": "model-session", "x-client-request-id": "model-request"},
+      "cacheFields": {"prompt_cache_key": "configured-session"},
+      "affinityHeaders": {"session-id": "model-session", "x-client-request-id": "model-request"}
+    },
+    "responses_headers_call": {
+      "entry": "models", "sessionId": "configured-session",
+      "routeHeaders": {"session-id": "route-session", "x-client-request-id": "route-request"},
+      "modelHeaders": {"session-id": "model-session", "x-client-request-id": "model-request"},
+      "callHeaders": {"Session-Id": "call-session", "x-client-request-id": "appel-é"},
+      "cacheFields": {"prompt_cache_key": "configured-session"},
+      "affinityHeaders": {"session-id": "call-session", "x-client-request-id": "appel-é"}
+    },
+    "responses_headers_openrouter": {
+      "entry": "models", "sessionId": "configured-session", "sessionAffinityFormat": "openrouter",
+      "routeHeaders": {"x-session-id": "route-session"}, "modelHeaders": {"X-Session-ID": "model-session"},
+      "callHeaders": {"x-session-id": "call-session"},
+      "cacheFields": {"prompt_cache_key": "configured-session"},
+      "affinityHeaders": {"x-session-id": "call-session"}
+    },
+    "responses_headers_case_collision": {
+      "entry": "models", "sessionId": "configured-session",
+      "modelHeaders": {"X-Client-Request-Id": "model-request"},
+      "callHeaders": {"X-Client-Request-Id": "call-request"},
+      "cacheFields": {"prompt_cache_key": "configured-session"},
+      "affinityHeaders": {"session-id": "configured-session", "x-client-request-id": "configured-session"}
+    },
+    "responses_headers_model_removal": {
+      "entry": "models", "sessionId": "configured-session",
+      "routeHeaders": {"Session-Id": "route-session"},
+      "modelHeaders": {"session-id": null},
+      "cacheFields": {"prompt_cache_key": "configured-session"},
+      "affinityHeaders": {"x-client-request-id": "configured-session"}
+    },
+    "responses_headers_opt_out": {
+      "entry": "models", "sessionId": "private-fixture-会话", "cacheRetention": "none",
+      "routeHeaders": {"x-client-request-id": "route-request", "session-id": "route-session"},
+      "modelHeaders": {"session-id": "model-session"}, "callHeaders": {"session-id": "call-session"},
+      "cacheFields": {}, "affinityHeaders": {"session-id": "call-session", "x-client-request-id": "route-request"}
+    },
+    "responses_headers_latin1": {
+      "entry": "models", "sessionId": "\t café-ÿ \t",
+      "cacheFields": {"prompt_cache_key": "\t café-ÿ \t"},
+      "affinityHeaders": {"session-id": "café-ÿ", "x-client-request-id": "café-ÿ"}
+    },
+    "responses_headers_unicode_bmp": {
+      "entry": "models", "sessionId": "private-fixture-会话", "headerError": true
+    },
+    "responses_headers_unicode_astral": {
+      "entry": "models", "sessionId": "private-fixture-🦀",
+      "sessionAffinityFormat": "openrouter", "headerError": true
+    },
+    "responses_headers_unicode_header_only": {
+      "entry": "models", "sessionId": "private-fixture-会话", "promptCacheKeyMode": "disabled",
+      "sessionAffinityFormat": "openai-nosession", "headerError": true
+    },
+    "responses_headers_unicode_partial_override": {
+      "entry": "models", "sessionId": "private-fixture-会话",
+      "callHeaders": {"session-id": "call-session"}, "headerError": true
+    },
+    "responses_headers_unicode_case_override": {
+      "entry": "models", "sessionId": "private-fixture-会话",
+      "callHeaders": {"Session-Id": "call-session", "x-client-request-id": "call-request"}, "headerError": true
+    },
+    "responses_headers_unicode_exact_override": {
+      "entry": "models", "sessionId": "private-fixture-会话",
+      "callHeaders": {"session-id": "call-session", "x-client-request-id": "call-request"},
+      "cacheFields": {"prompt_cache_key": "private-fixture-会话"},
+      "affinityHeaders": {"session-id": "call-session", "x-client-request-id": "call-request"}
+    },
+    "responses_headers_null_byte": {
+      "entry": "models", "sessionId": "private-fixture-\u0000-id", "headerError": true
+    },
+    "responses_headers_direct_model": {
+      "entry": "direct", "sessionId": "configured-session",
+      "modelHeaders": {"session-id": "model-session", "x-client-request-id": null},
+      "cacheFields": {"prompt_cache_key": "configured-session"},
+      "affinityHeaders": {"session-id": "configured-session", "x-client-request-id": "configured-session"}
+    },
+    "responses_headers_direct_call": {
+      "entry": "direct", "sessionId": "configured-session", "sessionAffinityFormat": "openrouter",
+      "modelHeaders": {"x-session-id": "model-session"}, "callHeaders": {"x-session-id": "call-session"},
+      "cacheFields": {"prompt_cache_key": "configured-session"},
+      "affinityHeaders": {"x-session-id": "call-session"}
+    },
+    "responses_headers_direct_unicode": {
+      "entry": "direct", "sessionId": "private-fixture-🦀", "headerError": true
+    }
+  },
+  "azureResponsesCases": {
+    "azure_custom_prefix": {
+      "basePath": "/gateway/edge", "path": "/gateway/edge/responses", "query": "api-version=v1"
+    },
+    "azure_custom_responses": {
+      "basePath": "/gateway/responses", "path": "/gateway/responses/responses", "query": "api-version=v1"
+    },
+    "azure_custom_responses_query": {
+      "basePath": "/gateway/responses///?fixture=one&fixture=two&api-version=stale",
+      "path": "/gateway/responses///responses", "query": "api-version=v1&fixture=one&fixture=two"
+    },
+    "azure_cache_default": {
+      "sessionId": "cache-fixture", "promptCacheKey": "cache-fixture"
+    },
+    "azure_cache_unicode": {
+      "sessionId": "012345678901234567890123456789012345678901234567890123456789012🦀tail",
+      "promptCacheKey": "012345678901234567890123456789012345678901234567890123456789012🦀",
+      "promptCacheKeyMode": "enabled", "cacheRetention": "long"
+    },
+    "azure_cache_empty": {
+      "sessionId": "", "promptCacheKey": "", "promptCacheKeyMode": "auto"
+    },
+    "azure_cache_mode_disabled": {
+      "sessionId": "cache-fixture", "promptCacheKeyMode": "disabled"
+    },
+    "azure_cache_retention_disabled": {
+      "sessionId": "cache-fixture", "cacheRetention": "none", "piPromptCacheKey": "cache-fixture"
+    },
+    "azure_cache_sampling_override": {
+      "sessionId": "cache-fixture", "promptCacheKeyMode": "disabled",
+      "samplingPromptCacheKey": "explicit-012345678901234567890123456789012345678901234567890123456789",
+      "promptCacheKey": "explicit-012345678901234567890123456789012345678901234567890123456789"
+    }
+  },
+  "streams": {
+    "anthropic": {
+      "prefix": [
+        {"event": "message_start", "data": {"type": "message_start", "message": {"id": "msg_fixture", "type": "message", "role": "assistant", "content": [], "model": "claude-haiku-4-5", "usage": {"input_tokens": 10, "output_tokens": 0}, "stop_reason": null, "stop_sequence": null}}},
+        {"event": "content_block_start", "data": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}},
+        {"event": "content_block_delta", "data": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello"}}}
+      ],
+      "terminal": [
+        {"event": "content_block_stop", "data": {"type": "content_block_stop", "index": 0}},
+        {"event": "message_delta", "data": {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": {"output_tokens": 5}}},
+        {"event": "message_stop", "data": {"type": "message_stop"}}
+      ],
+      "error": [{"event": "error", "data": {"type": "error", "error": {"type": "overloaded_error", "message": "controlled stream failure"}}}],
+      "abort": [{"event": "content_block_delta", "data": {"type": "content_block_delta", "index": 0, "fixtureAbort": true, "delta": {"type": "text_delta", "text": ""}}}],
+      "abort_nonempty": [{"event": "content_block_delta", "data": {"type": "content_block_delta", "index": 0, "fixtureAbort": true, "delta": {"type": "text_delta", "text": "!"}}}],
+      "empty": []
+    },
+    "chat": {
+      "prefix": [
+        {"data": {"id": "chatcmpl_fixture", "object": "chat.completion.chunk", "model": "gpt-4o", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hello"}, "finish_reason": null}]}}
+      ],
+      "terminal": [
+        {"data": {"id": "chatcmpl_fixture", "object": "chat.completion.chunk", "model": "gpt-4o", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}},
+        {"data": "[DONE]"}
+      ],
+      "error": [{"data": {"error": {"type": "server_error", "message": "controlled stream failure"}}}],
+      "abort": [{"data": {"id": "chatcmpl_fixture", "object": "chat.completion.chunk", "model": "gpt-4o", "fixtureAbort": true, "choices": []}}],
+      "abort_nonempty": [{"data": {"id": "chatcmpl_fixture", "object": "chat.completion.chunk", "model": "gpt-4o", "fixtureAbort": true, "choices": [{"index": 0, "delta": {"content": "!"}, "finish_reason": null}]}}],
+      "empty": []
+    },
+    "responses": {
+      "prefix": [
+        {"event": "response.created", "data": {"type": "response.created", "response": {"id": "resp_fixture", "status": "in_progress", "model": "gpt-4o", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "output_index": 0, "item": {"id": "item_1", "type": "message", "status": "in_progress", "role": "assistant", "content": []}}},
+        {"event": "response.content_part.added", "data": {"type": "response.content_part.added", "output_index": 0, "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "item_id": "item_1", "delta": "Hello"}}
+      ],
+      "terminal": [
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "output_index": 0, "item": {"id": "item_1", "type": "message", "status": "completed", "role": "assistant", "content": [{"type": "output_text", "text": "Hello", "annotations": []}]}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "response": {"id": "resp_fixture", "status": "completed", "model": "gpt-4o", "output": [], "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}}}
+      ],
+      "error": [{"event": "response.failed", "data": {"type": "response.failed", "response": {"id": "resp_fixture", "status": "failed", "error": {"code": "server_error", "message": "controlled stream failure"}}}}],
+      "abort": [{"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "item_id": "item_1", "delta": "", "fixtureAbort": true}}],
+      "abort_nonempty": [{"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "item_id": "item_1", "delta": "!", "fixtureAbort": true}}],
+      "empty": []
+    },
+    "google": {
+      "prefix": [
+        {"data": {"responseId": "google_fixture", "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "Hello"}]}}]}}
+      ],
+      "terminal": [
+        {"data": {"responseId": "google_fixture", "candidates": [{"index": 0, "finishReason": "STOP", "content": {"role": "model", "parts": [{"text": ""}]}}], "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15}}}
+      ],
+      "error": [{"data": "{invalid "}],
+      "abort": [{"data": {"responseId": "abort_fixture", "candidates": []}}],
+      "blocked": [{"data": {"responseId": "blocked_fixture", "promptFeedback": {"blockReason": "SAFETY", "blockReasonMessage": "fixture-only internal reason"}, "usageMetadata": {"promptTokenCount": 4, "totalTokenCount": 4}}}],
+      "continuation": [{"data": {"candidates": [{"index": 0, "finishReason": "CONTINUATION"}], "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15}}}],
+      "native_tool": [{"data": {"responseId": "tool_fixture", "candidates": [{"index": 0, "finishReason": "STOP", "content": {"role": "model", "parts": [{"functionCall": {"id": "tool_fixture", "name": "lookup", "args": {"value": 7}}, "thoughtSignature": "signature-fixture"}]}}], "usageMetadata": {"promptTokenCount": 8, "candidatesTokenCount": 5, "totalTokenCount": 15}}}],
+      "empty": []
+    }
+  }
+}

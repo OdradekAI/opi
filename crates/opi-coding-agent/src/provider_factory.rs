@@ -33,7 +33,7 @@
 //! Part of the unstable 0.x extension substrate; breaking changes may occur
 //! between minor versions.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use opi_ai::auth::aws::cache::{AwsSourceCache, RandomDpopJti, SystemSourceClock};
@@ -41,17 +41,37 @@ use opi_ai::auth::aws::source_http::ReqwestSourceTransport;
 
 use crate::config::{
     BedrockProviderConfig, CustomProviderConfig, OpenAiCompatibleProviderConfig, OpiConfig,
-    build_http_client,
+    build_http_client, custom_provider_headers,
 };
-use crate::credential_store::{ApiKeySource, AuthSource, CredentialResolver};
+use crate::credential_store::{
+    ANTHROPIC_AUTH_TOKEN_ENV, ApiKeySource, AuthSource, CredentialMetadataStore,
+    CredentialProbeFailure, CredentialResolver, StoredCredentialKind,
+};
 use crate::diagnostic_bridge::diagnostic_for_model_registry_error;
+use crate::github_copilot::{
+    CopilotAuth, ModelAvailability as CopilotChatAvailability, PROVIDER_ID as COPILOT,
+    TOKEN_ENV as COPILOT_ENV,
+};
 use crate::oauth::OAuthProviderRegistry;
+use crate::openai_codex::PROVIDER_ID as CODEX;
+use crate::pi_profile::{Adoption, PiAccount};
+use crate::radius_profile::RadiusStartup;
+use crate::remote_catalog;
+pub use crate::remote_catalog::{PublicCatalogEndpoint, StartupPublicCatalog};
 use opi_agent::diagnostic::{Diagnostic, SOURCE_PROVIDER, Severity};
+use opi_ai::api::shared::headers::ProviderHeaders;
+use opi_ai::catalog::{Catalog, CatalogOperation};
 use opi_ai::provider::{EventStream, ModelInfo, Provider, ProviderError, Request};
 use opi_ai::registry::ModelCapabilities;
 use opi_ai::{
     AuthDescriptor, AuthInvalidPolicy, CompatMetadata, Models, ProviderRegistry, WireApi,
 };
+
+mod classifiers;
+mod configured_auth;
+mod openrouter_images;
+pub(crate) use classifiers::register_product_classifiers;
+pub(crate) use openrouter_images::{OpenRouterImages, PROVIDER as OPENROUTER};
 use secrecy::ExposeSecret;
 
 // ---------------------------------------------------------------------------
@@ -170,6 +190,24 @@ pub fn build_harness_collection(
     active_provider_id: &str,
     credential_store: Option<Arc<dyn opi_ai::CredentialStore>>,
 ) -> Arc<Models> {
+    Arc::new(build_harness_collection_with_catalog(
+        routes,
+        extension_providers,
+        overrides,
+        active_provider_id,
+        credential_store,
+        None,
+    ))
+}
+
+pub(crate) fn build_harness_collection_with_catalog(
+    routes: Vec<ProviderAuthPair>,
+    extension_providers: Vec<Box<dyn Provider>>,
+    overrides: Vec<(String, ModelInfo)>,
+    active_provider_id: &str,
+    credential_store: Option<Arc<dyn opi_ai::CredentialStore>>,
+    user_dir: Option<&std::path::Path>,
+) -> Models {
     let mut registry = ProviderRegistry::new();
     for provider in extension_providers {
         registry
@@ -192,6 +230,13 @@ pub fn build_harness_collection(
         collection.set_credential_store(store);
     }
     for (provider, auth_resolver) in routes {
+        if provider.id() == COPILOT
+            && let Some(user_dir) = user_dir
+            && let Err(error) =
+                register_copilot_classifiers(&mut collection, &auth_resolver, user_dir)
+        {
+            tracing::warn!(%error, "could not register Copilot classifier routes");
+        }
         let deferred_api = provider.deferred_api();
         let deferred_resolver = std::sync::Arc::clone(&auth_resolver);
         collection
@@ -212,7 +257,24 @@ pub fn build_harness_collection(
                 .expect("registering a provider-owned deferred route must succeed at startup");
         }
     }
-    Arc::new(collection)
+    collection
+}
+
+fn register_copilot_classifiers(
+    models: &mut Models,
+    auth: &Arc<dyn opi_ai::AuthResolver>,
+    user_dir: &std::path::Path,
+) -> Result<(), ProviderBuildError> {
+    let client = build_proxied_client(None)?;
+    let catalogs = remote_catalog::read(user_dir).unwrap_or_default();
+    let cached = remote_catalog::visible_records(&catalogs, COPILOT).unwrap_or_default();
+    opi_ai::providers::collection::register_copilot_classifiers(
+        models,
+        &client,
+        auth.clone(),
+        cached,
+    )
+    .map_err(|error| ProviderBuildError::Config(error.to_string()))
 }
 
 /// Materialize the active provider's extension model overrides onto its
@@ -363,7 +425,7 @@ fn backend_fallback_diagnostic(provider_id: &str, env_var: &str) -> Diagnostic {
 // ---------------------------------------------------------------------------
 
 /// Build an HTTP client, adapting proxy/config errors into [`ProviderBuildError`].
-fn build_proxied_client(
+pub(crate) fn build_proxied_client(
     proxy_config: Option<&crate::config::ProviderProxyConfig>,
 ) -> Result<Arc<opi_ai::http::HttpClient>, ProviderBuildError> {
     build_http_client(proxy_config).map_err(|e| {
@@ -431,20 +493,27 @@ struct CredentialAuthResolver {
     scheme: opi_ai::AuthScheme,
 }
 
+impl CredentialAuthResolver {
+    async fn key(&self) -> Result<Option<crate::credential_store::ResolvedApiKey>, ProviderError> {
+        self.resolver
+            .resolve_api_key(&self.provider_id, &self.env_name)
+            .await
+            .map_err(|error| {
+                ProviderError::Config(opi_ai::provider::ProviderErrorSummary::from_untrusted(
+                    format!("credential store error: {error}"),
+                ))
+            })
+    }
+}
+
 impl opi_ai::AuthResolver for CredentialAuthResolver {
     fn resolve<'a>(
         &'a self,
     ) -> opi_ai::BoxAuthFuture<'a, Result<opi_ai::ResolvedAuth, ProviderError>> {
         Box::pin(async move {
             let resolved = self
-                .resolver
-                .resolve_api_key(&self.provider_id, &self.env_name)
-                .await
-                .map_err(|error| {
-                    ProviderError::Config(opi_ai::provider::ProviderErrorSummary::from_untrusted(
-                        format!("credential store error: {error}"),
-                    ))
-                })?
+                .key()
+                .await?
                 .ok_or_else(|| ProviderError::CredentialNeeded {
                     provider_id: self.provider_id.clone(),
                 })?;
@@ -487,6 +556,7 @@ pub fn parse_model_spec(spec: &str) -> Result<(&str, &str), String> {
 struct ListingMetadataProvider {
     id: String,
     models: Vec<ModelInfo>,
+    copilot_availability: Option<CopilotChatAvailability>,
 }
 
 impl ListingMetadataProvider {
@@ -494,6 +564,7 @@ impl ListingMetadataProvider {
         Self {
             id: id.into(),
             models,
+            copilot_availability: None,
         }
     }
 }
@@ -505,6 +576,12 @@ impl Provider for ListingMetadataProvider {
 
     fn models(&self) -> &[ModelInfo] {
         &self.models
+    }
+
+    fn model_allowed_after_auth(&self, model: &ModelInfo, _responses_only: bool) -> bool {
+        self.copilot_availability
+            .as_ref()
+            .is_none_or(|availability| availability.allows(&model.id))
     }
 
     fn stream_prepared(&self, _request: Request, _auth: opi_ai::auth::ResolvedAuth) -> EventStream {
@@ -670,7 +747,7 @@ impl ProviderAvailability {
                 source: opi_ai::CredentialSource::Present { .. },
                 kind: Some(crate::credential_store::StoredCredentialKind::OAuthToken),
                 ..
-            }) => {
+            }) if provider_id != "openrouter" => {
                 return Self::wrong_kind(
                     provider_id,
                     crate::credential_store::StoredCredentialKind::OAuthToken,
@@ -680,7 +757,6 @@ impl ProviderAvailability {
             }
             Some(crate::credential_store::CredentialMetadataProbe {
                 source: opi_ai::CredentialSource::Present { .. },
-                kind: Some(crate::credential_store::StoredCredentialKind::ApiKey) | None,
                 ..
             }) => return Self::present(store_label),
             Some(crate::credential_store::CredentialMetadataProbe {
@@ -773,17 +849,25 @@ impl ProviderAvailability {
         ) {
             return Self::present("keychain opi:anthropic");
         }
-        if env_value_present(env_var, "ANTHROPIC_OAUTH_TOKEN") {
-            return Self::present("env ANTHROPIC_OAUTH_TOKEN");
-        }
-        if matches!(
+        let stored_api_key = matches!(
             probe,
             Some(crate::credential_store::CredentialMetadataProbe {
                 source: opi_ai::CredentialSource::Present { .. },
                 kind: Some(crate::credential_store::StoredCredentialKind::ApiKey) | None,
                 ..
             })
-        ) {
+        );
+        if env_value_present(env_var, ANTHROPIC_AUTH_TOKEN_ENV) {
+            return Self::present(if stored_api_key {
+                "keychain opi:anthropic"
+            } else {
+                "env ANTHROPIC_AUTH_TOKEN"
+            });
+        }
+        if env_value_present(env_var, "ANTHROPIC_OAUTH_TOKEN") {
+            return Self::present("env ANTHROPIC_OAUTH_TOKEN");
+        }
+        if stored_api_key {
             return Self::present("keychain opi:anthropic");
         }
         if env_value_present(env_var, api_key_env) {
@@ -862,6 +946,10 @@ pub(crate) fn provider_availability(
                 AvailabilityState::Present,
                 "env AWS_ACCESS_KEY_ID + env AWS_SECRET_ACCESS_KEY".to_owned(),
             ),
+            BedrockAuthPresence::EnvBearer => (
+                AvailabilityState::Present,
+                "env AWS_BEARER_TOKEN_BEDROCK".to_owned(),
+            ),
             BedrockAuthPresence::ConfigProfile { profile } => {
                 (AvailabilityState::Present, format!("profile {profile}"))
             }
@@ -889,6 +977,15 @@ pub(crate) fn provider_availability(
     }
 
     if matches!(provider_id, "github-copilot" | "openai-codex") {
+        if provider_id == COPILOT
+            && store_probe.get(provider_id).is_none_or(|probe| {
+                matches!(probe.source, opi_ai::CredentialSource::Absent)
+                    || probe.failure == Some(CredentialProbeFailure::BackendUnavailable)
+            })
+            && env_value_present(env_var, COPILOT_ENV)
+        {
+            return Some(ProviderAvailability::present(format!("env {COPILOT_ENV}")));
+        }
         return Some(ProviderAvailability::oauth_store_backed(
             provider_id,
             store_probe,
@@ -939,13 +1036,14 @@ pub(crate) fn provider_availability(
 /// Secret-free Bedrock credential-presence result shared by listing and doctor.
 ///
 /// This mirrors the explicit inputs accepted by runtime credential resolution:
-/// a complete configured pair, the fixed default environment pair, or an
-/// explicit profile name. It intentionally does not read shared AWS profile
+/// a complete configured pair, a selected profile, or ambient bearer or
+/// signing credentials. It intentionally does not read shared AWS profile
 /// files or retain any credential value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BedrockAuthPresence {
     ConfigPair { secret_env: String },
     DefaultEnvPair,
+    EnvBearer,
     ConfigProfile { profile: String },
     EnvProfile { profile: String },
     MissingConfigPair { secret_env: Option<String> },
@@ -984,21 +1082,6 @@ pub(crate) fn bedrock_auth_presence(
         };
     }
 
-    let environment_access_key = env_var("AWS_ACCESS_KEY_ID");
-    let environment_secret_key = env_var("AWS_SECRET_ACCESS_KEY");
-    let environment_session_token = env_var("AWS_SESSION_TOKEN");
-    let environment_attempted = environment_access_key.is_some()
-        || environment_secret_key.is_some()
-        || environment_session_token.is_some();
-    if environment_attempted {
-        if complete_bedrock_credential_pair(
-            environment_access_key.as_deref(),
-            environment_secret_key.as_deref(),
-        ) {
-            return BedrockAuthPresence::DefaultEnvPair;
-        }
-        return BedrockAuthPresence::MissingDefaultEnvPair;
-    }
     if let Some(profile) = bedrock
         .profile
         .as_deref()
@@ -1010,6 +1093,15 @@ pub(crate) fn bedrock_auth_presence(
     }
     if let Some(profile) = env_var("AWS_PROFILE").filter(|profile| !profile.trim().is_empty()) {
         return BedrockAuthPresence::EnvProfile { profile };
+    }
+    if env_value_present(env_var, "AWS_BEARER_TOKEN_BEDROCK") {
+        return BedrockAuthPresence::EnvBearer;
+    }
+    if complete_bedrock_credential_pair(
+        env_var("AWS_ACCESS_KEY_ID").as_deref(),
+        env_var("AWS_SECRET_ACCESS_KEY").as_deref(),
+    ) {
+        return BedrockAuthPresence::DefaultEnvPair;
     }
     BedrockAuthPresence::MissingDefaultEnvPair
 }
@@ -1073,6 +1165,29 @@ fn vertex_availability(
     availability
 }
 
+fn anthropic_product_catalog() -> Result<Vec<ModelInfo>, String> {
+    let catalog = Catalog::builtin().map_err(|error| error.to_string())?;
+    let published = catalog
+        .models("anthropic", CatalogOperation::Chat)
+        .ok_or_else(|| "built-in catalog has no Anthropic models".to_owned())?;
+    let mut models = published
+        .map(|entry| {
+            let mut model = entry
+                .to_chat_model_info()
+                .map_err(|error| error.to_string())?;
+            // The product-wide Anthropic base applies to every catalog entry.
+            model.base_url = None;
+            Ok(model)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    for alias in opi_ai::providers::anthropic::model_catalog() {
+        if !models.iter().any(|model| model.id == alias.id) {
+            models.push(alias);
+        }
+    }
+    Ok(models)
+}
+
 fn build_list_models_metadata(
     config: &OpiConfig,
     provider_id: &str,
@@ -1080,7 +1195,7 @@ fn build_list_models_metadata(
     let (proxy, models) = match provider_id {
         "anthropic" => (
             config.providers.anthropic.proxy.as_ref(),
-            opi_ai::providers::anthropic::model_catalog(),
+            anthropic_product_catalog().map_err(ListModelsError::Config)?,
         ),
         "openai" => (
             config.providers.openai.proxy.as_ref(),
@@ -1088,7 +1203,7 @@ fn build_list_models_metadata(
         ),
         "openrouter" => (
             config.providers.openrouter.proxy.as_ref(),
-            opi_ai::providers::openrouter::model_catalog(),
+            remote_catalog::openrouter_chat_models(),
         ),
         "mistral" => (
             config.providers.mistral.proxy.as_ref(),
@@ -1232,10 +1347,9 @@ fn build_openai_compatible_profile(
 
 fn build_custom_provider(
     profile: &CustomProviderConfig,
+    headers: ProviderHeaders,
 ) -> Result<opi_ai::providers::mapped::ApiMappedProvider, ProviderBuildError> {
     let client = build_proxied_client(profile.proxy.as_ref())?;
-    let headers = opi_ai::api::shared::headers::ProviderHeaders::try_new(profile.headers.clone())
-        .map_err(|error| ProviderBuildError::Config(error.to_string()))?;
     let mut routes: std::collections::BTreeMap<WireApi, Box<dyn Provider>> =
         std::collections::BTreeMap::new();
     for wire in profile
@@ -1316,6 +1430,13 @@ pub async fn build_provider_with_resolver(
     config: &OpiConfig,
     resolver: &crate::credential_store::CredentialResolver,
 ) -> Result<Box<dyn Provider>, ProviderBuildError> {
+    // This compatibility entry returns just the adapter. The bundle entry
+    // retains the runtime resolver that supplies live configured options.
+    if let Ok((provider_id, _)) = parse_model_spec(&config.defaults.model)
+        && config.providers.custom.contains_key(provider_id)
+    {
+        return build_runtime_adapter(config, provider_id);
+    }
     build_provider_with_resolver_outcome(config, resolver)
         .await
         .map(|outcome| outcome.provider)
@@ -1359,8 +1480,8 @@ async fn build_provider_with_resolver_outcome(
 // OAuth provider construction
 // ---------------------------------------------------------------------------
 
-/// Build Anthropic with per-stream credential-source precedence: stored OAuth,
-/// `ANTHROPIC_OAUTH_TOKEN`, then the configured API-key environment source.
+/// Build Anthropic with per-stream stored credentials, raw Bearer, subscription
+/// token, and API-key selection.
 /// Construction never requires an immediately available credential.
 async fn build_anthropic_live_auth(
     config: &OpiConfig,
@@ -1370,7 +1491,8 @@ async fn build_anthropic_live_auth(
     let (provider, auth_resolver) = build_anthropic_route(config, resolver, registry)?;
     let mut diagnostics = Vec::new();
     let higher_priority_oauth = resolver.has_oauth_credential("anthropic").await?
-        || resolver.env_value("ANTHROPIC_OAUTH_TOKEN").is_some();
+        || resolver.env_value("ANTHROPIC_OAUTH_TOKEN").is_some()
+        || resolver.env_value(ANTHROPIC_AUTH_TOKEN_ENV).is_some();
     if !higher_priority_oauth {
         match resolver
             .resolve_api_key("anthropic", &config.providers.anthropic.api_key_env)
@@ -1427,7 +1549,7 @@ fn build_anthropic_route(
     });
     let provider = opi_ai::providers::anthropic::AnthropicProvider::for_route(
         "anthropic".into(),
-        opi_ai::providers::anthropic::model_catalog(),
+        anthropic_product_catalog().map_err(ProviderBuildError::Config)?,
         config.providers.anthropic.base_url.clone(),
         opi_ai::api::shared::headers::ProviderHeaders::default(),
         client,
@@ -1439,19 +1561,25 @@ fn build_anthropic_route(
 
 /// Build GitHub Copilot's static catalog over three concrete wire routes.
 ///
-/// All routes share one lazy store-backed resolver, so each stream observes
-/// the current OAuth token and any per-credential enterprise base URL.
-async fn build_copilot_oauth(
+/// The three routes resolve the saved OAuth account or literal env bearer on
+/// each call. The current OAuth account can supply its own enterprise URL.
+fn build_copilot(
     resolver: &CredentialResolver,
     registry: &OAuthProviderRegistry,
 ) -> Result<ProviderAuthPair, ProviderBuildError> {
-    let oauth = registry.lookup("github-copilot").ok_or_else(|| {
+    let oauth = registry.lookup(COPILOT).ok_or_else(|| {
         ProviderBuildError::Config("no github-copilot OAuth provider registered".into())
     })?;
-    let client = build_proxied_client(None)?;
-    let auth: Arc<dyn opi_ai::AuthResolver> = Arc::new(AuthSource::Store {
-        resolver: Arc::new(resolver.clone()),
-        provider_id: "github-copilot".into(),
+    build_copilot_with_client(resolver, oauth, build_proxied_client(None)?)
+}
+
+fn build_copilot_with_client(
+    resolver: &CredentialResolver,
+    oauth: Arc<dyn opi_ai::OAuthProvider>,
+    client: Arc<opi_ai::http::HttpClient>,
+) -> Result<ProviderAuthPair, ProviderBuildError> {
+    let auth: Arc<dyn opi_ai::AuthResolver> = Arc::new(CopilotAuth {
+        resolver: resolver.clone(),
         oauth,
     });
     let headers = opi_ai::api::shared::headers::ProviderHeaders::try_new(
@@ -1520,18 +1648,56 @@ async fn build_copilot_oauth(
     Ok((Box::new(provider), auth))
 }
 
+/// Resolve one transport for Codex OAuth, WebSocket and SSE.
+fn codex_proxy(config: &OpiConfig) -> Result<opi_ai::http::ProxyConfig, ProviderBuildError> {
+    use opi_ai::http::proxy_from_env;
+
+    let mut proxy = proxy_from_env();
+    // Pi fills HTTPS_PROXY for the secure upstream independently of HTTP_PROXY.
+    if std::env::var_os("HTTPS_PROXY").is_none()
+        && std::env::var_os("https_proxy").is_none()
+        && let Some(saved) = config
+            .pi_copilot
+            .as_ref()
+            .and_then(|profile| profile.http_proxy())
+    {
+        let valid = reqwest::Url::parse(&saved)
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some());
+        if !valid {
+            return Err(ProviderBuildError::Config(
+                "invalid saved Pi HTTP proxy URL".into(),
+            ));
+        }
+        proxy.url = Some(saved);
+    }
+    Ok(proxy)
+}
+
+fn codex_client(config: &OpiConfig) -> Result<Arc<opi_ai::http::HttpClient>, ProviderBuildError> {
+    opi_ai::http::HttpClientBuilder::new()
+        .proxy(codex_proxy(config)?)
+        .build()
+        .map(Arc::new)
+        .map_err(|error| ProviderBuildError::Config(error.to_string()))
+}
+
 /// Build the dedicated Codex Responses provider over lazy stored OAuth.
 async fn build_codex_oauth(
+    config: &OpiConfig,
     resolver: &CredentialResolver,
     registry: &OAuthProviderRegistry,
+    client: Option<&Arc<opi_ai::http::HttpClient>>,
 ) -> Result<ProviderAuthPair, ProviderBuildError> {
-    let oauth = registry.lookup("openai-codex").ok_or_else(|| {
+    let oauth = registry.lookup(CODEX).ok_or_else(|| {
         ProviderBuildError::Config("no openai-codex OAuth provider registered".into())
     })?;
-    let client = build_proxied_client(None)?;
+    let client = match client {
+        Some(client) => client.clone(),
+        None => codex_client(config)?,
+    };
     let auth: Arc<dyn opi_ai::AuthResolver> = Arc::new(AuthSource::Store {
         resolver: Arc::new(resolver.clone()),
-        provider_id: "openai-codex".into(),
+        provider_id: CODEX.into(),
         oauth,
     });
     let provider = opi_ai::providers::openai_codex::OpenAiCodexResponsesProvider::new(
@@ -1551,15 +1717,15 @@ async fn build_codex_oauth(
 /// Routing:
 /// - `github-copilot:` / `openai-codex:` model specs are OAuth-only -> their
 ///   OAuth builder.
-/// - `anthropic:` -> precedence: stored OAuth credential >
-///   `ANTHROPIC_OAUTH_TOKEN` env > API-key env/fallback.
+/// - `anthropic:` -> stored OAuth, raw Bearer when no credential is stored,
+///   and the layered subscription-token and API-key sources.
 /// - everything else -> the API-key path.
 pub async fn build_provider_with_oauth(
     config: &OpiConfig,
     resolver: &CredentialResolver,
     registry: &OAuthProviderRegistry,
 ) -> Result<Box<dyn Provider>, ProviderBuildError> {
-    build_provider_with_oauth_outcome(config, resolver, registry)
+    build_provider_with_oauth_outcome(config, resolver, registry, None)
         .await
         .map(|outcome| outcome.provider)
 }
@@ -1568,6 +1734,7 @@ async fn build_provider_with_oauth_outcome(
     config: &OpiConfig,
     resolver: &CredentialResolver,
     registry: &OAuthProviderRegistry,
+    codex_transport: Option<&Arc<opi_ai::http::HttpClient>>,
 ) -> Result<ProviderBuildOutcome, ProviderBuildError> {
     let spec = &config.defaults.model;
     let (provider_id, _) = parse_model_spec(spec).map_err(|_| {
@@ -1576,10 +1743,9 @@ async fn build_provider_with_oauth_outcome(
         ))
     })?;
     match provider_id {
-        "github-copilot" => build_copilot_oauth(resolver, registry)
-            .await
+        "github-copilot" => build_copilot(resolver, registry)
             .map(|(p, a)| ProviderBuildOutcome::without_diagnostics(p, a)),
-        "openai-codex" => build_codex_oauth(resolver, registry)
+        CODEX => build_codex_oauth(config, resolver, registry, codex_transport)
             .await
             .map(|(p, a)| ProviderBuildOutcome::without_diagnostics(p, a)),
         "anthropic" => build_anthropic_live_auth(config, resolver, registry).await,
@@ -1597,29 +1763,436 @@ pub async fn build_provider_bundle(
     user_config_dir: std::path::PathBuf,
     backend_factory: crate::credential_store::KeyringBackendFactory,
 ) -> Result<ProviderBundle, ProviderBuildError> {
-    let store = Arc::new(
-        crate::credential_store::keychain_store_from_factory(user_config_dir, backend_factory)
-            .await,
-    );
+    build_provider_bundle_inner(
+        config,
+        user_config_dir,
+        backend_factory,
+        CatalogStartup::OnDemand,
+        false,
+    )
+    .await
+    .map(|startup| startup.bundle)
+}
+
+/// Network policy for catalog work at one product entry point.
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CatalogStartup {
+    Offline,
+    OnDemand,
+    Session,
+}
+
+struct SessionProviderStartup {
+    bundle: ProviderBundle,
+    migrated_model: Option<String>,
+    public_catalog: Option<StartupPublicCatalog>,
+}
+
+/// Resolve a migrated startup model and assemble the product's session routes.
+#[doc(hidden)]
+pub async fn build_product_session(
+    config: &mut OpiConfig,
+    user_config_dir: std::path::PathBuf,
+    backend_factory: crate::credential_store::KeyringBackendFactory,
+    catalog_startup: CatalogStartup,
+) -> Result<(ProviderBundle, Option<StartupPublicCatalog>), ProviderBuildError> {
+    let startup = build_provider_bundle_inner(
+        config,
+        user_config_dir,
+        backend_factory,
+        catalog_startup,
+        true,
+    )
+    .await?;
+    if let Some(model) = startup.migrated_model {
+        config.defaults.model = model;
+    }
+    Ok((startup.bundle, startup.public_catalog))
+}
+
+async fn build_provider_bundle_inner(
+    config: &OpiConfig,
+    user_config_dir: std::path::PathBuf,
+    backend_factory: crate::credential_store::KeyringBackendFactory,
+    catalog_startup: CatalogStartup,
+    select_pi_startup: bool,
+) -> Result<SessionProviderStartup, ProviderBuildError> {
+    let catalog_startup = if std::env::var_os("PI_OFFLINE").is_some() {
+        CatalogStartup::Offline
+    } else {
+        catalog_startup
+    };
+    let radius = RadiusStartup::from_config(config, &user_config_dir)?;
+    let store = product_credential_store(&user_config_dir, backend_factory, radius.as_ref()).await;
+    let mut catalog_diagnostics = Vec::new();
+    adopt_pi_accounts(config, &store, &mut catalog_diagnostics).await;
+    let catalogs = cached_remote_catalogs(&user_config_dir, &mut catalog_diagnostics);
     let resolver = crate::credential_store::CredentialResolver::production(store.clone());
-    let registry = crate::oauth::OAuthProviderRegistry::registry_with_builtins();
-    let outcome = build_provider_with_oauth_outcome(config, &resolver, &registry).await?;
+    let codex_model = if select_pi_startup {
+        select_codex_startup_model(config, &user_config_dir, &store).await
+    } else {
+        None
+    };
+    let copilot_model = if select_pi_startup && codex_model.is_none() {
+        select_copilot_startup_model(config, &user_config_dir, &store, &resolver, &catalogs).await
+    } else {
+        None
+    };
+    let openrouter = cached_openrouter(
+        config,
+        &resolver,
+        &user_config_dir,
+        &mut catalog_diagnostics,
+    )
+    .await;
+    let openrouter_model = if select_pi_startup && codex_model.is_none() && copilot_model.is_none()
+    {
+        select_openrouter_startup_model(config, &user_config_dir, &resolver, openrouter.as_ref())
+            .await
+    } else {
+        None
+    };
+    let mut registry = crate::oauth::OAuthProviderRegistry::registry_with_builtins();
+    let codex_transport = codex_client(config);
+    let codex_transport = codex_transport.as_ref().ok();
+    if let Some(client) = codex_transport {
+        registry
+            .set_codex_transport(client)
+            .map_err(|error| ProviderBuildError::Config(error.to_string()))?;
+    }
+    let requested_radius = config.defaults.model.strip_prefix("radius:");
+    let mut radius_route = None;
+    let mut radius_diagnostics = Vec::new();
+    if let Some(radius) = radius {
+        let prepared = prepare_radius(
+            &radius,
+            &user_config_dir,
+            &store,
+            requested_radius,
+            catalog_startup,
+        )
+        .await?;
+        radius_diagnostics = prepared.diagnostics;
+        let flow = radius.gateway.oauth_flow();
+        let auth = opi_ai::providers::collection::radius_chat_auth(
+            Arc::new(opi_ai::auth::AmbientAuthContext),
+            store.clone(),
+            flow.clone(),
+        );
+        registry.register(flow).expect("Radius OAuth id is unique");
+        radius_route = Some((
+            Box::new(radius.gateway.chat_provider(prepared.models)) as Box<dyn Provider>,
+            auth,
+        ));
+    }
+    let outcome = if requested_radius.is_some()
+        && let Some((provider, auth)) = radius_route.take()
+    {
+        ProviderBuildOutcome::without_diagnostics(provider, auth)
+    } else if codex_model.is_some() {
+        let (provider, auth) =
+            build_codex_oauth(config, &resolver, &registry, codex_transport).await?;
+        ProviderBuildOutcome::without_diagnostics(provider, auth)
+    } else if copilot_model.is_some() {
+        let (provider, auth) = build_copilot(&resolver, &registry)?;
+        ProviderBuildOutcome::without_diagnostics(provider, auth)
+    } else if openrouter_model.is_some() {
+        let (provider, auth) = build_runtime_route(config, OPENROUTER, &resolver)?;
+        ProviderBuildOutcome::without_diagnostics(provider, auth)
+    } else {
+        build_provider_with_oauth_outcome(config, &resolver, &registry, codex_transport).await?
+    };
     let active_provider_id = outcome.provider.id().to_owned();
-    let (extra_routes, skipped_route_diagnostics) =
-        build_extra_dispatch_routes(config, &resolver, &registry, &active_provider_id).await;
+    let (mut extra_routes, skipped_route_diagnostics) = build_extra_dispatch_routes(
+        config,
+        &resolver,
+        &registry,
+        &active_provider_id,
+        codex_transport,
+    )
+    .await;
+    extra_routes.extend(radius_route);
     let ProviderBuildOutcome {
         provider,
         auth_resolver,
         mut diagnostics,
     } = outcome;
     diagnostics.extend(skipped_route_diagnostics);
-    Ok(ProviderBundle {
-        provider,
-        auth_resolver,
-        extra_routes,
-        store,
-        resolver,
-        registry,
+    diagnostics.extend(radius_diagnostics);
+    diagnostics.extend(catalog_diagnostics);
+    let mut openrouter = openrouter;
+    let mut openrouter_catalog = None;
+    let mut public_baselines = std::collections::HashMap::new();
+    let online_startup = catalog_startup == CatalogStartup::Session;
+    let mut restore = |(mut route, auth): ProviderAuthPair| {
+        if route.id() == OPENROUTER {
+            let (route, auth, catalog) = remote_catalog::OpenRouterSessionCatalog::bind(
+                config.providers.openrouter.base_url.as_deref(),
+                route,
+                auth,
+                openrouter.take(),
+            );
+            openrouter_catalog = Some(catalog);
+            return (route, auth);
+        }
+        if online_startup && remote_catalog::PROVIDERS.contains(&route.id()) {
+            public_baselines.insert(route.id().to_owned(), route.models().to_vec());
+        }
+        if let Some(models) = remote_catalog::overlay_chat(route.id(), route.models(), &catalogs)
+            && route.replace_model_catalog(models).is_err()
+        {
+            diagnostics.push(Diagnostic::new(
+                Severity::Warning,
+                "remote_model_catalog",
+                SOURCE_PROVIDER,
+                format!("Could not apply cached model catalog for {}", route.id()),
+            ));
+        }
+        (route, auth)
+    };
+    let (provider, auth_resolver) = restore((provider, auth_resolver));
+    let extra_routes = extra_routes.into_iter().map(restore).collect();
+    let startup_public_catalog = (online_startup
+        && (!public_baselines.is_empty() || openrouter_catalog.is_some()))
+    .then(|| StartupPublicCatalog {
+        config: config.clone(),
+        user_dir: user_config_dir,
+        store: store.clone(),
+        baselines: public_baselines,
+        openrouter: openrouter_catalog,
+    });
+    Ok(SessionProviderStartup {
+        bundle: ProviderBundle {
+            provider,
+            auth_resolver,
+            extra_routes,
+            store,
+            resolver,
+            registry,
+            diagnostics,
+        },
+        migrated_model: codex_model.or(copilot_model).or(openrouter_model),
+        public_catalog: startup_public_catalog,
+    })
+}
+
+async fn select_copilot_startup_model(
+    config: &OpiConfig,
+    user_config_dir: &std::path::Path,
+    store: &crate::credential_store::KeychainCredentialStore,
+    resolver: &CredentialResolver,
+    catalogs: &remote_catalog::Catalogs,
+) -> Option<String> {
+    if config.startup_model_explicit
+        || config.defaults.model != crate::config::DEFAULT_STARTUP_MODEL
+    {
+        return None;
+    }
+    let saved = match Adoption::read(user_config_dir, PiAccount::Copilot) {
+        Ok(Some(Adoption::Imported { model })) => model,
+        _ => {
+            resolver.env_value(COPILOT_ENV)?;
+            let anthropic_probe = std::collections::HashMap::from([(
+                "anthropic".to_owned(),
+                store.probe_metadata("anthropic").await,
+            )]);
+            let anthropic = ProviderAvailability::anthropic(
+                &config.providers.anthropic.api_key_env,
+                &|name| resolver.env_value(name),
+                &anthropic_probe,
+            );
+            if anthropic.state == AvailabilityState::Present {
+                return None;
+            }
+            config
+                .pi_copilot
+                .as_ref()
+                .and_then(|profile| profile.saved_model(PiAccount::Copilot))
+        }
+    };
+    let available = CopilotChatAvailability::read(store).await.ok()?;
+    let builtin = crate::github_copilot::github_copilot_catalog();
+    let models = remote_catalog::overlay_chat(COPILOT, &builtin, catalogs);
+    crate::github_copilot::inherited_startup_model(
+        saved.as_deref(),
+        &available,
+        models.as_deref().unwrap_or(&builtin),
+    )
+}
+
+async fn select_codex_startup_model(
+    config: &OpiConfig,
+    user_config_dir: &std::path::Path,
+    store: &crate::credential_store::KeychainCredentialStore,
+) -> Option<String> {
+    if config.startup_model_explicit
+        || config.defaults.model != crate::config::DEFAULT_STARTUP_MODEL
+    {
+        return None;
+    }
+    let Ok(Some(Adoption::Imported { model: Some(model) })) =
+        Adoption::read(user_config_dir, PiAccount::Codex)
+    else {
+        return None;
+    };
+    if store.probe_metadata(CODEX).await.kind != Some(StoredCredentialKind::OAuthToken) {
+        return None;
+    }
+    crate::openai_codex::openai_codex_catalog()
+        .iter()
+        .any(|entry| entry.id == model)
+        .then(|| format!("{CODEX}:{model}"))
+}
+
+async fn adopt_pi_accounts(
+    config: &OpiConfig,
+    store: &crate::credential_store::KeychainCredentialStore,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(profile) = config.pi_copilot.as_ref() else {
+        return;
+    };
+    for (account, code, label) in [
+        (
+            PiAccount::Copilot,
+            "copilot_pi_account_import",
+            "GitHub Copilot",
+        ),
+        (PiAccount::Codex, "codex_pi_account_import", "OpenAI Codex"),
+        (
+            PiAccount::OpenRouter,
+            "openrouter_pi_account_import",
+            "OpenRouter",
+        ),
+    ] {
+        if store.adopt_pi_account(profile, account).await.is_err() {
+            diagnostics.push(Diagnostic::new(
+                Severity::Warning,
+                code,
+                SOURCE_PROVIDER,
+                format!("Could not import the saved Pi {label} account. Check the Pi profile and keychain access."),
+            ));
+        }
+    }
+}
+
+async fn product_credential_store(
+    config_dir: &std::path::Path,
+    backend_factory: crate::credential_store::KeyringBackendFactory,
+    radius: Option<&RadiusStartup>,
+) -> Arc<crate::credential_store::KeychainCredentialStore> {
+    let store = crate::credential_store::keychain_store_from_factory(
+        config_dir.to_owned(),
+        backend_factory,
+    )
+    .await;
+    Arc::new(if let Some(radius) = radius {
+        store.with_radius_entry(radius.entry.clone())
+    } else {
+        store
+    })
+}
+
+struct PreparedRadius {
+    models: Vec<ModelInfo>,
+    listed: bool,
+    diagnostics: Vec<Diagnostic>,
+}
+
+async fn prepare_radius(
+    radius: &RadiusStartup,
+    config_dir: &std::path::Path,
+    store: &Arc<crate::credential_store::KeychainCredentialStore>,
+    requested: Option<&str>,
+    catalog_startup: CatalogStartup,
+) -> Result<PreparedRadius, ProviderBuildError> {
+    use opi_ai::{CredentialStore, ModelsRefreshOptions};
+
+    let catalog_error =
+        || ProviderBuildError::Config("could not open the opi Radius model directory".into());
+    tokio::fs::create_dir_all(&radius.state_dir)
+        .await
+        .map_err(|_| catalog_error())?;
+    let catalog_path = radius.state_dir.join("models-store.json");
+    let models_store = tokio::task::spawn_blocking(move || opi_ai::ModelsStore::open(catalog_path))
+        .await
+        .map_err(|_| catalog_error())?
+        .map_err(|_| catalog_error())?;
+    let catalog_missing = !models_store.snapshot().catalogs.contains_key("radius");
+    let mut models = Models::new();
+    models.set_models_store(models_store);
+    models.set_credential_store(store.clone());
+    opi_ai::providers::collection::register_builtin_radius(
+        &mut models,
+        Arc::new(opi_ai::auth::AmbientAuthContext),
+        radius.gateway.clone(),
+    )
+    .map_err(|_| ProviderBuildError::Config("could not register the Radius model route".into()))?;
+    let imported = radius
+        .import(config_dir, &mut models, store, catalog_missing)
+        .await?;
+    let options = ModelsRefreshOptions {
+        allow_network: false,
+        ..Default::default()
+    };
+    models
+        .refresh(options.clone())
+        .await
+        .map_err(|_| catalog_error())?;
+    let available = store.probe("radius").await.is_present()
+        || std::env::var("RADIUS_API_KEY").is_ok_and(|secret| !secret.is_empty());
+    let mut diagnostics = Vec::new();
+    if !imported {
+        diagnostics.push(Diagnostic::new(
+            Severity::Warning,
+            "radius_pi_account_pending",
+            SOURCE_PROVIDER,
+            "Radius could not adopt the saved Pi account. Check keychain access and the saved account's gateway.",
+        ));
+    }
+    // A one-shot invocation can use its cached selection. Long-lived sessions
+    // refresh the active Radius catalog once before freezing the route set.
+    if available
+        && catalog_startup != CatalogStartup::Offline
+        && requested.is_some_and(|id| {
+            catalog_startup == CatalogStartup::Session || models.get_model("radius", id).is_none()
+        })
+    {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut refresh = std::pin::pin!(models.refresh_with(
+            ModelsRefreshOptions {
+                allow_network: true,
+                ..options
+            },
+            &cancel,
+        ));
+        let response =
+            match tokio::time::timeout(std::time::Duration::from_secs(5), refresh.as_mut()).await {
+                Ok(result) => result,
+                Err(_) => {
+                    cancel.cancel();
+                    refresh.await
+                }
+            };
+        if !response.is_ok_and(|report| {
+            report.status() == opi_ai::RefreshStatus::Published
+                && report
+                    .entries()
+                    .iter()
+                    .all(|entry| !entry.outcome.is_failure())
+        }) {
+            diagnostics.push(Diagnostic::new(
+                Severity::Warning,
+                "radius_catalog_refresh_failed",
+                SOURCE_PROVIDER,
+                "Radius could not refresh its model directory. Check the network and the saved account.",
+            ));
+        }
+    }
+    Ok(PreparedRadius {
+        models: models.get_models(Some("radius")),
+        listed: available || !imported,
         diagnostics,
     })
 }
@@ -1641,6 +2214,7 @@ async fn build_extra_dispatch_routes(
     resolver: &CredentialResolver,
     registry: &OAuthProviderRegistry,
     active_provider_id: &str,
+    codex_transport: Option<&Arc<opi_ai::http::HttpClient>>,
 ) -> (Vec<ProviderAuthPair>, Vec<Diagnostic>) {
     let mut routes = Vec::new();
     let mut skipped = Vec::new();
@@ -1649,8 +2223,8 @@ async fn build_extra_dispatch_routes(
             continue;
         }
         let route = match *provider_id {
-            "github-copilot" => build_copilot_oauth(resolver, registry).await,
-            "openai-codex" => build_codex_oauth(resolver, registry).await,
+            "github-copilot" => build_copilot(resolver, registry),
+            CODEX => build_codex_oauth(config, resolver, registry, codex_transport).await,
             "anthropic" => build_anthropic_route(config, resolver, registry),
             _ => build_runtime_route(config, provider_id, resolver),
         };
@@ -1791,21 +2365,14 @@ fn route_credentials(
         )),
         _ => config
             .providers
-            .custom
+            .openai_compatible
             .get(provider_id)
-            .map(|profile| (profile.api_key_env.clone(), profile.auth_scheme.clone()))
-            .or_else(|| {
-                config
-                    .providers
-                    .openai_compatible
-                    .get(provider_id)
-                    .map(|profile| {
-                        let default_env = profile_api_key_env_default(&profile.id);
-                        (
-                            resolve_env_name(&profile.api_key_env, &default_env),
-                            opi_ai::AuthScheme::Bearer,
-                        )
-                    })
+            .map(|profile| {
+                let default_env = profile_api_key_env_default(&profile.id);
+                (
+                    resolve_env_name(&profile.api_key_env, &default_env),
+                    opi_ai::AuthScheme::Bearer,
+                )
             }),
     }
 }
@@ -1818,7 +2385,7 @@ fn route_auth_resolver(
     config: &OpiConfig,
     provider_id: &str,
     resolver: &CredentialResolver,
-) -> Arc<dyn opi_ai::AuthResolver> {
+) -> Arc<CredentialAuthResolver> {
     let (env_name, scheme) = route_credentials(config, provider_id)
         .expect("route_auth_resolver is only called for single-credential providers");
     Arc::new(CredentialAuthResolver {
@@ -1827,6 +2394,68 @@ fn route_auth_resolver(
         env_name,
         scheme,
     })
+}
+
+fn build_openrouter_adapter(
+    config: &OpiConfig,
+    catalog: Vec<ModelInfo>,
+) -> Result<Box<dyn Provider>, ProviderBuildError> {
+    let config = &config.providers.openrouter;
+    let client = build_proxied_client(config.proxy.as_ref())?;
+    let base = remote_catalog::openrouter_root(config.base_url.as_deref());
+    let headers = openrouter_headers(config);
+    let completions = |models| -> Box<dyn Provider> {
+        Box::new(
+            opi_ai::providers::openai::OpenAiChatProvider::new_for_profile(
+                base.into(),
+                "openrouter".into(),
+                Default::default(),
+                headers.clone(),
+                models,
+            )
+            .with_shared_client(client.clone()),
+        )
+    };
+    let (messages, chat): (Vec<_>, Vec<_>) = catalog
+        .iter()
+        .cloned()
+        .partition(|model| model.wire_api == WireApi::AnthropicMessages);
+    if messages.is_empty() {
+        return validate_single_wire_provider(completions(chat), WireApi::OpenAiCompletions);
+    }
+    let mut routes = Vec::new();
+    if !chat.is_empty() {
+        routes.push((WireApi::OpenAiCompletions, completions(chat)));
+    }
+    let native = Box::new(opi_ai::providers::anthropic::AnthropicProvider::for_route(
+        "openrouter".into(),
+        messages.clone(),
+        Some(base.into()),
+        ProviderHeaders::try_new(headers).map_err(|e| ProviderBuildError::Config(e.to_string()))?,
+        client,
+        false,
+    ));
+    routes.push((
+        WireApi::AnthropicMessages,
+        opi_ai::providers::collection::builtin_route("openrouter", messages, native),
+    ));
+    opi_ai::providers::mapped::ApiMappedProvider::try_new("openrouter", catalog, routes)
+        .map(|provider| Box::new(provider) as Box<dyn Provider>)
+        .map_err(|error| ProviderBuildError::Config(error.to_string()))
+}
+
+fn openrouter_headers(config: &crate::config::OpenRouterProviderConfig) -> Vec<(String, String)> {
+    vec![
+        (
+            "HTTP-Referer".into(),
+            config
+                .referer
+                .as_deref()
+                .unwrap_or("https://github.com/OdradekAI/opi")
+                .into(),
+        ),
+        ("X-Title".into(), "opi".into()),
+    ]
 }
 
 /// Build the concrete provider adapter for `provider_id` without resolving any
@@ -1872,38 +2501,7 @@ fn build_runtime_adapter(
             )
         }
         "openrouter" => {
-            let client = build_proxied_client(config.providers.openrouter.proxy.as_ref())?;
-            // If a custom referer is configured, build the provider directly with it.
-            let provider = if let Some(ref referer) = config.providers.openrouter.referer {
-                let base_url = config
-                    .providers
-                    .openrouter
-                    .base_url
-                    .clone()
-                    .unwrap_or_else(|| "https://openrouter.ai/api".into());
-                let compat = opi_ai::providers::openai::CompatConfig::default();
-                let extra_headers = vec![
-                    ("HTTP-Referer".into(), referer.clone()),
-                    ("X-Title".into(), "opi".into()),
-                ];
-                opi_ai::providers::openai::OpenAiChatProvider::new_for_profile(
-                    base_url,
-                    "openrouter".into(),
-                    compat,
-                    extra_headers,
-                    opi_ai::providers::openrouter::model_catalog(),
-                )
-                .with_shared_client(client)
-            } else {
-                opi_ai::providers::openrouter::openrouter_provider(
-                    config.providers.openrouter.base_url.clone(),
-                )
-                .with_shared_client(client)
-            };
-            (
-                Box::new(provider) as Box<dyn Provider>,
-                WireApi::OpenAiCompletions,
-            )
+            return build_openrouter_adapter(config, remote_catalog::openrouter_chat_models());
         }
         "mistral" => {
             let client = build_proxied_client(config.providers.mistral.proxy.as_ref())?;
@@ -1967,7 +2565,10 @@ fn build_runtime_adapter(
             // Custom providers may map multiple wires; they skip the single-wire
             // catalog guard.
             if let Some(profile) = config.providers.custom.get(other) {
-                return build_custom_provider(profile).map(|p| Box::new(p) as Box<dyn Provider>);
+                let headers = custom_provider_headers(&profile.models, profile.headers.clone())
+                    .map_err(|error| ProviderBuildError::Config(error.to_string()))?;
+                return build_custom_provider(profile, headers)
+                    .map(|p| Box::new(p) as Box<dyn Provider>);
             }
             if let Some(profile) = config.providers.openai_compatible.get(other) {
                 let client = build_proxied_client(profile.proxy.as_ref())?;
@@ -1998,6 +2599,14 @@ fn build_runtime_route(
     }
     if provider_id == "google-vertex" {
         return build_vertex_route(config, resolver);
+    }
+    if let Some(profile) = config.providers.custom.get(provider_id) {
+        let headers = custom_provider_headers(&profile.models, profile.headers.clone())
+            .map_err(|error| ProviderBuildError::Config(error.to_string()))?;
+        let (fixed, options) = headers.into_chat_options();
+        let provider = build_custom_provider(profile, fixed)?;
+        let auth = configured_auth::ConfiguredAuthResolver::new(profile, resolver.clone(), options);
+        return Ok((Box::new(provider), Arc::new(auth)));
     }
     let provider = build_runtime_adapter(config, provider_id)?;
     let auth_resolver = route_auth_resolver(config, provider_id, resolver);
@@ -2546,7 +3155,13 @@ pub fn build_collection_for_listing(
     store_probe: &std::collections::HashMap<String, opi_ai::CredentialSource>,
 ) -> Result<Models, ListModelsError> {
     let store_probe = metadata_probes_from_sources(store_probe);
-    build_collection_for_listing_with_probes(config, &store_probe)
+    build_collection_for_listing_with_probes(
+        config,
+        &store_probe,
+        &remote_catalog::Catalogs::new(),
+        None,
+        None,
+    )
 }
 
 fn build_collection_for_listing_with_probes(
@@ -2555,6 +3170,9 @@ fn build_collection_for_listing_with_probes(
         String,
         crate::credential_store::CredentialMetadataProbe,
     >,
+    catalogs: &remote_catalog::Catalogs,
+    openrouter: Option<&[ModelInfo]>,
+    mut copilot_availability: Option<CopilotChatAvailability>,
 ) -> Result<Models, ListModelsError> {
     let mut collection = Models::new();
     for provider_id in BUILT_IN_PROVIDER_IDS {
@@ -2568,7 +3186,19 @@ fn build_collection_for_listing_with_probes(
         if !availability.listing_available() {
             continue;
         }
-        let provider = build_list_models_metadata(config, provider_id)?;
+        let mut provider = build_list_models_metadata(config, provider_id)?;
+        if *provider_id == COPILOT {
+            provider.copilot_availability = copilot_availability.take();
+        }
+        if *provider_id == "openrouter"
+            && let Some(models) = openrouter
+        {
+            provider.models = models.to_vec();
+        } else if let Some(models) =
+            remote_catalog::overlay_chat(provider_id, provider.models(), catalogs)
+        {
+            provider.models = models;
+        }
         // Preserve the store descriptor only when the live source selection
         // actually chose a compatible stored credential.
         let auth = match (
@@ -2692,13 +3322,226 @@ pub async fn build_collection_for_listing_with_store(
     config: &OpiConfig,
     store: &dyn crate::credential_store::CredentialMetadataStore,
 ) -> Result<Models, ListModelsError> {
+    build_collection_for_listing_with_catalogs(
+        config,
+        store,
+        &remote_catalog::Catalogs::new(),
+        None,
+        None,
+    )
+    .await
+}
+
+async fn build_collection_for_listing_with_catalogs(
+    config: &OpiConfig,
+    store: &dyn crate::credential_store::CredentialMetadataStore,
+    catalogs: &remote_catalog::Catalogs,
+    openrouter: Option<&[ModelInfo]>,
+    copilot_availability: Option<CopilotChatAvailability>,
+) -> Result<Models, ListModelsError> {
     let provider_ids = BUILT_IN_PROVIDER_IDS
         .iter()
         .filter(|provider_id| !matches!(**provider_id, "github-copilot" | "openai-codex"))
         .map(|provider_id| (*provider_id).to_owned())
         .chain(config.providers.custom.keys().cloned());
     let probes = crate::credential_store::collect_credential_probes(store, provider_ids).await;
-    build_collection_for_listing_with_probes(config, &probes)
+    build_collection_for_listing_with_probes(
+        config,
+        &probes,
+        catalogs,
+        openrouter,
+        copilot_availability,
+    )
+}
+
+pub(crate) async fn openrouter_account(
+    config: &OpiConfig,
+    resolver: &CredentialResolver,
+) -> Result<Option<remote_catalog::OpenRouterAccount>, opi_ai::CredentialStoreError> {
+    let profile = &config.providers.openrouter;
+    let env_name = resolve_env_name(&profile.api_key_env, "OPENROUTER_API_KEY");
+    Ok(resolver
+        .resolve_api_key("openrouter", &env_name)
+        .await?
+        .map(|key| remote_catalog::OpenRouterAccount::new(profile.base_url.as_deref(), key.value)))
+}
+
+async fn select_openrouter_startup_model(
+    config: &OpiConfig,
+    user_dir: &Path,
+    resolver: &CredentialResolver,
+    cached: Option<&(remote_catalog::OpenRouterAccount, Vec<ModelInfo>)>,
+) -> Option<String> {
+    if config.startup_model_explicit
+        || config.defaults.model != crate::config::DEFAULT_STARTUP_MODEL
+    {
+        return None;
+    }
+    let Adoption::Imported { model: Some(model) } =
+        Adoption::read(user_dir, PiAccount::OpenRouter).ok()??
+    else {
+        return None;
+    };
+    openrouter_account(config, resolver).await.ok()??;
+    let known = match cached {
+        Some((_, models)) => models.iter().any(|entry| entry.id == model),
+        None => remote_catalog::openrouter_chat_models()
+            .iter()
+            .any(|entry| entry.id == model),
+    };
+    known.then(|| format!("openrouter:{model}"))
+}
+
+async fn cached_openrouter(
+    config: &OpiConfig,
+    resolver: &CredentialResolver,
+    user_dir: &std::path::Path,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<(remote_catalog::OpenRouterAccount, Vec<ModelInfo>)> {
+    if !remote_catalog::OpenRouterAccount::has_cache(user_dir) {
+        return None;
+    }
+    let account = openrouter_account(config, resolver).await.ok().flatten()?;
+    match account.cached_models(user_dir) {
+        Ok(models) => models.map(|models| (account, models)),
+        Err(_) => {
+            diagnostics.push(Diagnostic::new(
+                Severity::Warning,
+                "remote_model_catalog",
+                SOURCE_PROVIDER,
+                "Could not read the cached OpenRouter account catalog. Using built-in models.",
+            ));
+            None
+        }
+    }
+}
+
+fn cached_remote_catalogs(
+    user_config_dir: &std::path::Path,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> remote_catalog::Catalogs {
+    match remote_catalog::read(user_config_dir) {
+        Ok(catalogs) => catalogs,
+        Err(_) => {
+            diagnostics.push(Diagnostic::new(
+                Severity::Warning,
+                "remote_model_catalog",
+                SOURCE_PROVIDER,
+                "Could not read the cached model catalog. Using built-in models.",
+            ));
+            remote_catalog::Catalogs::new()
+        }
+    }
+}
+
+/// Run the explicit product catalog refresh with a 15-second total deadline.
+/// Public catalogs require only provider configuration. OpenRouter also uses
+/// the current local key to request a separate account catalog.
+#[doc(hidden)]
+pub async fn refresh_model_catalogs(
+    config: &OpiConfig,
+    user_config_dir: &std::path::Path,
+    backend_factory: crate::credential_store::KeyringBackendFactory,
+    force: bool,
+    token: &tokio_util::sync::CancellationToken,
+) -> Result<(), String> {
+    let remote = remote_catalog::RemoteCatalog::production().map_err(|error| error.to_string())?;
+    refresh_model_catalogs_with(
+        config,
+        user_config_dir,
+        backend_factory,
+        force,
+        token,
+        &remote,
+    )
+    .await
+}
+
+pub(crate) async fn refresh_model_catalogs_with(
+    config: &OpiConfig,
+    user_config_dir: &std::path::Path,
+    backend_factory: crate::credential_store::KeyringBackendFactory,
+    force: bool,
+    token: &tokio_util::sync::CancellationToken,
+    remote: &remote_catalog::RemoteCatalog,
+) -> Result<(), String> {
+    let refresh = async {
+        let store = product_credential_store(user_config_dir, backend_factory, None).await;
+        let providers = configured_remote_catalog_providers(config, store.as_ref()).await;
+        let personalized = async {
+            if let Some(profile) = config.pi_copilot.as_ref() {
+                store
+                    .adopt_pi_account(profile, PiAccount::OpenRouter)
+                    .await
+                    .map_err(|_| {
+                        "could not import the saved Pi OpenRouter credential".to_owned()
+                    })?;
+            }
+            let resolver = CredentialResolver::production(store.clone());
+            if let Some(account) = openrouter_account(config, &resolver)
+                .await
+                .map_err(|_| "could not read the local OpenRouter credential".to_owned())?
+            {
+                let client = build_proxied_client(config.providers.openrouter.proxy.as_ref())
+                    .map_err(|_| "could not configure the OpenRouter HTTP client".to_owned())?;
+                remote
+                    .refresh_openrouter(user_config_dir, &account, &client, token)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok::<(), String>(())
+        };
+        let (report, personalized) = tokio::join!(
+            remote.refresh(user_config_dir, &providers, force, token),
+            personalized,
+        );
+        let mut report = report.map_err(|error| error.to_string())?;
+        if report.cancelled {
+            return Err("Model catalog refresh cancelled".to_owned());
+        }
+        if let Err(reason) = personalized {
+            report.errors.insert("openrouter".into(), reason);
+        }
+        if report.errors.is_empty() {
+            return Ok(());
+        }
+        let failures = report
+            .errors
+            .into_iter()
+            .map(|(provider, reason)| format!("{provider}: {reason}"))
+            .collect::<Vec<_>>();
+        Err(format!(
+            "Could not refresh model catalogs ({})",
+            failures.join(", ")
+        ))
+    };
+    tokio::select! {
+        biased;
+        _ = token.cancelled() => Err("Model catalog refresh cancelled".to_owned()),
+        result = tokio::time::timeout(remote_catalog::REFRESH_TIMEOUT, refresh) => {
+            result.map_err(|_| "Model catalog refresh timed out".to_owned())?
+        }
+    }
+}
+
+pub(crate) async fn configured_remote_catalog_providers(
+    config: &OpiConfig,
+    store: &dyn crate::credential_store::CredentialMetadataStore,
+) -> Vec<String> {
+    let ids = remote_catalog::PROVIDERS
+        .iter()
+        .copied()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let probes = crate::credential_store::collect_credential_probes(store, ids).await;
+    remote_catalog::PROVIDERS
+        .iter()
+        .filter_map(|id| {
+            let availability =
+                provider_availability(config, id, &|name| std::env::var(name).ok(), &probes)?;
+            (availability.state == AvailabilityState::Present).then(|| (*id).to_owned())
+        })
+        .collect()
 }
 
 /// Production model-listing command core: create the backend inside the
@@ -2709,11 +3552,79 @@ pub async fn build_collection_for_listing_command(
     user_config_dir: std::path::PathBuf,
     backend_factory: crate::credential_store::KeyringBackendFactory,
 ) -> Result<Models, ListModelsError> {
-    let store =
-        crate::credential_store::keychain_store_from_factory(user_config_dir, backend_factory)
-            .await;
-    build_collection_for_listing_with_store(config, &store).await
+    build_listing_with_radius(config, user_config_dir, backend_factory)
+        .await
+        .map(|(collection, _)| collection)
 }
+
+/// Product model-list command including cached catalogs and diagnostics.
+#[doc(hidden)]
+pub async fn build_listing_with_radius(
+    config: &OpiConfig,
+    user_config_dir: std::path::PathBuf,
+    backend_factory: crate::credential_store::KeyringBackendFactory,
+) -> Result<(Models, Vec<Diagnostic>), ListModelsError> {
+    let config_error = |error: ProviderBuildError| ListModelsError::Config(error.to_string());
+    let radius = RadiusStartup::from_config(config, &user_config_dir).map_err(config_error)?;
+    let store = product_credential_store(&user_config_dir, backend_factory, radius.as_ref()).await;
+    let mut diagnostics = Vec::new();
+    adopt_pi_accounts(config, &store, &mut diagnostics).await;
+    let catalogs = cached_remote_catalogs(&user_config_dir, &mut diagnostics);
+    let resolver = CredentialResolver::production(store.clone());
+    let openrouter = cached_openrouter(config, &resolver, &user_config_dir, &mut diagnostics).await;
+    let copilot_availability = CopilotChatAvailability::read(store.as_ref())
+        .await
+        .unwrap_or_else(|_| {
+            diagnostics.push(Diagnostic::new(
+                Severity::Warning,
+                "copilot_account_catalog",
+                SOURCE_PROVIDER,
+                "Could not read the saved GitHub Copilot account for model listing.",
+            ));
+            CopilotChatAvailability::Unavailable
+        });
+    let mut collection = build_collection_for_listing_with_catalogs(
+        config,
+        store.as_ref(),
+        &catalogs,
+        openrouter.as_ref().map(|(_, models)| models.as_slice()),
+        Some(copilot_availability),
+    )
+    .await?;
+    let Some(radius) = radius else {
+        return Ok((collection, diagnostics));
+    };
+    let prepared = prepare_radius(
+        &radius,
+        &user_config_dir,
+        &store,
+        None,
+        CatalogStartup::Offline,
+    )
+    .await
+    .map_err(config_error)?;
+    if prepared.listed {
+        collection
+            .register(
+                Box::new(ListingMetadataProvider::new("radius", prepared.models)),
+                AuthDescriptor::Resolved {
+                    source: "local Radius directory".into(),
+                },
+                CompatMetadata::default(),
+            )
+            .map_err(|error| ListModelsError::Config(error.to_string()))?;
+    }
+    diagnostics.extend(prepared.diagnostics);
+    Ok((collection, diagnostics))
+}
+
+#[cfg(test)]
+#[path = "github_copilot/profile_replay.rs"]
+mod pi_copilot_replay;
+
+#[cfg(test)]
+#[path = "openai_codex/profile_replay.rs"]
+mod pi_codex_replay;
 
 #[cfg(test)]
 mod tests {
@@ -2727,6 +3638,52 @@ mod tests {
     use crate::doctor::{DoctorContext, DoctorScope, run_doctor};
 
     static BEDROCK_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn copilot_provider_status_uses_the_allowed_credential_source() {
+        use opi_ai::CredentialSource;
+
+        use super::{AvailabilityState, COPILOT, COPILOT_ENV, provider_availability};
+        use crate::credential_store::{
+            CredentialMetadataProbe, CredentialProbeFailure, StoredCredentialKind,
+        };
+
+        let config = OpiConfig::default();
+        let lookup = |name: &str| (name == COPILOT_ENV).then(|| "synthetic-env".to_owned());
+        let status = |probe: CredentialMetadataProbe| {
+            let probes = HashMap::from([(COPILOT.to_owned(), probe)]);
+            provider_availability(&config, COPILOT, &lookup, &probes).unwrap()
+        };
+        let no_marker = status(CredentialSource::Absent.into());
+        assert_eq!(no_marker.state, AvailabilityState::Present);
+        assert_eq!(no_marker.label, "env COPILOT_GITHUB_TOKEN");
+        let unavailable = CredentialSource::BackendUnavailable {
+            reason: "test".into(),
+        };
+        assert_eq!(status(unavailable.clone().into()), no_marker);
+
+        let oauth = status(CredentialMetadataProbe {
+            source: CredentialSource::Present {
+                label: "test".into(),
+            },
+            kind: Some(StoredCredentialKind::OAuthToken),
+            failure: None,
+        });
+        assert_eq!(oauth.state, AvailabilityState::Present);
+        assert_eq!(oauth.label, "keychain opi:github-copilot");
+
+        for failure in [
+            CredentialProbeFailure::Operational,
+            CredentialProbeFailure::CorruptMarker,
+        ] {
+            let invalid = status(CredentialMetadataProbe {
+                source: unavailable.clone(),
+                kind: None,
+                failure: Some(failure),
+            });
+            assert_eq!(invalid.state, AvailabilityState::BackendUnavailable);
+        }
+    }
     const BEDROCK_ENV_NAMES: [&str; 10] = [
         "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY",
@@ -2766,7 +3723,7 @@ mod tests {
         config.defaults.model = "openai:gpt-4o".to_owned();
 
         let (routes, _skip_diagnostics) =
-            super::build_extra_dispatch_routes(&config, &resolver, &registry, "openai").await;
+            super::build_extra_dispatch_routes(&config, &resolver, &registry, "openai", None).await;
         let ids: std::collections::BTreeSet<_> =
             routes.iter().map(|(provider, _)| provider.id()).collect();
 

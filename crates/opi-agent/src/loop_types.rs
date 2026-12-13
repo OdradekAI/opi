@@ -2,11 +2,14 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use opi_ai::provider::{
-    ProviderError, ProviderErrorCategory, ProviderErrorSummary, ThinkingConfig,
+    CacheRetention, ProviderError, ProviderErrorCategory, ProviderErrorSummary, ThinkingConfig,
+    TransportPreference,
 };
-use opi_ai::{Models, ModelsError, RegistryError};
+use opi_ai::transcript::ProjectionOptions;
+use opi_ai::{Models, ModelsError, RegistryError, RequestCallbacks, SamplingParams};
 
 use crate::authority::{ToolAuthorizer, ToolRegistry};
 use crate::diagnostic_sink::DiagnosticSink;
@@ -122,6 +125,15 @@ impl std::fmt::Display for AgentProviderFailure {
     }
 }
 
+/// History rejected before a context-only continuation.
+#[derive(Debug, thiserror::Error)]
+pub enum ContinuationError {
+    #[error("no messages to continue from")]
+    NoMessages,
+    #[error("cannot continue from an assistant message without queued input")]
+    AssistantWithoutQueuedInput,
+}
+
 /// Errors that can occur during the agent loop.
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -150,6 +162,8 @@ pub enum AgentError {
     Hook(String),
     #[error("cancelled")]
     Cancelled,
+    #[error(transparent)]
+    InvalidContinuation(#[from] ContinuationError),
     /// An opaque armed-run capability belongs to another Agent or is no
     /// longer the latest generation armed by this Agent.
     #[error("armed run does not match this Agent's latest generation")]
@@ -466,7 +480,8 @@ pub struct AgentLoopContext {
     /// context, canonical model selection, and inference configuration. The
     /// loop atomically replaces this with the final complete state.
     pub state: NextTurnState,
-    /// Optional immutable system prompt (run binding).
+    /// Optional prompt prepended when normalizing the provider request.
+    /// Callers with a canonical leading system message can leave this unset.
     pub system: Option<String>,
     /// Steering queue (high-priority user messages injected before next turn).
     pub steering_queue: Option<Arc<Mutex<VecDeque<String>>>>,
@@ -487,6 +502,41 @@ pub struct AgentLoopContext {
 /// a preparation can change them atomically with context and model.
 #[derive(Debug, Clone, Default)]
 pub struct AgentLoopConfig {
-    /// Retry configuration for retryable provider errors.
+    /// Limit on ordinary retries per payload variant. Omission permits zero
+    /// extra sends. Bedrock also applies its resolved Smithy limit.
     pub retry: Option<opi_ai::retry::RetryConfig>,
+}
+
+/// SDK request options bound by the host for each run of the stateful Agent.
+/// Model, conversation, inference, session, and cancellation are supplied by
+/// the Agent. Authentication stays with the selected route in [Models].
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct AgentRequestOptions {
+    /// Submit through this registered deferred API instead of ordinary chat.
+    /// The host fetches or cancels the returned handle explicitly.
+    pub deferred_api: Option<opi_ai::ApiId>,
+    /// Temporal and replay fidelity applied before authentication.
+    pub projection: ProjectionOptions,
+    /// Preferred streaming transport for providers with multiple transports.
+    pub transport: TransportPreference,
+    /// Sampling overrides keyed by the provider option name.
+    pub sampling_params: Option<SamplingParams>,
+    /// Provider-specific call metadata.
+    pub metadata: Option<serde_json::Value>,
+    /// Per-attempt request timeout. The provider default applies when absent.
+    pub timeout: Option<Duration>,
+    /// Extra request headers, subject to the SDK's provider header protection.
+    pub extra_headers: Vec<(String, String)>,
+    /// Generated stop sequences where the provider supports them.
+    pub stop_sequences: Vec<String>,
+    /// Request cache and affinity preference. Defaults to the provider policy.
+    pub cache_retention: CacheRetention,
+    /// Header, payload, response, and raw stream callbacks at the SDK boundary.
+    /// Definitions are reused across turns. Each turn opens a fresh call scope.
+    pub callbacks: RequestCallbacks,
+    /// Upper bound for server-advised retry delays under the helper strategy.
+    /// In milliseconds. Absent uses the SDK default. Zero removes the bound.
+    /// Bedrock's Smithy strategy applies its own retry-hint bounds.
+    pub max_retry_delay_ms: Option<u64>,
 }

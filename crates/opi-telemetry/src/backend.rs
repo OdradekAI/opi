@@ -4,8 +4,8 @@
 //! descriptions are metadata, not a new runtime validation policy.
 
 use crate::{
-    Attributes, ErrorStatus, InstrumentDefinition, Result, SpanOptions, SpanStatus,
-    TelemetryContext,
+    Attributes, ErrorStatus, InstrumentDefinition, Result, SpanLink, SpanOptions, SpanStatus,
+    TelemetryCarrier, TelemetryContext,
 };
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -18,6 +18,18 @@ impl ScopeGuard for () {}
 /// settlement while retaining the same metrics capability on inert children.
 pub trait ContextBackend: Debug + Send + Sync + 'static {
     fn start_span(&self, options: &SpanOptions) -> Result<Arc<dyn SpanBackend>>;
+    /// Adapters with link support can admit initial links with the span.
+    fn start_span_with_links(
+        &self,
+        options: &SpanOptions,
+        _links: &[SpanLink],
+    ) -> Result<Arc<dyn SpanBackend>> {
+        self.start_span(options)
+    }
+    /// Return an owned carrier when this adapter exposes a span identity.
+    fn inject(&self) -> Result<Option<TelemetryCarrier>> {
+        Ok(None)
+    }
     fn metrics(&self) -> Arc<dyn MetricsBackend>;
     fn enter(&self) -> Box<dyn ScopeGuard + '_> {
         Box::new(())
@@ -31,6 +43,10 @@ pub trait ContextBackend: Debug + Send + Sync + 'static {
 /// optional automatic error supplied to finish. Retained contexts stay usable
 /// for metrics, but cannot reopen the completed span or record new children.
 pub trait SpanBackend: ContextBackend {
+    /// Adapters with link support ignore links recorded after completion.
+    fn add_link(&self, _link: &SpanLink) -> Result<()> {
+        Ok(())
+    }
     fn set_attributes(&self, attributes: &Attributes) -> Result<()>;
     fn add_event(&self, name: &str, attributes: &Attributes) -> Result<()>;
     fn set_status(&self, status: SpanStatus) -> Result<()>;

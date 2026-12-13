@@ -7,15 +7,25 @@
 
 /// Join a provider base URL and endpoint path without duplicating slashes.
 ///
-/// `path` must be an absolute URL path. Query strings are allowed.
+/// Queries on the base URL and path follow the joined path in that order.
 pub(crate) fn join_endpoint(base_url: &str, path: &str) -> String {
-    let base = base_url.trim_end_matches('/');
-    let path = if path.starts_with('/') {
-        path.to_owned()
-    } else {
-        format!("/{path}")
-    };
-    format!("{base}{path}")
+    let base_url = base_url.split_once('#').map_or(base_url, |(base, _)| base);
+    let path = path.split_once('#').map_or(path, |(path, _)| path);
+    let (base, base_query) = base_url.split_once('?').unwrap_or((base_url, ""));
+    let (path, path_query) = path.split_once('?').unwrap_or((path, ""));
+    let base = base.trim_end_matches('/');
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let mut endpoint = format!("{base}/{path}");
+    let mut separator = '?';
+    for query in [base_query, path_query]
+        .into_iter()
+        .filter(|q| !q.is_empty())
+    {
+        endpoint.push(separator);
+        endpoint.push_str(query);
+        separator = '&';
+    }
+    endpoint
 }
 
 #[cfg(test)]
@@ -31,6 +41,17 @@ mod tests {
         assert_eq!(
             join_endpoint("https://api.example.com/root", "v1/messages"),
             "https://api.example.com/root/v1/messages"
+        );
+    }
+
+    #[test]
+    fn joins_path_before_query_and_preserves_repeated_parameters() {
+        assert_eq!(
+            join_endpoint(
+                "https://api.example.com/openai/v1/?fixture=first&fixture=second#local",
+                "/chat/completions?route=settings",
+            ),
+            "https://api.example.com/openai/v1/chat/completions?fixture=first&fixture=second&route=settings",
         );
     }
 }

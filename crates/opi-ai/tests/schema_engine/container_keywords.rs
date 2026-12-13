@@ -1,6 +1,6 @@
 //! Array and object keyword contracts.
 
-use opi_ai::schema::compile;
+use opi_ai::schema::{CompileOptions, Draft, compile, compile_with_options};
 use serde_json::json;
 
 use super::fixtures::valid;
@@ -162,20 +162,33 @@ fn pattern_properties_apply_per_matching_key() {
 }
 
 #[test]
-fn additional_properties_fast_path_accepts_required_superset_keys() {
-    // Upstream Compile-path optimization: with properties/required length
-    // agreement and additionalProperties false, the check reduces to the
-    // instance key count equaling required length. required may name keys
-    // outside properties; the fast path still accepts exact shapes.
-    let schema = json!({
+fn closed_objects_check_each_property_name_even_when_the_count_matches() {
+    let declaration = json!({
         "properties": {"a": {}},
         "required": ["b"],
         "additionalProperties": false
     });
-    assert!(valid(schema.clone(), json!({"b": 1})));
-    assert!(!valid(schema.clone(), json!({"b": 1, "a": 2})));
-    // required failure short-circuits first
-    assert!(!valid(schema, json!({"a": 1})));
+    for draft in [Draft::Draft7, Draft::Draft202012] {
+        let schema = compile_with_options(
+            declaration.clone(),
+            CompileOptions {
+                draft,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for (instance, keyword) in [
+            (json!({"b": 1}), "additionalProperties"),
+            (json!({"b": 1, "a": 2}), "additionalProperties"),
+            (json!({"a": 1}), "required"),
+        ] {
+            assert!(!schema.check(&instance).unwrap());
+            let errors = schema.errors(&instance).unwrap();
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].instance_path, "/b");
+            assert_eq!(errors[0].keyword, keyword);
+        }
+    }
 }
 
 #[test]

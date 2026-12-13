@@ -58,6 +58,7 @@ async fn oauth_credential_debug_redacts_secrets_and_keeps_base_url() {
         client_id: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
         scopes: None,
     };
     let dbg = format!("{cred:?}");

@@ -1,4 +1,4 @@
-//! The 21 fixed default string formats ported from the pinned TypeBox 1.3.27
+//! The 21 standard string formats ported from the pinned TypeBox 1.3.27
 //! `build/format/*.mjs` (tree SHA `ebf39b14…`). Each format keeps its
 //! upstream algorithm — regex acceptance sets are the extracted verbatim
 //! patterns compiled by the dialect's ECMAScript regex engine, `url`/`iri`
@@ -6,14 +6,14 @@
 //! upstream IDNA label rules. Unknown formats are inert (`true`) exactly like
 //! the upstream default registry; there is no mutable global registry.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use regress::Regex;
-use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 use super::format_patterns as p;
 use super::punycode;
+use super::{FormatCheck, FormatChecks};
 
 /// Compile-once cache for the fixed pattern set. The map values are leaked
 /// on first use; the set of (pattern, flags) pairs is a compile-time-fixed
@@ -477,9 +477,9 @@ fn is_iri(value: &str) -> bool {
 }
 
 /// Source `NarrowIpvFuture`: replace the first IPvFuture literal with the
-/// IPv6 loopback (only for inputs under 2048 characters).
+/// IPv6 loopback (only for inputs under 2048 UTF-16 code units).
 fn narrow_ipv_future(value: &str) -> String {
-    if value.chars().count() < 2048
+    if utf16_len(value) < 2048
         && let Some(m) = regex(p::P_IPV_FUTURE, p::P_IPV_FUTURE_FLAGS).find(value)
     {
         let range = m.range();
@@ -509,47 +509,63 @@ fn is_iri_reference(value: &str) -> bool {
 // Registry dispatch
 // ------------------------------------------------------------------
 
-/// Source `format/_registry.mjs` `Format.Test(name, value)` with the fixed
-/// default registry: unknown formats are inert (`true`).
-pub(crate) fn format_test(name: &str, value: &Value) -> bool {
-    let Some(text) = value.as_str() else {
-        return true;
-    };
-    match name {
-        "date-time" => is_date_time(text),
-        "date" => is_date(text),
-        "duration" => test(p::P_DURATION, p::P_DURATION_FLAGS, text),
-        "email" => test(p::P_EMAIL, p::P_EMAIL_FLAGS, text),
-        "hostname" => is_hostname(text),
-        "idn-email" => {
+pub(super) fn standard() -> FormatChecks {
+    type Predicate = fn(&str) -> bool;
+    const CHECKS: &[(&str, Predicate)] = &[
+        ("date-time", is_date_time),
+        ("date", is_date),
+        ("duration", |text| {
+            test(p::P_DURATION, p::P_DURATION_FLAGS, text)
+        }),
+        ("email", |text| test(p::P_EMAIL, p::P_EMAIL_FLAGS, text)),
+        ("hostname", is_hostname),
+        ("idn-email", |text| {
             let nfc: String = text.nfc().collect();
             test(p::P_IDN_EMAIL, p::P_IDN_EMAIL_FLAGS, &nfc)
-        }
-        "idn-hostname" => is_idn_hostname(text),
-        "ipv4" => test(p::P_IPV4, p::P_IPV4_FLAGS, text),
-        "ipv6" => test(p::P_IPV6, p::P_IPV6_FLAGS, text),
-        "iri-reference" => is_iri_reference(text),
-        "iri" => is_iri(text),
-        "json-pointer-uri-fragment" => test(
-            p::P_JSON_POINTER_URI_FRAGMENT,
-            p::P_JSON_POINTER_URI_FRAGMENT_FLAGS,
-            text,
-        ),
-        "json-pointer" => test(p::P_JSON_POINTER, p::P_JSON_POINTER_FLAGS, text),
-        "regex" => Regex::with_flags(text, "u").is_ok(),
-        "relative-json-pointer" => test(
-            p::P_RELATIVE_JSON_POINTER,
-            p::P_RELATIVE_JSON_POINTER_FLAGS,
-            text,
-        ),
-        "time" => is_time(text),
-        "uri-reference" => test(p::P_URI_REFERENCE, p::P_URI_REFERENCE_FLAGS, text),
-        "uri-template" => test(p::P_URI_TEMPLATE, p::P_URI_TEMPLATE_FLAGS, text),
-        "uri" => test(p::P_URI, p::P_URI_FLAGS, text),
-        "url" => can_parse(text),
-        "uuid" => test(p::P_UUID, p::P_UUID_FLAGS, text),
-        _ => true,
-    }
+        }),
+        ("idn-hostname", is_idn_hostname),
+        ("ipv4", |text| test(p::P_IPV4, p::P_IPV4_FLAGS, text)),
+        ("ipv6", |text| test(p::P_IPV6, p::P_IPV6_FLAGS, text)),
+        ("iri-reference", is_iri_reference),
+        ("iri", is_iri),
+        ("json-pointer-uri-fragment", |text| {
+            test(
+                p::P_JSON_POINTER_URI_FRAGMENT,
+                p::P_JSON_POINTER_URI_FRAGMENT_FLAGS,
+                text,
+            )
+        }),
+        ("json-pointer", |text| {
+            test(p::P_JSON_POINTER, p::P_JSON_POINTER_FLAGS, text)
+        }),
+        ("regex", |text| Regex::with_flags(text, "u").is_ok()),
+        ("relative-json-pointer", |text| {
+            test(
+                p::P_RELATIVE_JSON_POINTER,
+                p::P_RELATIVE_JSON_POINTER_FLAGS,
+                text,
+            )
+        }),
+        ("time", is_time),
+        ("uri-reference", |text| {
+            test(p::P_URI_REFERENCE, p::P_URI_REFERENCE_FLAGS, text)
+        }),
+        ("uri-template", |text| {
+            test(p::P_URI_TEMPLATE, p::P_URI_TEMPLATE_FLAGS, text)
+        }),
+        ("uri", |text| test(p::P_URI, p::P_URI_FLAGS, text)),
+        ("url", can_parse),
+        ("uuid", |text| test(p::P_UUID, p::P_UUID_FLAGS, text)),
+    ];
+    static STANDARD: OnceLock<FormatChecks> = OnceLock::new();
+    STANDARD
+        .get_or_init(|| {
+            CHECKS
+                .iter()
+                .map(|&(name, check)| (name.to_owned(), Arc::new(check) as FormatCheck))
+                .collect()
+        })
+        .clone()
 }
 
 #[cfg(test)]
@@ -557,7 +573,7 @@ mod tests {
     use super::*;
 
     fn fmt(name: &str, v: &str) -> bool {
-        format_test(name, &Value::String(v.to_string()))
+        standard().get(name).expect("known format")(v)
     }
 
     #[test]
@@ -718,17 +734,5 @@ mod tests {
         // decomposed form normalizes to the composed one
         assert!(fmt("idn-email", "u\u{0308}ser@example.com"));
         assert!(!fmt("idn-email", "no-at-sign"));
-    }
-
-    #[test]
-    fn unknown_formats_are_inert() {
-        assert!(fmt("not-a-format", "anything"));
-        assert!(fmt("not-a-format", ""));
-    }
-
-    #[test]
-    fn non_string_values_are_inert() {
-        assert!(format_test("date", &serde_json::json!(12)));
-        assert!(format_test("date", &serde_json::json!(null)));
     }
 }

@@ -57,6 +57,7 @@ fn invalid_proposal(arguments: &str, marked: bool) -> AssistantContent {
             id: "private-call-id-canary".into(),
             name: "invalid_read".into(),
             arguments: arguments.into(),
+            namespace: None,
             arguments_error: marked.then(|| "private-parse-diagnostic-canary".into()),
             signature: None,
         },

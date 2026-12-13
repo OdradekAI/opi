@@ -1,0 +1,103 @@
+{
+  "formats": {
+    "date": ["2024-02-29", "2023-02-29"],
+    "date-time": ["2024-02-29T01:02:03Z", "2024-02-29T01:02:03"],
+    "duration": ["PT1H", "1H"],
+    "email": ["a@example.com", "not-an-email"],
+    "hostname": ["example.com", "-invalid.example"],
+    "idn-email": ["同志@example.com", "同志.example.com"],
+    "idn-hostname": ["bücher.example", "-bücher.example"],
+    "ipv4": ["192.0.2.1", "256.0.2.1"],
+    "ipv6": ["2001:db8::1", "2001:::1"],
+    "iri": ["https://bücher.example/雪", "relative/雪"],
+    "iri-reference": ["/雪", "/bad path"],
+    "json-pointer": ["/a~1b", "/a~2b"],
+    "json-pointer-uri-fragment": ["#/a~1b", "/a~1b"],
+    "regex": ["[ab]+", "["],
+    "relative-json-pointer": ["0/a", "-1/a"],
+    "time": ["23:59:60Z", "23:59:60"],
+    "uri": ["https://example.com/a", "/a"],
+    "uri-reference": ["../a", "a b"],
+    "uri-template": ["http://example.com/{id}", "http://example.com/{id"],
+    "url": ["https://example.com/a", "http://["],
+    "uuid": ["550e8400-e29b-41d4-a716-446655440000", "550e8400-e29b-41d4-a716"]
+  },
+  "references": [
+    {
+      "id": "escaped-local-pointer",
+      "schema": {"$defs": {"a/b~": {"type": "integer"}}, "$ref": "#/$defs/a~1b~0"},
+      "inputs": [5, "bad"]
+    },
+    {
+      "id": "local-anchor",
+      "schema": {"$defs": {"inside": {"$anchor": "item", "type": "integer"}}, "$ref": "#item"},
+      "inputs": [5, "bad"]
+    },
+    {
+      "id": "registered-pointer-does-not-use-local-defs",
+      "schema": {
+        "$id": "https://example.invalid/input/root.json",
+        "$defs": {"leaf": {"type": "string"}},
+        "$ref": "../common.json#/$defs/leaf"
+      },
+      "schemas": {"https://example.invalid/common.json": {"$defs": {"leaf": {"type": "integer"}}}},
+      "inputs": [5, "bad"]
+    },
+    {
+      "id": "registered-relative-id-rebases-following-reference",
+      "schema": {"$ref": "https://example.invalid/documents/entry.json"},
+      "schemas": {
+        "https://example.invalid/documents/entry.json": {"$id": "parts/item.json", "$ref": "leaf.json"},
+        "https://example.invalid/documents/parts/leaf.json": {"type": "integer"}
+      },
+      "inputs": [5, "bad"]
+    },
+    {
+      "id": "dangling-at-escaped-property",
+      "schema": {"type": "object", "properties": {"a/b~": {"$ref": "#/$defs/absent"}}},
+      "inputs": [{}, {"a/b~": 1}, {"other": true}],
+      "tool": true
+    },
+    {
+      "id": "unregistered-external",
+      "schema": {"$ref": "https://example.invalid/missing.json"},
+      "inputs": [5],
+      "tool": true
+    },
+    {
+      "id": "registered-null-is-malformed",
+      "schema": {"$ref": "https://example.invalid/common.json"},
+      "schemas": {"https://example.invalid/common.json": null},
+      "inputs": [5]
+    },
+    {
+      "id": "registered-false-schema",
+      "schema": {"$ref": "https://example.invalid/common.json"},
+      "schemas": {"https://example.invalid/common.json": false},
+      "inputs": [5]
+    },
+    {
+      "id": "target-coercion-preserves-transcript",
+      "schema": {
+        "$defs": {
+          "count": {"type": "integer"},
+          "label": {"type": "string"},
+          "maybe_count": {"type": ["integer", "null"]}
+        },
+        "type": "object",
+        "properties": {
+          "count": {"$ref": "#/$defs/count"},
+          "label": {"$ref": "#/$defs/label"},
+          "maybe_count": {"$ref": "#/$defs/maybe_count"}
+        }
+      },
+      "inputs": [
+        {"count": "42.1", "label": null},
+        {"count": 2, "label": "x"},
+        {"maybe_count": "7"},
+        {"count": "bad"}
+      ],
+      "tool": true
+    }
+  ]
+}

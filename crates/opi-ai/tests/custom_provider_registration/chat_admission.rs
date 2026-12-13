@@ -159,13 +159,13 @@ async fn models_type_mismatch_and_unregistered_api_fail_before_auth() {
         .unwrap_err();
     assert!(
         matches!(failure.cause(), ProviderError::Config(reason)
-            if reason.as_str() == "chat api 'orphan-chat' is not registered"),
+            if reason.as_str() == "chat api 'orphan-chat' is not registered for provider 'custom'"),
         "{}",
         failure.cause()
     );
     assert_eq!(orphan_reads.calls.load(Ordering::SeqCst), 0);
 
-    // Use matching options to isolate rejection by the provider ownership check.
+    // Use matching options to isolate the lookup under another provider.
     let failure = models
         .complete(
             ChatModelRecord::new("elsewhere", record_info),
@@ -176,7 +176,7 @@ async fn models_type_mismatch_and_unregistered_api_fail_before_auth() {
         .unwrap_err();
     assert!(
         matches!(failure.cause(), ProviderError::Config(reason)
-            if reason.as_str().starts_with("record provider 'elsewhere' does not match ")),
+            if reason.as_str() == "chat api 'custom-chat-v1' is not registered for provider 'elsewhere'"),
         "{}",
         failure.cause()
     );

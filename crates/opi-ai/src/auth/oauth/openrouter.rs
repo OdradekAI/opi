@@ -20,7 +20,7 @@ use crate::auth::oauth::{
     unwrap_response,
 };
 use crate::auth::{BoxAuthFuture, LoginPresenter, OAuthCredential, OAuthProvider};
-use crate::provider::ProviderError;
+use crate::provider::{ProviderError, ProviderErrorSummary};
 use secrecy::SecretString;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -30,8 +30,7 @@ pub const OPENROUTER_AUTHORIZE_URL: &str = "https://openrouter.ai/auth";
 /// Production key-exchange endpoint (pi `TOKEN_URL`).
 pub const OPENROUTER_TOKEN_URL: &str = "https://openrouter.ai/api/v1/auth/keys";
 /// Total login budget (pi `LOGIN_TIMEOUT_MS`, five minutes). The key exchange
-/// additionally carries pi's 30-second per-request JSON deadline
-/// (`TOKEN_EXCHANGE_TIMEOUT_MS`) via the shared runner deadline helper.
+/// additionally has a 30-second deadline including the response body.
 pub const OPENROUTER_LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 /// Per-login random callback route prefix (pi `/oauth/callback/` plus a
 /// random UUID); the whole path is validated against every callback request.
@@ -187,14 +186,23 @@ fn parse_openrouter_input(
     kind: PkceInputKind,
 ) -> Result<AuthzInput, ParsedInputError> {
     let trimmed = input.trim();
-    let query = callback_query(trimmed);
+    if kind == PkceInputKind::Manual {
+        return parse_manual_paste(trimmed)
+            .map(|code| AuthzInput {
+                code,
+                client_id: None,
+            })
+            .map_err(|error| ParsedInputError {
+                error,
+                reason: "manual redirect error",
+            });
+    }
+    let query = trimmed.split_once('?').map(|(_, query)| query);
     // The OAuth `error` parameter is a typed denial on the callback arm (pi
     // `callback-server.ts` finishes with `authorization failed`); a manual
     // paste of an error URL keeps pi's fall-through to the missing-code
     // failure. The untrusted denial detail is never echoed.
-    if kind == PkceInputKind::Callback
-        && query.is_some_and(|q| first_query_value(q, "error").is_some())
-    {
+    if query.is_some_and(|q| first_query_value(q, "error").is_some()) {
         return Err(ParsedInputError {
             error: provider_config_error("OpenRouter authorization failed"),
             reason: "authorization denied",
@@ -209,42 +217,19 @@ fn parse_openrouter_input(
             client_id: None,
         });
     }
-    match kind {
-        // A callback without a code is a malformed route hit: typed failure
-        // (the standing fail-fast deviation; pi keeps waiting).
-        PkceInputKind::Callback => Err(ParsedInputError {
-            error: provider_config_error("OpenRouter authorization missing code"),
-            reason: "callback parse error",
-        }),
-        PkceInputKind::Manual => parse_manual_paste(trimmed)
-            .map(|code| AuthzInput {
-                code,
-                client_id: None,
-            })
-            .map_err(|error| ParsedInputError {
-                error,
-                reason: "manual redirect error",
-            }),
-    }
+    Err(ParsedInputError {
+        error: provider_config_error("OpenRouter authorization missing code"),
+        reason: "callback parse error",
+    })
 }
 
-/// Extract the query string of a request target or absolute URL, if any.
-fn callback_query(trimmed: &str) -> Option<&str> {
-    if let Some((_, query)) = trimmed.split_once('?') {
-        return Some(query);
-    }
-    None
-}
-
-/// First non-empty value of `name` in a `&`-separated query string, if any.
+/// First value of `name` in a form-encoded query string, if any.
 fn first_query_value(query: &str, name: &str) -> Option<String> {
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if key == name {
-            return Some(value.to_owned());
-        }
-    }
-    None
+    let mut url = reqwest::Url::parse("http://127.0.0.1/").expect("valid loopback URL");
+    url.set_query(Some(query));
+    url.query_pairs()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
 }
 
 /// Manual paste semantics (pi `parseAuthorizationInput`): an absolute URL
@@ -253,8 +238,8 @@ fn first_query_value(query: &str, name: &str) -> Option<String> {
 /// input is a typed failure.
 fn parse_manual_paste(trimmed: &str) -> Result<String, ProviderError> {
     if trimmed.is_empty() {
-        return Err(provider_config_error(
-            "OpenRouter missing authorization code",
+        return Err(ProviderError::Config(
+            ProviderErrorSummary::attested_static("Missing authorization code"),
         ));
     }
     if let Ok(url) = reqwest::Url::parse(trimmed) {
@@ -295,6 +280,7 @@ fn exchange_authorization_code_for_key<'x>(
         let send = config
             .client
             .post(&config.token_url)
+            .timeout(Duration::from_secs(30))
             .header("accept", "application/json")
             .header("content-type", "application/json")
             .json(&body)
@@ -302,10 +288,13 @@ fn exchange_authorization_code_for_key<'x>(
         let resp =
             unwrap_response(json_request_deadline(send).await, "OpenRouter key exchange").await?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|_| provider_network_error("OpenRouter key exchange body read failed"))?;
+        let text = resp.text().await.map_err(|error| {
+            if error.is_timeout() {
+                ProviderError::Timeout
+            } else {
+                provider_network_error("OpenRouter key exchange body read failed")
+            }
+        })?;
         if !status.is_success() {
             return Err(token_endpoint_error(status, &text));
         }
@@ -330,6 +319,7 @@ fn exchange_authorization_code_for_key<'x>(
             scopes: None,
             enterprise_domain: None,
             available_model_ids: None,
+            available_classifier_model_ids: None,
         })
     })
 }

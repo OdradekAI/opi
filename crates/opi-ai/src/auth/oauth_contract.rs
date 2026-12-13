@@ -5,7 +5,11 @@ use super::credential::{BoxAuthFuture, Credential};
 use super::{AuthFallback, AuthProvenance, AuthProvenanceSource, AuthScheme, ResolvedAuth};
 use crate::errors::{ProviderError, ProviderErrorSummary};
 use secrecy::SecretString;
+use std::sync::Arc;
+use std::time::Duration;
 use time::OffsetDateTime;
+
+pub(super) const DEFAULT_OAUTH_VALIDITY: Duration = Duration::from_secs(5 * 60);
 
 /// A refreshable OAuth credential owned by the `OAuthProvider` layer.
 ///
@@ -34,10 +38,14 @@ pub struct OAuthCredential {
     /// GitHub Enterprise domain the flow authenticated against (GitHub
     /// Copilot; `None` means the public `github.com` deployment). Non-secret.
     pub enterprise_domain: Option<String>,
-    /// Model ids the account can use, as discovered from the provider's
+    /// Chat model ids the account can use, as discovered from the provider's
     /// models metadata (GitHub Copilot: picker/policy-filtered ids unioned
     /// with the models enabled at login). Non-secret.
     pub available_model_ids: Option<Vec<String>>,
+    /// Shared snapshot of classifier ids reported by the Copilot account
+    /// catalog. `None` means there is no recorded list. An empty list means
+    /// no classifier is available.
+    pub available_classifier_model_ids: Option<Arc<Vec<String>>>,
     /// Validated scopes issued with this credential, when the flow reports them.
     pub scopes: Option<Vec<String>>,
 }
@@ -53,20 +61,26 @@ impl std::fmt::Debug for OAuthCredential {
             .field("client_id", &self.client_id)
             .field("enterprise_domain", &self.enterprise_domain)
             .field("available_model_ids", &self.available_model_ids)
+            .field(
+                "available_classifier_model_ids",
+                &self.available_classifier_model_ids,
+            )
             .field("scopes", &self.scopes)
             .finish()
     }
 }
 
 impl OAuthCredential {
-    /// Whether the access token should be refreshed before use: it has no known
-    /// expiry, or it expires within the 5-minute refresh skew. The skew is fixed
-    /// here so every store-owned resolver applies the same window once.
+    /// Whether the access token has no known expiry or expires within the
+    /// default five-minute window. Store-owned lookups also account for the
+    /// flow's [`OAuthProvider::refresh_margin`] and any requested minimum.
     pub fn needs_refresh(&self) -> bool {
-        match self.expires_at {
-            None => true,
-            Some(exp) => time::OffsetDateTime::now_utc() + time::Duration::minutes(5) >= exp,
-        }
+        self.expires_within(DEFAULT_OAUTH_VALIDITY)
+    }
+
+    pub(super) fn expires_within(&self, window: Duration) -> bool {
+        self.expires_at
+            .is_none_or(|expiry| expiry - OffsetDateTime::now_utc() <= window)
     }
 }
 
@@ -81,6 +95,7 @@ impl From<OAuthCredential> for Credential {
             client_id: o.client_id,
             enterprise_domain: o.enterprise_domain,
             available_model_ids: o.available_model_ids,
+            available_classifier_model_ids: o.available_classifier_model_ids,
             scopes: o.scopes,
         }
     }
@@ -128,6 +143,14 @@ pub trait OAuthProvider: Send + Sync {
     /// Optional provider-supplied label for selecting this login method.
     fn login_label(&self) -> Option<&str> {
         None
+    }
+
+    /// Additional time reserved when a store-owned resolver checks whether
+    /// an access token meets its reuse window or an explicit minimum lifetime.
+    /// This flow policy is fixed and performs no source I/O. The credential
+    /// continues to report its actual service expiry.
+    fn refresh_margin(&self) -> Duration {
+        Duration::ZERO
     }
 
     /// Convert this flow's acknowledged credential to its request identity.

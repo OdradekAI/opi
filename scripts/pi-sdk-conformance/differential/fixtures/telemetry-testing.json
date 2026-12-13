@@ -1,0 +1,21 @@
+{
+  "faults": [
+    {"id": "factory-root", "case": "merges attributes and records ordered events", "fault": {"factory": 1}},
+    {"id": "span-reader", "case": "merges attributes and records ordered events", "fault": {"spanRead": 1}},
+    {"id": "cleanup-only", "case": "merges attributes and records ordered events", "fault": {"close": [1]}},
+    {"id": "reader-and-cleanup", "case": "merges attributes and records ordered events", "fault": {"spanRead": 1, "close": [1]}},
+    {"id": "measurement-reader", "case": "records ordered measurements and optional histogram exemplars", "fault": {"metricRead": 1}},
+    {"id": "receiver-factory", "case": "propagates across fresh adapters and multiple hops", "fault": {"factory": 2}},
+    {"id": "worker-factory", "case": "propagates across fresh adapters and multiple hops", "fault": {"factory": 3}},
+    {"id": "worker-reader-and-cleanup", "case": "propagates across fresh adapters and multiple hops", "fault": {"spanRead": 3, "close": [3, 2, 1]}},
+    {"id": "metrics-absent", "case": "records ordered measurements and optional histogram exemplars", "fault": {"noMetrics": true}},
+    {"id": "propagation-absent", "case": "propagates across fresh adapters and multiple hops", "fault": {"noPropagation": true}},
+    {"id": "fallback-reader-omits-roots", "case": "absent and unknown carriers produce recorded roots", "fault": {"emptySpans": true}},
+    {"id": "event-write", "case": "merges attributes and records ordered events", "fault": {"event": true}}
+  ],
+  "opaqueCarrier": {
+    "pi-memory-scope": "other:scope",
+    "pi-memory-span": "opaque:span",
+    "pi-memory-trace": "trace:标识"
+  }
+}

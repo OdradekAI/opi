@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use opi_ai::catalog::{
-    BUNDLE_SCHEMA_VERSION, Catalog, CatalogError, CatalogHandle, CatalogOperation, CatalogOrigin,
+    BUNDLE_SCHEMA_VERSION, Catalog, CatalogError, CatalogHandle, CatalogOperation,
     DATA_SCHEMA_VERSION,
 };
 use opi_ai::{ChatModelRecord, ModelCapabilities, ModelInfo, WireApi};
@@ -11,14 +11,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 #[test]
-fn builtin_bundle_has_opi_origin_and_content_revision() {
+fn builtin_bundle_has_content_revision_and_schema_versions() {
     let catalog = Catalog::builtin().expect("builtin bundle must load");
     let (raw, _) = Catalog::builtin_bundle_bytes();
     let digest = sha256_hex(raw);
     let provenance = catalog.provenance();
     assert_eq!(provenance.revision, format!("sha256-{digest}"));
     assert_eq!(provenance.artifact_sha256, digest);
-    assert_eq!(provenance.origin, CatalogOrigin::Opi);
     assert_eq!(provenance.data_schema_version, DATA_SCHEMA_VERSION);
     assert_eq!(provenance.bundle_schema_version, BUNDLE_SCHEMA_VERSION);
     assert!(std::sync::Arc::ptr_eq(catalog, Catalog::builtin().unwrap()));
@@ -42,79 +41,26 @@ fn builtin_bundle_bytes_revalidate_through_public_constructor() {
 }
 
 #[test]
-fn legacy_v1_bundle_retains_its_source_metadata_and_can_be_installed() {
-    let record = json!({
-        "provider": "example",
-        "type": "chat",
-        "id": "legacy-model",
-        "futureVendorField": {"preserved": [null, 0]},
-        "api": "openai-completions",
-        "name": "Legacy model",
-        "baseUrl": "https://example.invalid/v1",
-        "input": ["text"],
-        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-        "reasoning": false,
-        "contextWindow": 8192,
-        "maxTokens": 1024,
-    });
-    let catalog_bytes = serde_json::to_vec(&json!({"example": [&record]})).unwrap();
-    let digest = sha256_hex(&catalog_bytes);
-    let manifest = json!({
-        "bundle_schema_version": 1,
-        "data_schema_version": 6,
-        "min_reader": {"bundle_schema_version": 1},
-        "artifact": {
-            "kind": "pi-published-model-catalog",
-            "revision": format!("sha256-{digest}"),
-            "sha256": digest,
-            "url": "https://example.invalid/revisions/fixture",
-        },
-        "source": {"pi_package": "@earendil-works/pi-ai@fixture", "local_origin": "fixture"},
-        "generator": {
-            "pi_model_data_ts_sha256": "a".repeat(64),
-            "pi_hydrate_model_catalog_ts_sha256": "b".repeat(64),
-            "packer": "scripts/pi-catalog/pack.py",
-            "packer_sha256": "c".repeat(64),
-        },
-        "structure_sha256": sha256_hex(br#"{"example":{"chat:legacy-model":"openai-completions"}}"#),
-        "providers": ["example"],
-        "counts": {"providers": 1, "chat": 1, "image": 0, "classifier": 0},
-    });
-
+fn installing_a_new_revision_preserves_held_catalogs_and_extension_fields() {
     let (handle, held) = handle_with_builtin();
-    handle
-        .try_install(&catalog_bytes, &serde_json::to_vec(&manifest).unwrap())
-        .unwrap();
-    let legacy = handle.current();
-    let provenance = legacy.provenance();
-    assert_eq!(provenance.bundle_schema_version, 1);
-    assert_eq!(provenance.data_schema_version, 6);
-    assert_eq!(provenance.revision, format!("sha256-{digest}"));
-    assert_eq!(provenance.artifact_sha256, digest);
-    let CatalogOrigin::PiPublished {
-        source_url,
-        pi_package,
-        local_origin,
-        generator,
-    } = &provenance.origin
-    else {
-        panic!("expected legacy Pi source");
-    };
-    assert_eq!(source_url, "https://example.invalid/revisions/fixture");
-    assert_eq!(pi_package, "@earendil-works/pi-ai@fixture");
-    assert_eq!(local_origin, "fixture");
-    assert_eq!(generator.pi_model_data_ts_sha256, "a".repeat(64));
-    assert_eq!(generator.pi_hydrate_model_catalog_ts_sha256, "b".repeat(64));
-    assert_eq!(generator.packer_sha256, "c".repeat(64));
-    assert_eq!(provenance.counts.chat, 1);
-    assert_eq!(
-        legacy
-            .model("example", CatalogOperation::Chat, "legacy-model")
+    let catalog_bytes = mutated_catalog(|catalog| {
+        catalog["anthropic"][0]["x-example"] = json!({"preserved": [null, 0]});
+    });
+    let manifest = resealed_manifest(&catalog_bytes, None);
+    handle.try_install(&catalog_bytes, &manifest).unwrap();
+
+    let current = handle.current();
+    assert_ne!(current.provenance().revision, held.provenance().revision);
+    let extension = |catalog: &Catalog| {
+        catalog
+            .model("anthropic", CatalogOperation::Chat, "claude-fable-5")
             .unwrap()
-            .raw,
-        record
-    );
-    assert_eq!(held.provenance().origin, CatalogOrigin::Opi);
+            .raw
+            .get("x-example")
+            .cloned()
+    };
+    assert_eq!(extension(&current), Some(json!({"preserved": [null, 0]})));
+    assert_eq!(extension(&held), None);
 }
 
 // ---------------------------------------------------------------------------
@@ -185,26 +131,27 @@ fn tampered_artifact_rejected_last_known_retained() {
 }
 
 #[test]
-fn wrong_bundle_schema_version_rejected_last_known_retained() {
+fn unsupported_bundle_versions_leave_the_active_catalog_in_place() {
     let (handle, held) = handle_with_builtin();
     let (catalog_bytes, manifest_bytes) = Catalog::builtin_bundle_bytes();
-    let mut manifest: Value = serde_json::from_slice(manifest_bytes).unwrap();
-    manifest["bundle_schema_version"] = Value::from(BUNDLE_SCHEMA_VERSION + 1);
-    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
-    let error = handle
-        .try_install(catalog_bytes, &manifest_bytes)
-        .expect_err("unsupported bundle schema must be rejected");
-    match error {
-        CatalogError::BundleSchemaVersion {
-            supported: BUNDLE_SCHEMA_VERSION,
-            found,
-        } => assert_eq!(found, BUNDLE_SCHEMA_VERSION + 1),
-        other => panic!("expected BundleSchemaVersion, got {other:?}"),
+    for version in [1, BUNDLE_SCHEMA_VERSION + 1] {
+        let mut manifest: Value = serde_json::from_slice(manifest_bytes).unwrap();
+        manifest["bundle_schema_version"] = json!(version);
+        if version == 1 {
+            manifest["data_schema_version"] = json!(6);
+            manifest["min_reader"]["bundle_schema_version"] = json!(1);
+            manifest["source"] = json!({"pi_package": "historical-fixture"});
+        }
+        let error = handle
+            .try_install(catalog_bytes, &serde_json::to_vec(&manifest).unwrap())
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            CatalogError::BundleSchemaVersion { supported: BUNDLE_SCHEMA_VERSION, found }
+                if found == version
+        ));
+        assert!(std::sync::Arc::ptr_eq(&handle.current(), &held));
     }
-    assert_eq!(
-        handle.current().provenance().revision,
-        held.provenance().revision
-    );
 }
 
 #[test]
@@ -233,13 +180,26 @@ fn incompatible_data_or_minimum_reader_version_preserves_last_known() {
 }
 
 #[test]
-fn current_bundle_rejects_unknown_source() {
+fn current_bundle_rejects_missing_and_unknown_sources() {
+    let (handle, held) = handle_with_builtin();
     let (catalog_bytes, manifest_bytes) = Catalog::builtin_bundle_bytes();
-    let mut manifest: Value = serde_json::from_slice(manifest_bytes).unwrap();
-    manifest["source"] = json!("unrecognized");
-    let error =
-        Catalog::from_bytes(catalog_bytes, &serde_json::to_vec(&manifest).unwrap()).unwrap_err();
-    assert!(matches!(error, CatalogError::Json { detail } if detail.contains("unrecognized")));
+    for source in [
+        None,
+        Some(json!("unrecognized")),
+        Some(json!({"pi_package": "fixture"})),
+    ] {
+        let mut manifest: Value = serde_json::from_slice(manifest_bytes).unwrap();
+        let fields = manifest.as_object_mut().unwrap();
+        fields.remove("source");
+        if let Some(source) = source {
+            fields.insert("source".into(), source);
+        }
+        let error = handle
+            .try_install(catalog_bytes, &serde_json::to_vec(&manifest).unwrap())
+            .unwrap_err();
+        assert!(matches!(error, CatalogError::Json { detail } if detail.contains("source")));
+        assert!(std::sync::Arc::ptr_eq(&handle.current(), &held));
+    }
 }
 
 #[test]

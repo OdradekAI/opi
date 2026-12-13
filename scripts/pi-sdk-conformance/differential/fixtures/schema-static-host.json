@@ -1,0 +1,160 @@
+{
+  "asserted-integer": {
+    "schema": {"type": "integer", "minimum": 0},
+    "builder": "unsafe",
+    "inputs": {
+      "value": {"json": 3},
+      "conversion": {"json": "8"},
+      "declared-type-wins": {"json": {"subject": "label"}},
+      "declared-bound-wins": {"json": -1}
+    }
+  },
+  "bigint": {
+    "schema": {"type": "bigint"},
+    "builder": "bigint",
+    "inputs": {
+      "host-beyond-u64": {"js": {"$bigint": "18446744073709551616"}, "js_check": true},
+      "host-negative": {"js": {"$bigint": "-9223372036854775809"}, "js_check": true},
+      "host-undefined": {"js": {"$undefined": true}, "js_check": false, "pi_coerced": {"$bigint": "0"}},
+      "number": {"json": 3, "pi_coerced": {"$bigint": "3"}},
+      "fraction": {"json": -3.75, "pi_coerced": {"$bigint": "-3"}},
+      "true": {"json": true, "pi_coerced": {"$bigint": "1"}},
+      "false-string": {"json": "FaLsE", "pi_coerced": {"$bigint": "0"}},
+      "null": {"json": null, "pi_coerced": {"$bigint": "0"}},
+      "decimal": {"json": "18446744073709551616", "pi_coerced": {"$bigint": "18446744073709551616"}},
+      "suffix": {"json": "18446744073709551616n", "pi_coerced": {"$bigint": "18446744073709551616"}},
+      "fraction-string": {"json": "-3.75", "pi_coerced": {"$bigint": "-3"}},
+      "leading-zero": {"json": "01"},
+      "hex": {"json": "0xff"},
+      "scientific": {"json": "2e3"},
+      "whitespace": {"json": " 12 "},
+      "array": {"json": [12]}
+    }
+  },
+  "bigint-bounds": {
+    "js_schema": {"type": "bigint", "minimum": {"$bigint": "2"}, "maximum": {"$bigint": "10"}, "exclusiveMinimum": {"$bigint": "2"}, "exclusiveMaximum": {"$bigint": "10"}, "multipleOf": {"$bigint": "2"}},
+    "builder": "bigint",
+    "inputs": {
+      "below": {"js": {"$bigint": "1"}, "js_check": false},
+      "exclusive-min": {"js": {"$bigint": "2"}, "js_check": false},
+      "inclusive-interior": {"js": {"$bigint": "4"}, "js_check": true},
+      "non-multiple": {"js": {"$bigint": "5"}, "js_check": false},
+      "exclusive-max": {"js": {"$bigint": "10"}, "js_check": false},
+      "above": {"js": {"$bigint": "11"}, "js_check": false},
+      "converted-inside": {"json": "8", "js_check": false, "pi_coerced": {"$bigint": "8"}},
+      "converted-outside": {"json": "11", "js_check": false, "pi_coerced": {"$bigint": "11"}, "pi_parse_ok": false}
+    }
+  },
+  "bigint-literal": {
+    "js_schema": {"const": {"$bigint": "3"}},
+    "builder": "unsafe",
+    "inputs": {
+      "literal": {"js": {"$bigint": "3"}, "js_check": true},
+      "diagnostic-throws": {"js": {"$bigint": "4"}, "js_check": false},
+      "conversion-before-diagnostic": {"json": "3", "js_check": false, "pi_coerced": {"$bigint": "3"}}
+    }
+  },
+  "bytes": {
+    "schema": {"type": "bytes", "minLength": 1, "maxLength": 2},
+    "builder": "bytes",
+    "inputs": {
+      "host-empty": {"js": {"$bytes": []}, "js_check": false},
+      "host-min": {"js": {"$bytes": [0]}, "js_check": true},
+      "host-max": {"js": {"$bytes": [0, 255]}, "js_check": true},
+      "host-over": {"js": {"$bytes": [0, 255, 2]}, "js_check": false},
+      "host-other-typed-array": {"js": {"$clamped": [0, 255]}, "js_check": false},
+      "numeric-array": {"json": [0, 255]},
+      "json-projection": {"json": {"0": 0, "1": 255}},
+      "base64": {"json": "AP8="},
+      "null": {"json": null}
+    }
+  },
+  "undefined": {
+    "schema": {"type": "undefined"},
+    "builder": "typebox-undefined",
+    "inputs": {
+      "host": {"js": {"$undefined": true}, "js_check": true},
+      "host-bigint-zero": {"js": {"$bigint": "0"}, "js_check": false, "pi_coerced": {"$undefined": true}},
+      "host-bigint-one": {"js": {"$bigint": "1"}, "js_check": false},
+      "null": {"json": null, "pi_coerced": {"$undefined": true}},
+      "false": {"json": false, "pi_coerced": {"$undefined": true}},
+      "zero": {"json": 0, "pi_coerced": {"$undefined": true}},
+      "empty": {"json": "", "pi_coerced": {"$undefined": true}},
+      "zero-string": {"json": "0", "pi_coerced": {"$undefined": true}},
+      "null-string": {"json": "NULL", "pi_coerced": {"$undefined": true}},
+      "undefined-string": {"json": "Undefined", "pi_coerced": {"$undefined": true}},
+      "false-string": {"json": "false"},
+      "one": {"json": 1},
+      "zero-fraction-string": {"json": "0.0"}
+    }
+  },
+  "undefined-object": {
+    "schema": {"type": "object", "properties": {"given": {"type": "undefined"}, "amount": {"type": "integer"}, "label": {"type": "string"}}, "required": ["given", "amount"], "additionalProperties": false},
+    "inputs": {
+      "missing": {"json": {"amount": 2}},
+      "strict-present": {"js": {"given": {"$undefined": true}, "amount": 2, "label": {"$undefined": true}}, "js_check": true},
+      "coerced-present": {"json": {"given": null, "amount": "2"}, "pi_coerced": {"given": {"$undefined": true}, "amount": 2}, "rust_coerced": {"given": null, "amount": 2}, "rust_parse_errors": [["/given", "type", "expected undefined, got null"]]},
+      "optional-null": {"js": {"given": {"$undefined": true}, "amount": 2, "label": null}, "js_check": false, "pi_coerced": {"given": {"$undefined": true}, "amount": 2}},
+      "required-invalid": {"js": {"given": {"$undefined": true}, "amount": {"$undefined": true}}, "js_check": false},
+      "both-invalid": {"json": {"given": 1, "amount": "none", "extra": true}},
+      "extra-undefined": {"js": {"given": {"$undefined": true}, "amount": 2, "extra": {"$undefined": true}}, "js_check": false}
+    }
+  },
+  "undefined-array": {
+    "schema": {"type": "array", "items": {"type": "undefined"}},
+    "inputs": {
+      "native": {"js": [{"$undefined": true}], "js_check": true},
+      "null-element": {"json": [null], "pi_coerced": [{"$undefined": true}]},
+      "mixed-invalid": {"json": [0, 1], "pi_coerced": [{"$undefined": true}, 1], "pi_parse_ok": false},
+      "empty": {"json": []}
+    }
+  },
+  "type-union": {
+    "schema": {"type": ["bigint", "bytes", "undefined", "integer", "null"]},
+    "inputs": {
+      "integer": {"json": 3},
+      "null": {"json": null},
+      "integer-string": {"json": "3"},
+      "word": {"json": "none"},
+      "array": {"json": [1]},
+      "host-bigint": {"js": {"$bigint": "1"}, "js_check": true},
+      "host-bytes": {"js": {"$bytes": [1]}, "js_check": true},
+      "host-undefined": {"js": {"$undefined": true}, "js_check": true}
+    }
+  },
+  "coercing-union": {
+    "schema": {"anyOf": [{"type": "bigint"}, {"type": "integer"}]},
+    "inputs": {
+      "already-integer": {"json": 3},
+      "bigint-branch-first": {"json": "3", "pi_coerced": {"$bigint": "3"}, "rust_coerced": 3, "rust_parse_ok": true},
+      "integer-only-conversion": {"json": "0xff"},
+      "neither": {"json": "no"}
+    }
+  },
+  "coercing-one-of": {
+    "schema": {"oneOf": [{"type": "undefined"}, {"type": "null"}]},
+    "inputs": {
+      "already-null": {"json": null},
+      "host-branch-first": {"json": "null", "pi_coerced": {"$undefined": true}, "rust_coerced": null, "rust_parse_ok": true},
+      "neither": {"json": "no"}
+    }
+  },
+  "portable-bytes": {
+    "schema": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+    "inputs": {
+      "byte-array": {"json": [0, 255]},
+      "out-of-range": {"json": [256]},
+      "negative": {"json": [-1]},
+      "host-bytes": {"js": {"$bytes": [0, 255]}, "js_check": false, "pi_coerced": [{"$bytes": [0, 255]}], "pi_parse_ok": false},
+      "coercion": {"json": ["0", "255"]}
+    }
+  },
+  "portable-decimal-text": {
+    "schema": {"type": "string", "pattern": "^-?(0|[1-9][0-9]*)$"},
+    "inputs": {
+      "large": {"json": "18446744073709551616"},
+      "suffix": {"json": "3n"},
+      "host": {"js": {"$bigint": "18446744073709551616"}, "js_check": false, "pi_coerced": "18446744073709551616"}
+    }
+  }
+}

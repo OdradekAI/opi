@@ -1,4 +1,4 @@
-//! Compatibility hashes and time-ordered UUIDs.
+//! Client request identity, compatibility hashes and time-ordered UUIDs.
 //!
 //! [`short_hash`] is a fast deterministic hash used for short display and
 //! compat identifiers (session seeds, `fc_` item ids). It is a compatibility
@@ -12,6 +12,142 @@
 //! never regresses on clock rollback, and sequence exhaustion fails with a
 //! typed error. A generator owns its monotonic state; there is no module
 //! global and no generic identity framework.
+
+/// The version of this SDK, from its Cargo manifest.
+pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// User-Agent format for an explicitly configured request identity.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum UserAgentMode {
+    /// The Opi SDK name.
+    Short,
+    /// SDK version, target operating system and architecture.
+    #[default]
+    Detailed,
+    /// A complete value supplied by the caller.
+    Custom(String),
+}
+
+/// Application attribution for providers that support it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientAttribution {
+    pub name: String,
+    pub url: String,
+    pub categories: Vec<String>,
+}
+
+/// Whether a layer inherits, clears or replaces application attribution.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Attribution {
+    #[default]
+    Inherit,
+    Disabled,
+    App(ClientAttribution),
+}
+
+/// Identity defaults for model requests. Fields in a later layer override
+/// the corresponding configured defaults. Auth remains provider-managed.
+///
+/// ```
+/// use opi_ai::identity::{Attribution, ClientIdentity, UserAgentMode};
+///
+/// let client = ClientIdentity {
+///     user_agent: Some(UserAgentMode::Custom("example/1".into())),
+///     attribution: Attribution::Disabled,
+///     ..ClientIdentity::default()
+/// };
+/// assert_eq!(client.user_agent(), "example/1");
+/// ```
+///
+/// ```compile_fail
+/// use opi_ai::identity::{ClientIdentity, UserAgentMode};
+///
+/// let _ = ClientIdentity {
+///     user_agent: Some(UserAgentMode::Custom(7)),
+///     ..ClientIdentity::default()
+/// };
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClientIdentity {
+    /// Inherits the collection's mode. Without one, uses a detailed value.
+    pub user_agent: Option<UserAgentMode>,
+    pub attribution: Attribution,
+    /// Version used in detailed mode. Defaults to [`SDK_VERSION`].
+    pub version: Option<String>,
+}
+
+impl ClientIdentity {
+    /// Overlay a later identity, honoring an explicit attribution clear.
+    #[must_use]
+    pub fn overlay(self, later: Self) -> Self {
+        Self {
+            user_agent: later.user_agent.or(self.user_agent),
+            attribution: match later.attribution {
+                Attribution::Inherit => self.attribution,
+                chosen => chosen,
+            },
+            version: later.version.or(self.version),
+        }
+    }
+
+    /// Version used by the detailed User-Agent format.
+    pub fn version(&self) -> &str {
+        self.version.as_deref().unwrap_or(SDK_VERSION)
+    }
+
+    /// Format this identity's User-Agent.
+    pub fn user_agent(&self) -> String {
+        match self.user_agent.as_ref().unwrap_or(&UserAgentMode::Detailed) {
+            UserAgentMode::Short => "opi-ai".into(),
+            UserAgentMode::Custom(value) => value.clone(),
+            UserAgentMode::Detailed => format!(
+                "opi-ai/{} ({}; {})",
+                self.version(),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            ),
+        }
+    }
+
+    /// Map application attribution to the selected provider or its exact
+    /// endpoint hostname. An alias can use the same headers at that endpoint.
+    pub fn attribution_headers(&self, provider: &str, base_url: &str) -> Vec<(String, String)> {
+        let Attribution::App(app) = &self.attribution else {
+            return Vec::new();
+        };
+        let url = url::Url::parse(base_url).ok();
+        let host = url.as_ref().and_then(url::Url::host_str);
+        if provider == "openrouter" || host == Some("openrouter.ai") {
+            let mut headers = vec![
+                ("HTTP-Referer".into(), app.url.clone()),
+                ("X-OpenRouter-Title".into(), app.name.clone()),
+            ];
+            if !app.categories.is_empty() {
+                headers.push(("X-OpenRouter-Categories".into(), app.categories.join(",")));
+            }
+            headers
+        } else if provider == "nvidia" || host == Some("integrate.api.nvidia.com") {
+            let mut chars = app.name.chars();
+            let origin = chars
+                .next()
+                .map(|initial| initial.to_uppercase().chain(chars).collect())
+                .unwrap_or_default();
+            vec![("X-BILLING-INVOKE-ORIGIN".into(), origin)]
+        } else if matches!(provider, "opencode" | "opencode-go") || host == Some("opencode.ai") {
+            vec![("x-opencode-client".into(), app.name.clone())]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Generate the lowest-priority identity headers for the selected route.
+    /// Configured, model and request headers take precedence during dispatch.
+    pub fn headers(&self, provider: &str, base_url: &str) -> Vec<(String, String)> {
+        let mut headers = vec![("User-Agent".into(), self.user_agent())];
+        headers.extend(self.attribution_headers(provider, base_url));
+        headers
+    }
+}
 
 /// Maximum UUIDv7 timestamp (48 bits, milliseconds).
 const MAX_UUID_V7_TIMESTAMP: u64 = 0xffff_ffff_ffff;

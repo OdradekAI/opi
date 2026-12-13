@@ -1,0 +1,330 @@
+{
+  "incremental_text": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1"],"messages":[1]},
+      {"user":"third","want":["continue:msg_2_1"],"messages":[1]}
+    ]
+  },
+  "resolver_registered": {
+    "registered": true,
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1"],"messages":[1]}
+    ]
+  },
+  "auto_official_host": {
+    "host": "api.anthropic.com",
+    "supports": null,
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1"],"messages":[1]}
+    ]
+  },
+  "gateway_default": {
+    "supports": null,
+    "calls": [
+      {"user":"first","want":[null],"messages":[1]},
+      {"user":"second","want":[null],"messages":[3]}
+    ]
+  },
+  "exact_host_only": {
+    "host": "api.anthropic.com.fixture.invalid",
+    "supports": null,
+    "retained": "exact-host-inference",
+    "calls": [
+      {"user":"first","want":[null],"messages":[1]},
+      {"user":"second","want":[null],"messages":[3]}
+    ]
+  },
+  "explicit_opt_out": {
+    "host": "api.anthropic.com",
+    "supports": false,
+    "calls": [
+      {"user":"first","want":[null],"messages":[1]},
+      {"user":"second","want":[null],"messages":[3]}
+    ]
+  },
+  "fixed_system_change": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["create"],"messages":[3],"system":"Updated system"}
+    ]
+  },
+  "fixed_tools_change": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["create"],"messages":[3],"changeTool":true}
+    ]
+  },
+  "changed_history": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["create"],"messages":[3],"editFirst":true}
+    ]
+  },
+  "no_new_suffix": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":null,"want":["create"],"messages":[2]}
+    ]
+  },
+  "tool_result": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1],"replies":[{"tool":"read"}],"stop":"tool_use"},
+      {"user":null,"want":["continue:msg_1_1"],"messages":[1],"toolResult":true}
+    ]
+  },
+  "oauth_tool_result": {
+    "oauth": true,
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1],"replies":[{"tool":"Read"}],"stop":"tool_use"},
+      {"user":null,"want":["continue:msg_1_1"],"messages":[1],"toolResult":true}
+    ]
+  },
+  "stale_thread": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1","create"],"messages":[1,3],"replies":[{"status":404,"message":"thread rejected fixture-private","code":"thread_not_found"}],"diagnostic":"thread_not_found"},
+      {"user":"third","want":["continue:msg_2_2"],"messages":[1]}
+    ]
+  },
+  "already_continued": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1","create"],"messages":[1,3],"replies":[{"status":400,"message":"thread rejected fixture-private","code":"thread_already_continued"}],"diagnostic":"thread_already_continued"},
+      {"user":"third","want":["continue:msg_2_2"],"messages":[1]}
+    ]
+  },
+  "continue_in_flight": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1","create"],"messages":[1,3],"replies":[{"status":400,"message":"thread rejected fixture-private","code":"thread_continue_in_flight"}],"diagnostic":"thread_continue_in_flight"},
+      {"user":"third","want":["continue:msg_2_2"],"messages":[1]}
+    ]
+  },
+  "fingerprint_mismatch": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1","create"],"messages":[1,3],"replies":[{"status":400,"message":"thread rejected fixture-private","code":"thread_fingerprint_mismatch"}],"diagnostic":"thread_fingerprint_mismatch"},
+      {"user":"third","want":["continue:msg_2_2"],"messages":[1]}
+    ]
+  },
+  "unsupported_code": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1",null],"messages":[1,3],"replies":[{"status":400,"message":"request rejected fixture-private","code":"thread_unsupported_request"}],"diagnostic":"thread_unsupported_request"},
+      {"user":"third","want":[null],"messages":[5]},
+      {"user":"fourth","want":["create"],"messages":[7],"cleanup":"session"}
+    ]
+  },
+  "unsupported_field": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1",null],"messages":[1,3],"replies":[{"status":400,"message":"thread: Extra inputs are not permitted fixture-private"}],"diagnostic":"400"},
+      {"user":"third","want":[null],"messages":[5]},
+      {"user":"fourth","want":["create"],"messages":[7],"cleanup":"session"}
+    ]
+  },
+  "failed_resend": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1",null],"messages":[1,3],"replies":[{"status":400,"message":"thread: extra input fixture-private"},{"status":400,"message":"real problem fixture-private"}],"diagnostic":"400","stop":"error","save":false},
+      {"user":null,"want":["create"],"messages":[3]}
+    ]
+  },
+  "unrelated_error": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1"],"messages":[1],"replies":[{"status":400,"message":"prompt is too long fixture-private"}],"stop":"error","save":false},
+      {"user":null,"want":["create"],"messages":[3]}
+    ]
+  },
+  "unrelated_code": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1"],"messages":[1],"replies":[{"status":400,"message":"a message mentioning thread fixture-private","code":"unrecognized"}],"stop":"error","save":false},
+      {"user":null,"want":["create"],"messages":[3]}
+    ]
+  },
+  "strict_tool_fallback": {
+    "calls": [
+      {"user":"first","want":["create","create"],"messages":[1,1],"strict":true,"replies":[{"status":400,"message":"The compiled grammar is too large fixture-private"}],"diagnostic":"strict_tool_limits_exceeded","payloads":2}
+    ]
+  },
+  "retried_continue": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1","continue:msg_1_1","create"],"messages":[1,1,3],"retries":1,"replies":[{"status":503,"message":"overloaded fixture-private"},{"status":400,"message":"in flight fixture-private","code":"thread_continue_in_flight"}],"diagnostic":"thread_continue_in_flight"},
+      {"user":"third","want":["continue:msg_2_3"],"messages":[1]}
+    ]
+  },
+  "retried_full_resend": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1","create","create"],"messages":[1,3,3],"retries":1,"replies":[{"status":400,"message":"old thread fixture-private","code":"thread_not_found"},{"status":503,"message":"overloaded fixture-private"}],"diagnostic":"thread_not_found"}
+    ]
+  },
+  "shared_retry_budget": {
+    "retained": "single-retry-budget",
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1","continue:msg_1_1","create"],"messages":[1,1,3],"retries":1,"replies":[{"status":503,"message":"overloaded fixture-private"},{"status":400,"message":"old thread fixture-private","code":"thread_not_found"},{"status":503,"message":"overloaded fixture-private"}],"diagnostic":"thread_not_found","stop":"error"}
+    ]
+  },
+  "explicit_beta_without_threads": {
+    "calls": [
+      {"user":"first","want":["create",null],"messages":[1,1],"headers":{"anthropic-beta":"fine-grained-tool-streaming-2025-05-14"},"rejectMissingBeta":true,"diagnostic":"400"},
+      {"user":"second","want":[null],"messages":[3],"headers":{"anthropic-beta":"fine-grained-tool-streaming-2025-05-14"}}
+    ]
+  },
+  "explicit_null_beta": {
+    "calls": [
+      {"user":"first","want":["create",null],"messages":[1,1],"headers":{"anthropic-beta":null},"rejectMissingBeta":true,"diagnostic":"400"},
+      {"user":"second","want":[null],"messages":[3],"headers":{"anthropic-beta":null}}
+    ]
+  },
+  "disabled_cache": {
+    "calls": [
+      {"user":"first","want":[null],"messages":[1],"cache":"none"},
+      {"user":"second","want":[null],"messages":[3],"cache":"none"}
+    ]
+  },
+  "no_session": {
+    "calls": [
+      {"user":"first","want":[null],"messages":[1],"session":null},
+      {"user":"second","want":[null],"messages":[3],"session":null}
+    ]
+  },
+  "empty_session": {
+    "retained": "empty-session-guard",
+    "calls": [
+      {"user":"first","want":[null],"messages":[1],"session":""},
+      {"user":"second","want":[null],"messages":[3],"session":""}
+    ]
+  },
+  "cache_warming": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":null,"want":[null],"messages":[1],"warm":true,"maxTokens":1,"save":false},
+      {"user":"second","want":["continue:msg_1_1"],"messages":[1]}
+    ]
+  },
+  "payload_replacement_before_thread": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1],"shortenPayload":true},
+      {"user":"second","want":["continue:msg_1_1"],"messages":[1]},
+      {"user":"third","want":["create"],"messages":[5],"replaceSystem":true}
+    ]
+  },
+  "legacy_output_format_thread_fingerprint": {
+    "registered": true,
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1],
+       "outputParams":{"output_format":{"type":"json_schema","schema":{"type":"string"}}},
+       "wireOutput":{"output_config":{"format":{"type":"json_schema","schema":{"type":"string"}}}}},
+      {"user":"second","want":["continue:msg_1_1"],"messages":[1],
+       "outputParams":{"output_format":{"type":"json_schema","schema":{"type":"number"}}},
+       "wireOutput":{"output_config":{"format":{"type":"json_schema","schema":{"type":"number"}}}}},
+      {"user":"third","want":["create"],"messages":[5],
+       "outputParams":{"output_config":{"format":{"type":"json_schema","schema":{"type":"number"}}}},
+       "wireOutput":{"output_config":{"format":{"type":"json_schema","schema":{"type":"number"}}}}},
+      {"user":"fourth","want":["continue:msg_3_1"],"messages":[1],
+       "outputParams":{"output_config":{"format":{"type":"json_schema","schema":{"type":"number"}}}},
+       "wireOutput":{"output_config":{"format":{"type":"json_schema","schema":{"type":"number"}}}}}
+    ]
+  },
+  "legacy_output_format_thread_resend": {
+    "managedEffort": true,
+    "calls": [
+      {"user":"first","want":["create"],"messages":[2],"effort":"high",
+       "outputParams":{"output_format":{"type":"json_schema","schema":{"type":"object"}}},
+       "wireOutput":{"output_config":{"effort":"low","format":{"type":"json_schema","schema":{"type":"object"}}}}},
+      {"user":"second","want":["continue:msg_1_1","continue:msg_1_1","create"],"messages":[2,2,5],"effort":"low",
+       "retries":1,"diagnostic":"thread_not_found",
+       "replies":[{"status":503,"message":"fixture retry"},{"status":404,"message":"stale thread","code":"thread_not_found"},{}],
+       "outputParams":{"output_format":{"type":"json_schema","schema":{"type":"object"}}},
+       "wireOutput":{"output_config":{"effort":"low","format":{"type":"json_schema","schema":{"type":"object"}}}}}
+    ]
+  },
+  "legacy_output_format_conflict_claims_matching_reply": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1],
+       "outputParams":{"output_config":{"format":{"type":"json_schema","schema":{"type":"string"}}}},
+       "wireOutput":{"output_config":{"format":{"type":"json_schema","schema":{"type":"string"}}}}},
+      {"user":"second","want":[],"messages":[],"stop":"error","save":false,"formatConflict":true,
+       "outputParams":{"output_format":{"type":"json_schema","schema":{"title":"fixture-private-format"}},
+                       "output_config":{"format":{"type":"json_schema","schema":{"type":"number"}}}}},
+      {"user":null,"want":["continue:msg_1_1"],"messages":[1],
+       "outputParams":{"output_config":{"format":{"type":"json_schema","schema":{"type":"string"}}}},
+       "wireOutput":{"output_config":{"format":{"type":"json_schema","schema":{"type":"string"}}}}},
+      {"user":"third","want":[],"messages":[],"stop":"error","save":false,"formatConflict":true,
+       "outputParams":{"output_format":{"type":"json_schema","schema":{"title":"fixture-private-format"}},
+                       "output_config":{"format":{"type":"json_schema","schema":{"type":"string"}}}}},
+      {"user":null,"want":["create"],"messages":[5],
+       "outputParams":{"output_config":{"format":{"type":"json_schema","schema":{"type":"string"}}}},
+       "wireOutput":{"output_config":{"format":{"type":"json_schema","schema":{"type":"string"}}}}}
+    ]
+  },
+  "managed_effort_change": {
+    "managedEffort": true,
+    "calls": [
+      {"user":"first","want":["create"],"messages":[2],"effort":"high"},
+      {"user":"second","want":["continue:msg_1_1"],"messages":[2],"effort":"low"}
+    ]
+  },
+  "native_tool_change": {
+    "nativeTools": true,
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1"],"messages":[2],"addTool":true}
+    ]
+  },
+  "cancelled_after_rejection": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"second","want":["continue:msg_1_1"],"messages":[1],"replies":[{"status":404,"message":"thread rejected fixture-private","code":"thread_not_found"}],"abortOnStatus":404,"stop":"aborted","save":false},
+      {"user":null,"want":["create"],"messages":[3]}
+    ]
+  },
+  "completed_fallback_model": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1],"replies":[{"model":"claude-fallback"}],"stop":"stop"},
+      {"user":"second","want":["create"],"messages":[3]}
+    ]
+  },
+  "refused_reply": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1],"replies":[{"end":"refusal"}],"stop":"error"},
+      {"user":"second","want":["create"],"messages":[2]}
+    ]
+  },
+  "source_error": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1],"replies":[{"end":"error_event"}],"stop":"error"},
+      {"user":"second","want":["create"],"messages":[2]}
+    ]
+  },
+  "incomplete_reply": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1],"replies":[{"end":"cut"}],"stop":"error"},
+      {"user":"second","want":["create"],"messages":[2]}
+    ]
+  },
+  "cancelled_reply": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1],"abort":true,"stop":"aborted"},
+      {"user":"second","want":["create"],"messages":[2]}
+    ]
+  },
+  "cleanup_session": {
+    "calls": [
+      {"user":"first","want":["create"],"messages":[1]},
+      {"user":"isolated","want":["create"],"messages":[1],"session":"other"},
+      {"user":"second","want":["create"],"messages":[3],"cleanup":"session"},
+      {"user":"second","want":["continue:msg_2_1"],"messages":[1],"session":"other"},
+      {"user":"third","want":["continue:msg_3_1"],"messages":[1],"cleanup":"empty"},
+      {"user":"fourth","want":["create"],"messages":[7],"cleanup":"all"}
+    ]
+  }
+}

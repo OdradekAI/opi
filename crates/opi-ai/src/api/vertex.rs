@@ -80,13 +80,13 @@ impl VertexRouteContext {
 impl VertexRouteContext {
     /// Build the Vertex AI streaming URL using the configured project scope.
     ///
-    /// Express (API-key) mode drops the project/location resource prefix and
-    /// routes to the collection endpoint; `location = "global"` keeps the
-    /// project prefix on the global domain.
+    /// For short IDs, Express uses the publisher collection and ADC prepends
+    /// the configured project and location. Full `projects/...` names supply
+    /// the resource path on the configured host.
     pub fn build_vertex_url(&self, model_id: &str) -> String {
         let scope = (!self.express).then_some((self.project.as_str(), self.location.as_str()));
-        let collection = self.collection_url(scope);
-        format!("{collection}/{model_id}:streamGenerateContent?alt=sse")
+        let endpoint = self.model_endpoint(scope, model_id);
+        vertex_stream_url(&endpoint, model_id)
     }
 
     /// Build the request body (delegates to inner Gemini provider).
@@ -205,14 +205,6 @@ impl VertexRouteContext {
         let event_projection = projection.clone();
         crate::stream::project_call(event_projection, || -> EventStream {
             request.callbacks = request.callbacks.ensure_call_scope();
-            // Google exposes parsed raw chunks but has no HTTP response hook.
-            if request.callbacks.has_response_observer() {
-                return Box::pin(stream::iter(vec![Err(
-                    ProviderError::UnsupportedCapability(ProviderErrorSummary::attested_static(
-                        "Google wires do not support response callbacks",
-                    )),
-                )]));
-            }
             // Two pinned wire modes: an API key selects Express (x-goog-api-key,
             // collection URL); a Bearer token rides the ADC/project/location URL
             // plus the ADC file's quota project header when present.
@@ -233,7 +225,7 @@ impl VertexRouteContext {
                     ))]));
                 }
             };
-            // Without a prepared collection, Bearer dispatch resolves the
+            // Without a prepared endpoint, Bearer dispatch resolves the
             // resource scope from the configured project and location.
             if auth.base_url.is_none()
                 && matches!(auth_mode, VertexAuthMode::Bearer { .. })
@@ -255,36 +247,18 @@ impl VertexRouteContext {
                     ),
                 ))]));
             }
-            // An explicit complete model base owns the collection scope. The
-            // catalog's location template remains an instruction to use the
-            // resolved Express/ADC endpoint instead.
-            let model_base = model
+            // An explicit model base supplies the API root. The catalog's
+            // location template defers to the resolved Express/ADC endpoint.
+            let model_endpoint = model
                 .base_url
                 .as_deref()
-                .map(str::trim)
-                .filter(|base| !base.is_empty() && !base.contains("{location}"));
-            let collection = if let Some(base) = model_base {
-                let version = if vertex_base_has_api_version(base) {
-                    ""
-                } else {
-                    "/v1"
-                };
-                format!(
-                    "{}{version}/publishers/google/models",
-                    base.trim_end_matches('/')
-                )
-            } else {
-                auth.base_url.unwrap_or_else(|| {
-                    let scope = matches!(auth_mode, VertexAuthMode::Bearer { .. })
-                        .then_some((self.project.as_str(), self.location.as_str()));
-                    self.collection_url(scope)
-                })
-            };
-            let url = format!(
-                "{}/{}:streamGenerateContent?alt=sse",
-                collection.trim_end_matches('/'),
-                model.id,
-            );
+                .and_then(|base| VertexRouteContext::custom_model_endpoint(base, &model.id));
+            let endpoint = model_endpoint.or(auth.base_url).unwrap_or_else(|| {
+                let scope = matches!(auth_mode, VertexAuthMode::Bearer { .. })
+                    .then_some((self.project.as_str(), self.location.as_str()));
+                self.model_endpoint(scope, &model.id)
+            });
+            let url = vertex_stream_url(&endpoint, &model.id);
             let requested_model = model.id.clone();
             let body = match self.build_request_body_with_options(&request, native_options.as_ref())
             {
@@ -365,6 +339,11 @@ impl VertexRouteContext {
     }
 }
 
+fn vertex_stream_url(endpoint: &str, model_id: &str) -> String {
+    let endpoint = endpoint.trim_end_matches('/');
+    format!("{endpoint}/{model_id}:streamGenerateContent?alt=sse")
+}
+
 /// One pinned Vertex wire-auth mode.
 #[derive(Clone)]
 enum VertexAuthMode {
@@ -424,6 +403,13 @@ async fn stream_vertex_http(
             }
         }
         VertexAuthMode::Express { api_key } => {
+            if api_key.starts_with("auth_tokens/") {
+                return Err(ProviderError::Config(
+                    ProviderErrorSummary::attested_static(
+                        "Ephemeral tokens are only supported by the live API.",
+                    ),
+                ));
+            }
             route_headers.push(("x-goog-api-key".to_owned(), api_key.clone()));
         }
     }
@@ -476,11 +462,26 @@ async fn stream_vertex_http(
     let status = response.status();
     if !status.is_success() {
         let headers = response.headers().clone();
-        if status == reqwest::StatusCode::BAD_REQUEST {
-            let body = crate::http::read_bounded_error_body(response, &cancel, timeout).await?;
-            return Err(map_vertex_status(status, body.as_deref(), &headers));
-        }
-        return Err(map_vertex_status(status, None, &headers));
+        let body = crate::http::observe_chat_rejection(
+            response,
+            &callbacks,
+            &cancel,
+            timeout,
+            false,
+            status == reqwest::StatusCode::BAD_REQUEST,
+        )
+        .await?;
+        let cause = map_vertex_status(status, body.as_deref(), &headers);
+        let detail = matches!(cause, ProviderError::ProviderSide(_))
+            .then(|| crate::http::context_rejection_detail(status, body.as_deref(), false))
+            .flatten();
+        return Err(snapshot
+            .failure(cause)
+            .with_assistant_error_detail(detail)
+            .with_http_retry(crate::retry::HttpRetryAdvice::for_chat(
+                status.as_u16(),
+                None,
+            )));
     }
 
     snapshot.received_response();
@@ -494,6 +495,11 @@ async fn stream_vertex_http(
     );
 
     mapper.set_snapshot(snapshot);
+    if let Some(start) = mapper.take_start()
+        && !send_or_cancel(&cancel, tx, Ok(start)).await?
+    {
+        return Ok(());
+    }
     let result: Result<(), ProviderError> = async {
         loop {
             let chunk = tokio::select! {
@@ -556,23 +562,6 @@ async fn stream_vertex_http(
     }
     .await;
     result.map_err(|cause| mapper.failure(cause))
-}
-
-fn vertex_base_has_api_version(base: &str) -> bool {
-    let path = url::Url::parse(base)
-        .map(|url| url.path().to_owned())
-        .unwrap_or_else(|_| base.to_owned());
-    path.split('/').any(|part| {
-        let Some(version) = part.strip_prefix('v') else {
-            return false;
-        };
-        let (digits, beta) = version
-            .split_once("beta")
-            .map_or((version, None), |(digits, beta)| (digits, Some(beta)));
-        !digits.is_empty()
-            && digits.bytes().all(|byte| byte.is_ascii_digit())
-            && beta.is_none_or(|suffix| suffix.bytes().all(|byte| byte.is_ascii_digit()))
-    })
 }
 
 fn map_vertex_status(

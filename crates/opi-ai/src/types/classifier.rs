@@ -310,7 +310,7 @@ pub struct ClassifierModelRecord {
     pub cost: Option<ModelPricing>,
 }
 
-#[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
+#[cfg(feature = "http-transport")]
 pub(crate) fn cost_for_usage(
     record: &ClassifierModelRecord,
     usage: &Usage,
@@ -343,11 +343,12 @@ pub struct ClassifierResult {
     pub model: String,
     /// Answers keyed by question id. Empty on failure.
     pub answers: std::collections::BTreeMap<String, ClassifierAnswer>,
+    /// Provider response identifier, retained if subsequent answer validation fails.
+    pub response_id: Option<String>,
     /// Reported token usage, when the service reported token counts (also
     /// retained when later answer parsing failed: the request was billed).
     pub usage: Option<Usage>,
-    /// Chat-style tiered cost computed from the record's catalog pricing,
-    /// when usage exists.
+    /// Provider-reported cost or the cost computed from catalog pricing.
     pub cost: Option<CostBreakdown>,
     /// Terminal state.
     pub stop_reason: ClassifierStopReason,
@@ -371,6 +372,7 @@ impl ClassifierResult {
             provider: record.provider_id.clone(),
             model: record.id.clone(),
             answers: std::collections::BTreeMap::new(),
+            response_id: None,
             usage: None,
             cost: None,
             stop_reason,
@@ -387,6 +389,7 @@ impl ClassifierResult {
             provider: record.provider_id.clone(),
             model: record.id.clone(),
             answers: std::collections::BTreeMap::new(),
+            response_id: None,
             usage: None,
             cost: None,
             stop_reason: ClassifierStopReason::Stop,

@@ -33,6 +33,12 @@ Use `python scripts/pi-catalog/pack.py --help` for a read-only comparison with a
 publication artifact or a verified local provider export. Record the
 reference revision and the opi bundle digest with the result.
 
+The current provider sources adopt the public npm `@earendil-works/pi-ai@1.6.1`
+catalog at `ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe`. The published record for
+OpenRouter `deepseek/deepseek-v4-pro` uses `0.85697` USD per million input tokens.
+The Nix build input pins a separate catalog that lists `0.86711`.
+Public SDK exports and replay
+
 For a provider update, use the **last adopted** publication for that provider
 as the old input and the **target release** as the new input. Each pin
 file contains the `revision` of its publication as `sha256-<digest>`.

@@ -178,15 +178,20 @@ async fn advanced_prepare_retries_and_strict_variants_keep_the_frozen_context() 
 
     // Payload and response callbacks run inside the instrumented producer;
     // they are the host's observation probes for each attempt.
+    let statuses = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let callbacks = RequestCallbacks::new()
         .with_on_payload(std::sync::Arc::new(|_body| {
             tracing::span!(Level::INFO, "attempt_payload_marker").in_scope(|| ());
             Ok(None)
         }))
-        .with_on_response(std::sync::Arc::new(|_status, _headers| {
-            tracing::span!(Level::INFO, "attempt_response_marker").in_scope(|| ());
-            Ok(())
-        }));
+        .with_on_response({
+            let statuses = statuses.clone();
+            std::sync::Arc::new(move |status, _headers| {
+                statuses.lock().unwrap().push(status);
+                tracing::span!(Level::INFO, "attempt_response_marker").in_scope(|| ());
+                Ok(())
+            })
+        });
 
     let mut policy = AcquisitionPolicy::with_max_retries(1);
     policy.jitter_seed = Some(0);
@@ -224,11 +229,10 @@ async fn advanced_prepare_retries_and_strict_variants_keep_the_frozen_context() 
         .expect("variant 2 completes");
     assert_eq!(message_text(&message), "Hello");
 
-    // Every attempt's producer sections observed the frozen parent on A.
-    // Payload callbacks freeze once per payload variant (prefer-strict and
-    // the rebuilt one); the response callback fires only on the acquired
-    // final response — together they cover variant 1, the rebuilt variant's
-    // first send, and its post-retry success.
+    // Each producer uses the frozen parent on A. Payload callbacks run
+    // once per variant. Response callbacks run for all rejected and
+    // successful HTTP attempts.
+    assert_eq!(*statuses.lock().unwrap(), [400, 429, 200]);
     let spans = probe_spans(&a_recording);
     let payloads = spans
         .iter()
@@ -243,8 +247,8 @@ async fn advanced_prepare_retries_and_strict_variants_keep_the_frozen_context() 
         "payload callbacks ran once per payload variant"
     );
     assert_eq!(
-        responses, 1,
-        "response callback fired on the acquired response"
+        responses, 3,
+        "response callbacks ran for both rejections and the success"
     );
     assert_all_parented(&spans, parent_id);
     assert!(

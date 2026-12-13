@@ -94,6 +94,7 @@ API key:
 /login anthropic
 /login github-copilot
 /login openai-codex
+/login openrouter
 /logout <provider>
 ```
 
@@ -153,20 +154,40 @@ Set `OPI_SESSIONS_DIR` to use a different directory.
 ## Providers and models
 
 Run `opi --list-models` after configuring credentials or provider settings.
+The terminal UI and RPC check the public catalogs for configured Anthropic,
+OpenAI, GitHub Copilot, and OpenAI Codex providers in the background.
+`opi --offline` or `PI_OFFLINE=1` keeps startup catalog reads local.
+The model list and single-prompt runs also read the saved chat models locally.
+Use `opi --refresh-models` to check immediately and add `--force` to recheck
+within four hours.
+
+Copilot model discovery combines the embedded and saved public catalogs with
+the current keychain account's picker list. `--list-models`, the terminal
+picker and RPC model switches use that list offline. Starting opi or listing
+models can bring a saved Pi Copilot OAuth account into the OS keychain.
+With only `COPILOT_GITHUB_TOKEN` configured, opi uses the full local Copilot
+chat catalog and passes the token directly to the Copilot API.
+[Migrating a Pi Copilot account](crates/opi-coding-agent/README.md#migrating-a-pi-github-copilot-account)
+
+OpenRouter refreshes account models, limits, and prices in the background in
+terminal and RPC sessions. `opi --refresh-models` checks immediately. The
+saved catalog follows the current key and API endpoint offline. Opi can use a
+valid key imported from Pi on its first request. [Migrating a Pi OpenRouter account](crates/opi-coding-agent/README.md#migrating-a-pi-openrouter-account)
 
 | Prefix | Backend | Default authentication |
 | --- | --- | --- |
 | `anthropic:` | Anthropic Messages | `ANTHROPIC_API_KEY` or `/login anthropic` |
 | `openai:` | OpenAI Responses | `OPENAI_API_KEY` |
 | `openai-responses:` | OpenAI Responses | `OPENAI_API_KEY` |
-| `openrouter:` | OpenRouter | `OPENROUTER_API_KEY` |
+| `openrouter:` | OpenRouter | Saved key from Pi or `/login openrouter`, then `OPENROUTER_API_KEY` |
 | `mistral:` | Mistral | `MISTRAL_API_KEY` |
 | `google:` | Gemini | `GEMINI_API_KEY` |
 | `bedrock:` | AWS Bedrock Converse | AWS environment or shared profile credentials |
 | `azure:` | Azure OpenAI Responses and Chat Completions | `AZURE_OPENAI_API_KEY` plus an endpoint or Azure resource name |
 | `google-vertex:` | Vertex AI Gemini | `GOOGLE_CLOUD_API_KEY` for Express, or ADC / `VERTEX_ACCESS_TOKEN` with project and location |
-| `github-copilot:` | GitHub Copilot | `/login github-copilot` and the OS keychain |
+| `github-copilot:` | GitHub Copilot | Saved OAuth from Pi or `/login github-copilot`, then `COPILOT_GITHUB_TOKEN` |
 | `openai-codex:` | OpenAI Codex Responses | `/login openai-codex` and the OS keychain |
+| `radius:` | Radius through Pi Messages | Migrated Pi account, `/login radius`, or `RADIUS_API_KEY` |
 | Custom profile | OpenAI-compatible Chat Completions | Configured `api_key_env` |
 
 OAuth credentials are stored in Windows Credential Manager, macOS Keychain, or
@@ -287,7 +308,7 @@ Machine-facing surfaces remain unstable 0.x contracts:
 
 | Surface | Version |
 | --- | --- |
-| NDJSON | `NDJSON_SCHEMA_VERSION = 2` |
+| NDJSON | `NDJSON_SCHEMA_VERSION = 3` |
 | SDK / RPC | `SDK_SCHEMA_VERSION = 3` |
 
 Use crate documentation and the emitted schema/version headers as the exact

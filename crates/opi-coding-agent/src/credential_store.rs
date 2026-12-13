@@ -16,6 +16,8 @@
 //! refresh holding one external lock across read/HTTP/write via the
 //! package-private unlocked backend operations, so the public locked `write`
 //! is never re-entered.
+//! Keychain I/O runs on blocking workers. A mutation retains the lock until
+//! its worker has finished, including when its asynchronous waiter is dropped.
 //!
 //! # Persistence protocol
 //!
@@ -37,14 +39,16 @@
 //! touch the user keychain.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use futures_util::FutureExt;
+use futures_util::future::{Shared, join_all};
 use opi_ai::auth::{
-    AuthFallback, AuthProvenance, AuthProvenanceSource, AuthResolver, AuthScheme, OAuthCredential,
-    OAuthProvider, ResolvedAuth,
+    ApiKeyCredential, AuthEnv, AuthFallback, AuthProvenance, AuthProvenanceSource, AuthResolver,
+    AuthScheme, ChatAuthOptions, OAuthCredential, OAuthProvider, ResolvedAuth, ResolvedChatAuth,
 };
 use opi_ai::credential::{
     BoxAuthFuture, Credential, CredentialSource, CredentialStore, CredentialStoreError,
@@ -54,9 +58,14 @@ use opi_ai::mutation::{
     CredentialMutationOp, MutationApplied, MutationDecision, MutationError, MutationHandle,
     MutationOutcome, MutationQueue, MutationSlotView,
 };
-use opi_ai::provider::ProviderError;
+use opi_ai::provider::{ModelInfo, ProviderError};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::github_copilot::PROVIDER_ID as COPILOT;
+use crate::pi_profile::{Adoption, PiAccount, PiProfile};
+
+pub(crate) const ANTHROPIC_AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
 
 /// Non-secret stored credential kind discovered from the presence marker.
 #[doc(hidden)]
@@ -291,6 +300,13 @@ pub(crate) fn secret_service_is_unavailable(reason: &str) -> bool {
     reason.contains("serviceunknown")
         || reason.contains("namehasnoowner")
         || reason.contains("connection refused")
+        // The native constructor wraps Secret Service's Unavailable error
+        // when the session bus has no socket or address.
+        || matches!(
+            reason.trim(),
+            "no secret service provider or dbus session found"
+                | "platform failure: no secret service provider or dbus session found"
+        )
 }
 
 /// macOS hosts without a login keychain (headless CI runners, SSH sessions
@@ -486,6 +502,8 @@ struct EnvelopeFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     available_model_ids: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    available_classifier_model_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     scopes: Option<Vec<String>>,
 }
 
@@ -579,6 +597,7 @@ struct OAuthEnvelopeV1 {
     client_id: Option<String>,
     enterprise_domain: Option<String>,
     available_model_ids: Option<Vec<String>>,
+    available_classifier_model_ids: Option<Vec<String>>,
     scopes: Option<Vec<String>>,
 }
 
@@ -668,6 +687,7 @@ fn encode_credential(cred: &Credential) -> Zeroizing<String> {
                 client_id: None,
                 enterprise_domain: None,
                 available_model_ids: None,
+                available_classifier_model_ids: None,
                 scopes: None,
             },
         ),
@@ -680,6 +700,7 @@ fn encode_credential(cred: &Credential) -> Zeroizing<String> {
             client_id,
             enterprise_domain,
             available_model_ids,
+            available_classifier_model_ids,
             scopes,
         } => (
             ENVELOPE_VERSION,
@@ -695,6 +716,7 @@ fn encode_credential(cred: &Credential) -> Zeroizing<String> {
                 client_id: client_id.clone(),
                 enterprise_domain: enterprise_domain.clone(),
                 available_model_ids: available_model_ids.clone(),
+                available_classifier_model_ids: available_classifier_model_ids.as_deref().cloned(),
                 scopes: scopes.clone(),
             },
         ),
@@ -785,6 +807,10 @@ fn decode_credential(raw: &str, provider_id: &str) -> Result<Credential, Credent
                 client_id: envelope.client_id.take(),
                 enterprise_domain: envelope.enterprise_domain.take(),
                 available_model_ids: envelope.available_model_ids.take(),
+                available_classifier_model_ids: envelope
+                    .available_classifier_model_ids
+                    .take()
+                    .map(Arc::new),
                 scopes: envelope.scopes.take(),
             })
         }
@@ -829,6 +855,10 @@ impl LockCoordinator {
             timeout,
             poll_interval: Duration::from_millis(25),
         }
+    }
+
+    fn directory(&self) -> &Path {
+        self.lock_path.parent().expect("credential lock directory")
     }
 
     /// Acquire the exclusive lock, bounding the wait by `timeout`. On
@@ -895,9 +925,32 @@ impl Drop for LockGuard {
 struct KeychainCore {
     backend: std::sync::Arc<dyn KeyringBackend>,
     service: String,
+    radius_entry: Option<String>,
 }
 
 impl KeychainCore {
+    fn entry_id<'a>(&'a self, provider_id: &'a str) -> &'a str {
+        if provider_id == "radius" {
+            self.radius_entry.as_deref().unwrap_or(provider_id)
+        } else {
+            provider_id
+        }
+    }
+
+    async fn on_io_thread<T: Send + 'static>(
+        self: &Arc<Self>,
+        operation: impl FnOnce(&Self) -> T + Send + 'static,
+    ) -> T {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return operation(self);
+        };
+        let core = Arc::clone(self);
+        runtime
+            .spawn_blocking(move || operation(&core))
+            .await
+            .unwrap_or_else(|_| panic!("credential keychain worker did not finish"))
+    }
+
     fn backend_err(&self, provider_id: &str, error: BackendError) -> CredentialStoreError {
         match error {
             BackendError::BackendUnavailable(reason) => CredentialStoreError::BackendUnavailable {
@@ -917,19 +970,28 @@ impl KeychainCore {
         &self,
         provider_id: &str,
     ) -> Result<Option<CredentialKind>, CredentialStoreError> {
-        match self.backend.get(KEYCHAIN_PRESENCE_SERVICE, provider_id) {
+        match self
+            .backend
+            .get(KEYCHAIN_PRESENCE_SERVICE, self.entry_id(provider_id))
+        {
             Ok(Some(marker)) => Ok(Some(CredentialKind::parse_marker(&marker, provider_id)?)),
             Ok(None) => Ok(None),
             Err(error) => Err(self.backend_err(provider_id, error)),
         }
     }
 
-    /// Read the protected entry without any lock.
-    async fn read_unlocked(
-        &self,
+    async fn probe_kind(
+        self: &Arc<Self>,
         provider_id: &str,
-    ) -> Result<Option<Credential>, CredentialStoreError> {
-        match self.backend.get(&self.service, provider_id) {
+    ) -> Result<Option<CredentialKind>, CredentialStoreError> {
+        let provider_id = provider_id.to_owned();
+        self.on_io_thread(move |core| core.read_marker_kind(&provider_id))
+            .await
+    }
+
+    /// Read the protected entry without any lock.
+    fn read_unlocked(&self, provider_id: &str) -> Result<Option<Credential>, CredentialStoreError> {
+        match self.backend.get(&self.service, self.entry_id(provider_id)) {
             Ok(Some(raw)) => Ok(Some(decode_credential(&raw, provider_id)?)),
             Ok(None) => Ok(None),
             Err(error) => Err(self.backend_err(provider_id, error)),
@@ -939,14 +1001,22 @@ impl KeychainCore {
     /// Read marker then protected entry and require both entries to describe
     /// the same credential kind. Marker absence is authoritative absence;
     /// marker-only and mixed-kind transitions fail closed.
-    async fn read_consistent_unlocked(
+    fn read_consistent_unlocked(
         &self,
         provider_id: &str,
     ) -> Result<Option<Credential>, CredentialStoreError> {
-        let Some(expected_kind) = self.read_marker_kind(provider_id)? else {
+        self.read_marked_unlocked(provider_id, self.read_marker_kind(provider_id)?)
+    }
+
+    fn read_marked_unlocked(
+        &self,
+        provider_id: &str,
+        expected_kind: Option<CredentialKind>,
+    ) -> Result<Option<Credential>, CredentialStoreError> {
+        let Some(expected_kind) = expected_kind else {
             return Ok(None);
         };
-        let Some(credential) = self.read_unlocked(provider_id).await? else {
+        let Some(credential) = self.read_unlocked(provider_id)? else {
             return Err(CredentialStoreError::CorruptMarker {
                 provider: provider_id.to_owned(),
             });
@@ -963,40 +1033,95 @@ impl KeychainCore {
     }
 
     /// Write marker then protected entry without any lock.
-    async fn write_unlocked(
+    fn write_unlocked(
+        &self,
+        provider_id: &str,
+        cred: &Credential,
+    ) -> Result<(), CredentialStoreError> {
+        self.write_marker_unlocked(provider_id, cred)?;
+        self.write_protected_unlocked(provider_id, cred)
+    }
+
+    fn write_marker_unlocked(
         &self,
         provider_id: &str,
         cred: &Credential,
     ) -> Result<(), CredentialStoreError> {
         let marker = CredentialKind::for_credential(cred).marker();
         self.backend
-            .set(KEYCHAIN_PRESENCE_SERVICE, provider_id, marker)
-            .map_err(|error| self.backend_err(provider_id, error))?;
-
-        let raw = encode_credential(cred);
-        self.backend
-            .set(&self.service, provider_id, &raw)
+            .set(
+                KEYCHAIN_PRESENCE_SERVICE,
+                self.entry_id(provider_id),
+                marker,
+            )
             .map_err(|error| self.backend_err(provider_id, error))
     }
 
-    /// Delete protected entry then marker without any lock.
-    async fn delete_unlocked(&self, provider_id: &str) -> Result<(), CredentialStoreError> {
+    fn write_protected_unlocked(
+        &self,
+        provider_id: &str,
+        cred: &Credential,
+    ) -> Result<(), CredentialStoreError> {
+        let raw = encode_credential(cred);
         self.backend
-            .delete(&self.service, provider_id)
+            .set(&self.service, self.entry_id(provider_id), &raw)
+            .map_err(|error| self.backend_err(provider_id, error))
+    }
+
+    fn adopt_pi_account_unlocked(
+        &self,
+        directory: &Path,
+        profile: &PiProfile,
+        account: PiAccount,
+    ) -> Result<MutationApplied, CredentialStoreError> {
+        let provider = account.provider();
+        let state_error = |error| pi_account_state_error(account, error);
+        if Adoption::read(directory, account)
+            .map_err(state_error)?
+            .is_some()
+        {
+            return Ok(MutationApplied::Keep);
+        }
+        let backend_unavailable = match self.read_marker_kind(provider) {
+            Ok(Some(_)) => return Ok(MutationApplied::Keep),
+            Ok(None) => None,
+            Err(error @ CredentialStoreError::BackendUnavailable { .. }) => Some(error),
+            Err(error) => return Err(error),
+        };
+        let Some(credential) = profile.credential(account).map_err(state_error)? else {
+            return Ok(MutationApplied::Keep);
+        };
+        if let Some(error) = backend_unavailable {
+            return Err(error);
+        }
+        let adoption = Adoption::imported(profile, account);
+        // An import starts from an absent entry. Publish its presence only
+        // after the protected write so a failed first import can be retried.
+        self.write_protected_unlocked(provider, &credential)?;
+        self.write_marker_unlocked(provider, &credential)?;
+        adoption.write(directory, account).map_err(state_error)?;
+        Ok(MutationApplied::Write)
+    }
+
+    /// Delete protected entry then marker without any lock.
+    fn delete_unlocked(&self, provider_id: &str) -> Result<(), CredentialStoreError> {
+        let entry = self.entry_id(provider_id);
+        self.backend
+            .delete(&self.service, entry)
             .map_err(|error| self.backend_err(provider_id, error))?;
         self.backend
-            .delete(KEYCHAIN_PRESENCE_SERVICE, provider_id)
+            .delete(KEYCHAIN_PRESENCE_SERVICE, entry)
             .map_err(|error| self.backend_err(provider_id, error))
     }
 
     /// Secret-free presence/kind probe from the marker alone.
     fn probe_metadata<'a>(
-        &'a self,
+        self: &'a Arc<Self>,
         provider_id: &'a str,
     ) -> BoxAuthFuture<'a, CredentialMetadataProbe> {
         let label = format!("keychain {}:{}", self.service, provider_id);
         Box::pin(async move {
-            match self.read_marker_kind(provider_id) {
+            match self.probe_kind(provider_id).await {
                 Ok(Some(kind)) => CredentialMetadataProbe {
                     source: CredentialSource::Present { label },
                     kind: Some(kind.into()),
@@ -1043,13 +1168,23 @@ impl KeychainCore {
 struct KeychainSlotView {
     core: std::sync::Arc<KeychainCore>,
     provider_id: String,
+    lock: Arc<LockGuard>,
 }
 
 impl MutationSlotView for KeychainSlotView {
     fn read_current<'a>(
         &'a self,
     ) -> BoxAuthFuture<'a, Result<Option<Credential>, CredentialStoreError>> {
-        Box::pin(async move { self.core.read_consistent_unlocked(&self.provider_id).await })
+        Box::pin(async move {
+            let provider_id = self.provider_id.clone();
+            let lock = Arc::clone(&self.lock);
+            self.core
+                .on_io_thread(move |core| {
+                    let _lock = lock;
+                    core.read_consistent_unlocked(&provider_id)
+                })
+                .await
+        })
     }
 }
 
@@ -1066,6 +1201,100 @@ pub struct KeychainCredentialStore {
     core: std::sync::Arc<KeychainCore>,
     lock: std::sync::Arc<LockCoordinator>,
     queue: Arc<MutationQueue>,
+}
+
+/// Credential modifications admitted by one active product runtime.
+#[derive(Clone)]
+pub(crate) struct CredentialWriteScope {
+    queue: Arc<MutationQueue>,
+    pending: Arc<Mutex<Vec<Shared<MutationHandle>>>>,
+}
+
+impl CredentialWriteScope {
+    pub(crate) async fn settle(self) {
+        let pending = self.pending.lock().unwrap().clone();
+        // The store records each outcome. Exit only waits for settlement.
+        join_all(pending).await;
+    }
+}
+
+tokio::task_local! {
+    static CREDENTIAL_WRITES: CredentialWriteScope;
+}
+
+/// Product routes stay installed across TUI replacement. Each auth call
+/// captures the active scope before resolving, even when the store is shared.
+#[derive(Clone)]
+pub(crate) struct SessionCredentialWrites(Arc<Mutex<CredentialWriteScope>>);
+
+impl SessionCredentialWrites {
+    pub(crate) fn new(store: &KeychainCredentialStore) -> Self {
+        Self(Arc::new(Mutex::new(CredentialWriteScope {
+            queue: store.queue.clone(),
+            pending: Arc::default(),
+        })))
+    }
+
+    pub(crate) fn current(&self) -> CredentialWriteScope {
+        self.0.lock().unwrap().clone()
+    }
+
+    pub(crate) fn replace(&self) {
+        self.0.lock().unwrap().pending = Arc::default();
+    }
+
+    pub(crate) fn wrap(&self, inner: Arc<dyn AuthResolver>) -> Arc<dyn AuthResolver> {
+        Arc::new(SessionAuthResolver {
+            inner,
+            writes: self.clone(),
+        })
+    }
+}
+
+struct SessionAuthResolver {
+    inner: Arc<dyn AuthResolver>,
+    writes: SessionCredentialWrites,
+}
+
+impl AuthResolver for SessionAuthResolver {
+    fn check_configuration(&self) -> Option<BoxAuthFuture<'_, Result<bool, ProviderError>>> {
+        self.inner.check_configuration()
+    }
+
+    fn resolve(&self) -> BoxAuthFuture<'_, Result<ResolvedAuth, ProviderError>> {
+        Box::pin(
+            CREDENTIAL_WRITES.scope(self.writes.current(), async { self.inner.resolve().await }),
+        )
+    }
+
+    fn resolve_for_endpoint<'a>(
+        &'a self,
+        model_base_url: Option<&'a str>,
+    ) -> BoxAuthFuture<'a, Result<ResolvedAuth, ProviderError>> {
+        Box::pin(CREDENTIAL_WRITES.scope(self.writes.current(), async move {
+            self.inner.resolve_for_endpoint(model_base_url).await
+        }))
+    }
+
+    fn resolve_scoped_chat<'a>(
+        &'a self,
+        model: Option<&'a ModelInfo>,
+        env: &'a AuthEnv,
+    ) -> BoxAuthFuture<'a, Result<ResolvedChatAuth, ProviderError>> {
+        Box::pin(CREDENTIAL_WRITES.scope(self.writes.current(), async move {
+            self.inner.resolve_scoped_chat(model, env).await
+        }))
+    }
+
+    fn resolve_chat_lookup<'a>(
+        &'a self,
+        model: Option<&'a ModelInfo>,
+        options: ChatAuthOptions<'a>,
+    ) -> BoxAuthFuture<'a, Result<ResolvedChatAuth, ProviderError>> {
+        Box::pin(CREDENTIAL_WRITES.scope(self.writes.current(), async move {
+            self.inner.resolve_chat_lookup(model, options).await
+        }))
+    }
 }
 
 /// Map a primitive write/delete receipt back to the original result shape:
@@ -1099,6 +1328,13 @@ fn mutation_lost_error(provider_id: &str) -> CredentialStoreError {
     }
 }
 
+fn pi_account_state_error(account: PiAccount, _: std::io::Error) -> CredentialStoreError {
+    CredentialStoreError::Backend {
+        provider: account.provider().to_owned(),
+        reason: "could not read or save the Pi account adoption state".into(),
+    }
+}
+
 impl KeychainCredentialStore {
     /// Construct a store over `backend`, coordinating mutations with a lock at
     /// `user_config_dir/credential.lock`.
@@ -1117,10 +1353,63 @@ impl KeychainCredentialStore {
             core: std::sync::Arc::new(KeychainCore {
                 backend: std::sync::Arc::from(backend),
                 service: KEYCHAIN_SERVICE.to_owned(),
+                radius_entry: None,
             }),
             lock: std::sync::Arc::new(LockCoordinator::with_timeout(user_config_dir, lock_timeout)),
             queue: Arc::new(MutationQueue::new()),
         }
+    }
+
+    pub(crate) fn with_radius_entry(mut self, radius_entry: String) -> Self {
+        Arc::get_mut(&mut self.core)
+            .expect("configure the Radius keychain entry before sharing the store")
+            .radius_entry = Some(radius_entry);
+        self
+    }
+
+    /// Permit env-only discovery when no keychain backend can read the marker.
+    /// If the marker was found, an unreadable protected entry remains an error.
+    pub(crate) async fn read_copilot_account(
+        &self,
+    ) -> Result<Option<Credential>, CredentialStoreError> {
+        self.core
+            .on_io_thread(|core| match core.read_marker_kind(COPILOT) {
+                Ok(kind) => core.read_marked_unlocked(COPILOT, kind),
+                Err(CredentialStoreError::BackendUnavailable { .. }) => Ok(None),
+                Err(error) => Err(error),
+            })
+            .await
+    }
+
+    /// Adopt one Pi account with the same ownership as other keychain
+    /// writes. Existing opi entries, including marker-only failures, win.
+    pub(crate) async fn adopt_pi_account(
+        &self,
+        profile: &PiProfile,
+        account: PiAccount,
+    ) -> Result<(), CredentialStoreError> {
+        if !profile.directory.is_dir() {
+            return Ok(());
+        }
+        let provider = account.provider();
+        let core = self.core.clone();
+        let lock = self.lock.clone();
+        let profile = profile.clone();
+        let handle = self.queue.submit(
+            provider,
+            Box::new(move || {
+                Box::pin(async move {
+                    let guard = lock.acquire().await.map_err(MutationError::from)?;
+                    core.on_io_thread(move |core| {
+                        let _guard = guard;
+                        core.adopt_pi_account_unlocked(lock.directory(), &profile, account)
+                    })
+                    .await
+                    .map_err(MutationError::from)
+                })
+            }),
+        );
+        receipt_to_store_result(handle.await.map_err(|_| mutation_lost_error(provider))?)
     }
 
     /// Enqueue one serialized mutation under the cross-process lock.
@@ -1141,7 +1430,7 @@ impl KeychainCredentialStore {
                 let provider = provider;
                 let op = op;
                 Box::pin(async move {
-                    let _guard = lock.acquire().await.map_err(MutationError::from)?;
+                    let guard = Arc::new(lock.acquire().await.map_err(MutationError::from)?);
                     let decision = match op {
                         CredentialMutationOp::Write(cred) => MutationDecision::Write(cred),
                         CredentialMutationOp::Delete => MutationDecision::Delete,
@@ -1149,26 +1438,37 @@ impl KeychainCredentialStore {
                             let view = KeychainSlotView {
                                 core: core.clone(),
                                 provider_id: provider.clone(),
+                                lock: Arc::clone(&guard),
                             };
-                            let current = core
-                                .read_consistent_unlocked(&provider)
-                                .await
-                                .map_err(MutationError::from)?;
+                            let current = view.read_current().await.map_err(MutationError::from)?;
                             op(&view, current.as_ref()).await?
                         }
                     };
                     match decision {
                         MutationDecision::Write(cred) => {
-                            core.write_unlocked(&provider, &cred)
-                                .await
-                                .map_err(MutationError::from)?;
+                            core.on_io_thread(move |core| {
+                                let _guard = guard;
+                                core.write_unlocked(&provider, &cred)
+                            })
+                            .await
+                            .map_err(MutationError::from)?;
                             Ok(MutationApplied::Write)
                         }
                         MutationDecision::Keep => Ok(MutationApplied::Keep),
                         MutationDecision::Delete => {
-                            core.delete_unlocked(&provider)
-                                .await
-                                .map_err(MutationError::from)?;
+                            core.on_io_thread(move |core| {
+                                let _guard = guard;
+                                // Record explicit logout while holding
+                                // the same lock as Pi account adoption.
+                                if let Some(account) = PiAccount::for_provider(&provider) {
+                                    Adoption::LoggedOut
+                                        .write(lock.directory(), account)
+                                        .map_err(|error| pi_account_state_error(account, error))?;
+                                }
+                                core.delete_unlocked(&provider)
+                            })
+                            .await
+                            .map_err(MutationError::from)?;
                             Ok(MutationApplied::Delete)
                         }
                     }
@@ -1214,7 +1514,12 @@ impl CredentialStore for KeychainCredentialStore {
         &'a self,
         provider_id: &'a str,
     ) -> BoxAuthFuture<'a, Result<Option<Credential>, CredentialStoreError>> {
-        Box::pin(async move { self.core.read_consistent_unlocked(provider_id).await })
+        let provider_id = provider_id.to_owned();
+        Box::pin(async move {
+            self.core
+                .on_io_thread(move |core| core.read_consistent_unlocked(&provider_id))
+                .await
+        })
     }
 
     fn write<'a>(
@@ -1254,6 +1559,22 @@ impl CredentialStore for KeychainCredentialStore {
         op: CredentialMutationOp,
     ) -> BoxAuthFuture<'a, Result<opi_ai::mutation::MutationReceipt, CredentialStoreError>> {
         // Eager admission (synchronous at call time).
+        let scope = CREDENTIAL_WRITES
+            .try_with(|scope| Arc::ptr_eq(&self.queue, &scope.queue).then(|| scope.clone()))
+            .ok()
+            .flatten();
+        if let Some(scope) = scope {
+            let mut pending = scope.pending.lock().unwrap();
+            // An ACK can be ready even if its original waiter was cancelled.
+            pending.retain(|write| write.clone().now_or_never().is_none());
+            // Keep an ACK observer after the auth caller is cancelled. The
+            // shared store still owns execution and serialization.
+            let write = self.submit_mutation(provider_id, op).shared();
+            pending.push(write.clone());
+            return Box::pin(
+                async move { write.await.map_err(|_| mutation_lost_error(provider_id)) },
+            );
+        }
         let handle = self.submit_mutation(provider_id, op);
         Box::pin(async move { handle.await.map_err(|_| mutation_lost_error(provider_id)) })
     }
@@ -1543,8 +1864,15 @@ impl KeychainCredentialStore {
         else {
             return Ok(AccountReference::Canonical);
         };
-        let canonical_present = self.core.read_marker_kind(canonical)?.is_some();
-        let legacy_present = self.core.read_marker_kind(legacy)?.is_some();
+        let (canonical_present, legacy_present) = self
+            .core
+            .on_io_thread(move |core| {
+                Ok::<_, CredentialStoreError>((
+                    core.read_marker_kind(canonical)?.is_some(),
+                    core.read_marker_kind(legacy)?.is_some(),
+                ))
+            })
+            .await?;
         match (canonical_present, legacy_present) {
             (true, true) => Ok(AccountReference::Conflict {
                 canonical: canonical.to_owned(),
@@ -1587,8 +1915,12 @@ impl KeychainCredentialStore {
             Box::new(move || {
                 Box::pin(async move {
                     let result = async {
-                        let _guard = lock.acquire().await?;
-                        core.copy_account_unlocked(&source, &target)
+                        let guard = lock.acquire().await?;
+                        core.on_io_thread(move |core| {
+                            let _guard = guard;
+                            core.copy_account_unlocked(&source, &target)
+                        })
+                        .await
                     }
                     .await;
                     let applied = match &result {
@@ -1617,8 +1949,12 @@ impl KeychainCredentialStore {
             Box::new(move || {
                 Box::pin(async move {
                     let result = async {
-                        let _guard = lock.acquire().await?;
-                        core.remove_copied_account_unlocked(&source, &target, &copied)
+                        let guard = lock.acquire().await?;
+                        core.on_io_thread(move |core| {
+                            let _guard = guard;
+                            core.remove_copied_account_unlocked(&source, &target, &copied)
+                        })
+                        .await
                     }
                     .await;
                     let applied = result
@@ -1639,8 +1975,7 @@ impl KeychainCredentialStore {
 
 /// Composes a [`CredentialStore`] with environment fallback. For API keys the
 /// keychain is primary; on `Absent` or `BackendUnavailable` the resolver falls
-/// back to the configured env var. Persisted OAuth remains keychain-required
-/// (no env fallback) and is owned by T2.
+/// back to the configured env var. Persisted OAuth owns its refresh and storage.
 #[derive(Clone)]
 pub struct CredentialResolver {
     store: Arc<KeychainCredentialStore>,
@@ -1679,21 +2014,46 @@ impl CredentialResolver {
     }
 
     /// Resolve an API key for `provider_id`, keychain-first with env fallback.
+    /// OpenRouter's stored OAuth access value is itself a permanent API key.
     /// Returns `None` if neither keychain nor env has a non-empty key.
     pub async fn resolve_api_key(
         &self,
         provider_id: &str,
         env_var: &str,
     ) -> Result<Option<ResolvedApiKey>, CredentialStoreError> {
-        match self.store.core.read_consistent_unlocked(provider_id).await {
-            Ok(Some(Credential::ApiKey(value))) => {
-                let key = value.key().or_else(|| value.env().get(env_var)).cloned();
+        Ok(self
+            .resolve_api_key_with_env(provider_id, env_var, &AuthEnv::new())
+            .await?
+            .map(|(key, _)| key))
+    }
+
+    /// Read the credential and its scoped values with one store operation.
+    /// Request environment overrides are used for the environment fallback.
+    pub(crate) async fn resolve_api_key_with_env(
+        &self,
+        provider_id: &str,
+        env_var: &str,
+        env: &AuthEnv,
+    ) -> Result<Option<(ResolvedApiKey, Option<ApiKeyCredential>)>, CredentialStoreError> {
+        match self.store.read(provider_id).await {
+            Ok(Some(Credential::ApiKey(value))) => Ok(value
+                .key()
+                .or_else(|| value.env().get(env_var))
+                .cloned()
+                .map(|key| ResolvedApiKey {
+                    value: key,
+                    source: ApiKeySource::Store,
+                })
+                .or_else(|| self.env_fallback(env_var, env, false))
+                .map(|key| (key, Some(value)))),
+            Ok(Some(Credential::OAuthToken { access, .. })) if provider_id == "openrouter" => {
+                let key = (!access.expose_secret().trim().is_empty()).then_some(ResolvedApiKey {
+                    value: access,
+                    source: ApiKeySource::Store,
+                });
                 Ok(key
-                    .map(|value| ResolvedApiKey {
-                        value,
-                        source: ApiKeySource::Store,
-                    })
-                    .or_else(|| self.env_fallback(env_var, false)))
+                    .or_else(|| self.env_fallback(env_var, env, false))
+                    .map(|key| (key, None)))
             }
             Ok(Some(Credential::OAuthToken { .. })) => {
                 Err(CredentialStoreError::UnexpectedCredentialKind {
@@ -1702,19 +2062,28 @@ impl CredentialResolver {
                     actual: "oauth_token",
                 })
             }
-            Ok(None) => Ok(self.env_fallback(env_var, false)),
+            Ok(None) => Ok(self
+                .env_fallback(env_var, env, false)
+                .map(|key| (key, None))),
             Err(CredentialStoreError::BackendUnavailable { .. }) => {
-                Ok(self.env_fallback(env_var, true))
+                Ok(self.env_fallback(env_var, env, true).map(|key| (key, None)))
             }
             Err(error) => Err(error),
         }
     }
 
-    fn env_fallback(&self, env_var: &str, backend_unavailable: bool) -> Option<ResolvedApiKey> {
-        (self.env_lookup)(env_var)
-            .filter(|value| !value.trim().is_empty())
+    fn env_fallback(
+        &self,
+        env_var: &str,
+        env: &AuthEnv,
+        backend_unavailable: bool,
+    ) -> Option<ResolvedApiKey> {
+        env.get(env_var)
+            .filter(|value| !value.expose_secret().trim().is_empty())
+            .cloned()
+            .or_else(|| self.env_value(env_var).map(secret_string))
             .map(|value| ResolvedApiKey {
-                value: secret_string(value),
+                value,
                 source: ApiKeySource::Env {
                     env_var: env_var.to_owned(),
                     backend_unavailable,
@@ -1756,7 +2125,7 @@ impl CredentialResolver {
         &self,
         provider_id: &str,
     ) -> Result<Option<OAuthCredential>, CredentialStoreError> {
-        match self.store.core.read_consistent_unlocked(provider_id).await {
+        match self.store.read(provider_id).await {
             Ok(Some(Credential::OAuthToken {
                 access,
                 refresh,
@@ -1766,6 +2135,7 @@ impl CredentialResolver {
                 client_id,
                 enterprise_domain,
                 available_model_ids,
+                available_classifier_model_ids,
                 scopes,
             })) => Ok(Some(OAuthCredential {
                 access,
@@ -1776,6 +2146,7 @@ impl CredentialResolver {
                 client_id,
                 enterprise_domain,
                 available_model_ids,
+                available_classifier_model_ids,
                 scopes,
             })),
             Ok(Some(Credential::ApiKey(_))) => {
@@ -1795,12 +2166,30 @@ impl CredentialResolver {
     /// OAuth so Anthropic may use API-key env fallback; operational and
     /// corrupt-marker errors propagate.
     pub async fn has_oauth_credential(&self, provider_id: &str) -> Result<bool, ProviderError> {
-        match self.store.core.read_marker_kind(provider_id) {
-            Ok(Some(CredentialKind::OAuthToken)) => Ok(true),
-            Ok(Some(CredentialKind::ApiKey)) | Ok(None) => Ok(false),
-            Err(CredentialStoreError::BackendUnavailable { .. }) => Ok(false),
+        Ok(self.stored_kind_or_unavailable(provider_id).await?
+            == Some(StoredCredentialKind::OAuthToken))
+    }
+
+    async fn stored_kind_or_unavailable(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<StoredCredentialKind>, ProviderError> {
+        match self.stored_kind(provider_id).await {
+            Ok(kind) => Ok(kind),
+            Err(CredentialStoreError::BackendUnavailable { .. }) => Ok(None),
             Err(error) => Err(store_err_to_provider(error)),
         }
+    }
+
+    pub(crate) async fn stored_kind(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<StoredCredentialKind>, CredentialStoreError> {
+        self.store
+            .core
+            .probe_kind(provider_id)
+            .await
+            .map(|kind| kind.map(Into::into))
     }
 
     /// The stored OAuth credential's non-secret `base_url` (e.g. a Copilot
@@ -1834,7 +2223,7 @@ impl CredentialResolver {
     }
 }
 
-fn store_err_to_provider(error: CredentialStoreError) -> ProviderError {
+pub(crate) fn store_err_to_provider(error: CredentialStoreError) -> ProviderError {
     ProviderError::Config(opi_ai::provider::ProviderErrorSummary::from_untrusted(
         format!("credential store error: {error}"),
     ))
@@ -1868,7 +2257,8 @@ pub enum AuthSource {
         env_lookup: EnvLookup,
     },
     /// Per-stream precedence for providers that support stored OAuth, an
-    /// OAuth access-token environment variable, and an API key.
+    /// OAuth access-token environment variable, and an API key. Anthropic
+    /// also accepts a raw Bearer header when no stored credential is present.
     Layered {
         resolver: Arc<CredentialResolver>,
         provider_id: String,
@@ -1944,12 +2334,25 @@ impl AuthResolver for AuthSource {
                 let oauth_env_var = oauth_env_var.clone();
                 let api_key_env_var = api_key_env_var.clone();
                 Box::pin(async move {
-                    if resolver.has_oauth_credential(&provider_id).await? {
+                    let kind = resolver.stored_kind_or_unavailable(&provider_id).await?;
+                    if kind == Some(StoredCredentialKind::OAuthToken) {
                         return resolver.resolve_oauth(&provider_id, oauth.clone()).await;
                     }
-                    if let Some(value) = resolver.env_value(&oauth_env_var) {
+                    let raw_bearer = if provider_id == "anthropic" {
+                        resolver.env_value(ANTHROPIC_AUTH_TOKEN_ENV)
+                    } else {
+                        None
+                    };
+                    let env_token = match raw_bearer {
+                        Some(_) if kind == Some(StoredCredentialKind::ApiKey) => None,
+                        Some(value) => Some((ANTHROPIC_AUTH_TOKEN_ENV, value)),
+                        None => resolver
+                            .env_value(&oauth_env_var)
+                            .map(|value| (oauth_env_var.as_str(), value)),
+                    };
+                    if let Some((name, value)) = env_token {
                         let environment = AuthProvenanceSource::Environment {
-                            name: oauth_env_var.clone(),
+                            name: name.to_owned(),
                         };
                         return Ok(ResolvedAuth {
                             env: Default::default(),
@@ -2005,6 +2408,113 @@ impl AuthResolver for AuthSource {
 #[cfg(test)]
 mod tests {
     struct FixedErrorBackend(super::BackendError);
+
+    #[tokio::test]
+    async fn session_resolver_forwards_chat_inputs_in_the_captured_write_scope() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use opi_ai::{ModelCapabilities, WireApi};
+        use secrecy::{ExposeSecret, SecretString};
+
+        use super::{
+            AuthEnv, AuthResolver, BoxAuthFuture, CREDENTIAL_WRITES, ChatAuthOptions,
+            CredentialWriteScope, FakeKeyringBackend, KeychainCredentialStore, ModelInfo,
+            ProviderError, ResolvedAuth, ResolvedChatAuth, SessionCredentialWrites,
+        };
+
+        struct ScopedResolver(CredentialWriteScope);
+
+        impl ScopedResolver {
+            fn observe(
+                &self,
+                model: Option<&ModelInfo>,
+                env: &AuthEnv,
+                hook: &str,
+            ) -> ResolvedChatAuth {
+                CREDENTIAL_WRITES
+                    .with(|scope| assert!(Arc::ptr_eq(&scope.pending, &self.0.pending)));
+                assert_eq!(env["REQUEST_VALUE"].expose_secret(), "per-call");
+                let model_id = model.map(|model| {
+                    assert_eq!(
+                        model.base_url.as_deref(),
+                        Some("https://example.invalid/v1")
+                    );
+                    model.id.clone()
+                });
+                ResolvedChatAuth::new(
+                    opi_ai::test_support::resolved_bearer_auth(),
+                    vec![(hook.into(), model_id)],
+                )
+            }
+        }
+
+        impl AuthResolver for ScopedResolver {
+            fn resolve(&self) -> BoxAuthFuture<'_, Result<ResolvedAuth, ProviderError>> {
+                panic!("chat resolution lost its scoped inputs")
+            }
+
+            fn resolve_scoped_chat<'a>(
+                &'a self,
+                model: Option<&'a ModelInfo>,
+                env: &'a AuthEnv,
+            ) -> BoxAuthFuture<'a, Result<ResolvedChatAuth, ProviderError>> {
+                Box::pin(async move { Ok(self.observe(model, env, "x-call")) })
+            }
+
+            fn resolve_chat_lookup<'a>(
+                &'a self,
+                model: Option<&'a ModelInfo>,
+                options: ChatAuthOptions<'a>,
+            ) -> BoxAuthFuture<'a, Result<ResolvedChatAuth, ProviderError>> {
+                Box::pin(async move {
+                    assert_eq!(options.min_oauth_validity, Some(Duration::from_secs(900)));
+                    assert_eq!(options.api_key.unwrap().expose_secret(), "explicit-key");
+                    Ok(self.observe(model, options.env, "x-lookup"))
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = KeychainCredentialStore::new(
+            Box::new(FakeKeyringBackend::default()),
+            dir.path().into(),
+        );
+        let writes = SessionCredentialWrites::new(&store);
+        let resolver = writes.wrap(Arc::new(ScopedResolver(writes.current())));
+        let model = ModelInfo::new(
+            "fixture",
+            "Fixture",
+            WireApi::OpenAiResponses,
+            ModelCapabilities::new(4096, 1024),
+        )
+        .with_base_url("https://example.invalid/v1");
+        let env = AuthEnv::from([("REQUEST_VALUE".into(), "per-call".into())]);
+        let key: SecretString = "explicit-key".into();
+        let options = ChatAuthOptions {
+            env: &env,
+            api_key: Some(&key),
+            min_oauth_validity: Some(Duration::from_secs(900)),
+        };
+        let call = resolver.resolve_scoped_chat(Some(&model), &env);
+        let model_lookup = resolver.resolve_chat_lookup(Some(&model), options);
+        let provider_lookup = resolver.resolve_chat_lookup(None, options);
+        writes.replace();
+
+        assert_eq!(
+            call.await.unwrap().headers(),
+            &[("x-call".into(), Some("fixture".into()))]
+        );
+        assert_eq!(
+            model_lookup.await.unwrap().headers(),
+            &[("x-lookup".into(), Some("fixture".into()))]
+        );
+        assert_eq!(
+            provider_lookup.await.unwrap().headers(),
+            &[("x-lookup".into(), None)]
+        );
+        assert!(CREDENTIAL_WRITES.try_with(|_| ()).is_err());
+    }
 
     #[test]
     fn secret_envelope_intermediates_implement_zeroize_for_raii_cleanup() {
@@ -2333,6 +2843,8 @@ mod tests {
             "org.freedesktop.DBus.Error.ServiceUnknown",
             "org.freedesktop.DBus.Error.NameHasNoOwner",
             "connection refused",
+            "no secret service provider or dbus session found",
+            "Platform failure: no secret service provider or dbus session found",
         ] {
             assert!(
                 super::secret_service_is_unavailable(reason),

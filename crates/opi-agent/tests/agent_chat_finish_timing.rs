@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use opi_agent::event::AgentEvent;
-use opi_agent::hooks::{AgentHooks, ShouldStopAfterTurnContext};
+use opi_agent::hooks::{AgentHooks, FinishTurnContext, TurnDecision};
 use opi_agent::loop_types::{
     AgentError, AgentLoopConfig, AgentLoopContext, InferenceConfig, ModelSelection, NextTurnState,
 };
@@ -152,13 +152,14 @@ impl AgentHooks for ProbeHooks {
             .collect())
     }
 
-    fn should_stop_after_turn(
-        &self,
-        _context: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn finish_turn<'a>(
+        &'a self,
+        _: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
         // Defensive bound: even an unexpectedly tool-free successful result
         // cannot require a second loopback request.
-        Box::pin(async { true })
+        Box::pin(async { Ok(TurnDecision::Stop) })
     }
 }
 
@@ -244,7 +245,7 @@ fn record_event(trace: &SharedTrace, event: AgentEvent) {
         AgentEvent::TurnEnd { tool_results, .. } => {
             json!({"event": "turn_end", "tool_results": tool_results.len()})
         }
-        AgentEvent::AgentEnd { messages } => {
+        AgentEvent::AgentEnd { messages, .. } => {
             json!({"event": "agent_end", "messages": messages.len()})
         }
         _ => return,

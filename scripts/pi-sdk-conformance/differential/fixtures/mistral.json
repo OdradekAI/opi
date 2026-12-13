@@ -1,0 +1,107 @@
+{
+  "models": {
+    "mapped": "mistral-large-4",
+    "mapless": "magistral-medium-latest",
+    "text": "codestral-latest",
+    "chat": "mistral-large-latest"
+  },
+  "tool": {
+    "name": "lookup",
+    "description": "Look up a key",
+    "parameters": {
+      "type": "object",
+      "properties": {"key": {"type": "string"}, "limit": {"type": "integer"}},
+      "required": ["key"]
+    }
+  },
+  "history": {
+    "systemPrompt": "Initial instructions",
+    "messages": [
+      {"role": "user", "content": "Earlier question"},
+      {"role": "system", "content": "Revised instructions"},
+      {
+        "role": "assistant", "api": "mistral-conversations", "provider": "mistral", "model": "mistral-large-4",
+        "stopReason": "toolUse",
+        "content": [
+          {"type": "thinking", "thinking": "same route thinking"},
+          {"type": "text", "text": "Checking"},
+          {"type": "toolCall", "id": "abcdefgh-i", "name": "lookup", "arguments": {"key": "A"}},
+          {"type": "toolCall", "id": "abcdefghi", "name": "lookup", "arguments": {"key": "B"}}
+        ]
+      },
+      {
+        "role": "toolResult", "toolCallId": "abcdefgh-i", "toolName": "lookup", "isError": true,
+        "content": [{"type": "text", "text": "  No match  "}, {"type": "image", "mimeType": "image/png", "data": "aGVsbG8="}]
+      },
+      {"role": "toolResult", "toolCallId": "abcdefghi", "toolName": "lookup", "content": []},
+      {
+        "role": "user", "content": [{"type": "text", "text": "Compare these"}, {"type": "image", "mimeType": "image/png", "data": "d29ybGQ="}]
+      }
+    ]
+  },
+  "cases": [
+    {"id": "builtin", "entry": "builtin"},
+    {"id": "builtin-override", "entry": "builtin", "auth": "request"},
+    {"id": "builtin-no-key", "entry": "builtin", "auth": "absent"},
+    {"id": "native", "entry": "native", "toolChoice": {"type": "function", "function": {"name": "lookup"}}, "effort": "max", "promptMode": "reasoning", "tool": true},
+    {"id": "native-required", "entry": "native", "toolChoice": "required", "tool": true},
+    {"id": "native-any", "entry": "native", "toolChoice": "any", "tool": true},
+    {"id": "native-over-neutral-thinking", "entry": "native", "model": "text", "thinking": "high", "effort": "max"},
+    {"id": "direct", "entry": "direct", "auth": "request", "toolChoice": "none"},
+    {"id": "direct-affinity-last", "entry": "direct", "auth": "request", "headers": "direct-case", "session": "fixture-session"},
+    {"id": "direct-affinity-remove", "entry": "direct", "auth": "request", "headers": "direct-remove", "session": "fixture-session"},
+    {"id": "direct-no-key", "entry": "direct", "auth": "absent"},
+    {"id": "direct-simple-no-key", "entry": "direct-simple", "auth": "absent"},
+    {"id": "mapped-reasoning", "thinking": "high", "toolChoice": "auto", "tool": true},
+    {"id": "mapless-reasoning", "model": "mapless", "thinking": "high"},
+    {"id": "nonreasoning", "model": "text", "capability": "nonreasoning"},
+    {"id": "simple-budget", "maxTokens": null},
+    {"id": "native-budget", "entry": "native", "maxTokens": null},
+    {"id": "headers", "headers": "overrides", "session": "fixture-session"},
+    {"id": "affinity-removal", "headers": "remove", "session": "fixture-session"},
+    {"id": "affinity-default", "session": "fixture-session"},
+    {"id": "affinity-disabled", "session": "fixture-session", "cacheRetention": "none"},
+    {"id": "affinity-empty", "session": ""},
+    {"id": "protected-auth", "headers": "protected"},
+    {"id": "prefixed-url", "baseSuffix": "/sub/"},
+    {"id": "query-url", "baseSuffix": "/sub/?gateway=fixture#local"},
+    {"id": "payload-replacement", "payload": "replace"},
+    {"id": "payload-rejected", "payload": "reject"},
+    {"id": "strict-default-prefer", "tool": true, "strict": "prefer"},
+    {"id": "strict-default-require", "tool": true, "strict": "require"},
+    {"id": "strict-opt-in", "tool": true, "strict": "require", "modelStrict": true},
+    {"id": "history", "history": true, "tool": true},
+    {"id": "history-native-system", "history": true, "tool": true, "nativeSystem": true},
+    {"id": "history-cross-model", "history": true, "model": "mapless", "tool": true},
+    {"id": "history-strict-cross-model", "history": true, "model": "mapless", "tool": true, "strictReplay": true},
+    {"id": "multiblock", "reply": "multiblock"},
+    {"id": "multiline-eof", "reply": "multiline-eof"},
+    {"id": "mixed-newlines", "reply": "mixed-newlines"},
+    {"id": "bom", "reply": "bom"},
+    {"id": "empty-finish", "reply": "empty-finish"},
+    {"id": "empty-arguments", "reply": "empty-arguments"},
+    {"id": "invalid-arguments", "reply": "invalid-arguments"},
+    {"id": "late-usage", "reply": "late-usage"},
+    {"id": "length", "reply": "length"},
+    {"id": "unknown-finish", "reply": "unknown-finish"},
+    {"id": "missing-finish", "reply": "missing-finish"},
+    {"id": "malformed-first", "reply": "malformed-first"},
+    {"id": "malformed-after-delta", "reply": "malformed-after-delta"},
+    {"id": "no-body", "status": 204},
+    {"id": "observer-failure", "reply": "late-usage", "observer": "reject"},
+    {"id": "auth-refused", "status": 401},
+    {"id": "limited", "status": 429},
+    {"id": "unavailable", "status": 503},
+    {"id": "header-timeout", "timeout": "headers"},
+    {"id": "slow-body", "timeout": "body"},
+    {"id": "precancel", "cancel": "before"},
+    {"id": "cancel-start", "cancel": "start"},
+    {"id": "cancel-response", "cancel": "response"},
+    {"id": "cancel-delta", "cancel": "delta"},
+    {"id": "chat-success", "entry": "chat"},
+    {"id": "chat-no-key", "entry": "chat", "auth": "absent"},
+    {"id": "chat-tool", "entry": "chat", "tool": true, "reply": "chat-tool"},
+    {"id": "chat-auth-refused", "entry": "chat", "status": 401},
+    {"id": "chat-cancel-delta", "entry": "chat", "cancel": "delta"}
+  ]
+}

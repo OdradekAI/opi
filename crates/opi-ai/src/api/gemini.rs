@@ -9,11 +9,13 @@ use std::sync::Arc;
 use futures_util::{StreamExt, stream};
 use secrecy::ExposeSecret;
 use serde::Deserialize;
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::shared::headers::ProviderHeaders;
+use crate::api::shared::headers::chat::{ChatHeaders, OptionsOverlay};
 use crate::message::{AssistantContent, AssistantMessage, OutputContent, ToolCall};
-use crate::model_info::{ThinkingLevel, WireApi};
+use crate::model_info::{ThinkingLevel, WireApi, WireCompat};
 use crate::provider::routes::GeminiRouteContext;
 use crate::provider::{
     EventStream, ModelInfo, Provider, ProviderError, ProviderErrorSummary, Request,
@@ -121,6 +123,14 @@ struct GenerateContentResponse {
     /// stream is retained (task 20.40, pi `responseId ||= chunk.responseId`).
     #[serde(default, rename = "responseId")]
     response_id: Option<String>,
+    #[serde(rename = "promptFeedback")]
+    prompt_feedback: Option<PromptFeedback>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PromptFeedback {
+    #[serde(rename = "blockReason")]
+    block_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -212,6 +222,7 @@ pub(crate) enum GeminiEvent {
     ResponseId {
         id: String,
     },
+    PromptBlocked(&'static str),
     TextDelta {
         text: String,
         signature: Option<String>,
@@ -262,6 +273,20 @@ impl ParsedEvent {
         {
             events.push(ParsedEvent::Valid(GeminiEvent::ResponseId { id }));
         }
+        if let Some(reason) = resp
+            .prompt_feedback
+            .and_then(|feedback| feedback.block_reason)
+            && !reason.is_empty()
+        {
+            let detail = match reason.as_str() {
+                "SAFETY" => "Google blocked the prompt for safety",
+                "BLOCKLIST" => "Google blocked the prompt using a blocklist",
+                "PROHIBITED_CONTENT" => "Google blocked the prompt for prohibited content",
+                "IMAGE_SAFETY" => "Google blocked the prompt for image safety",
+                _ => "Google blocked the prompt",
+            };
+            events.push(ParsedEvent::Valid(GeminiEvent::PromptBlocked(detail)));
+        }
 
         // Usage follows the pi mapping: input = prompt - cached,
         // output = candidates + thoughts, reasoning = thoughts.
@@ -304,11 +329,6 @@ impl ParsedEvent {
                             thought,
                             thought_signature,
                         } => {
-                            // Empty strings carry no content; pi skips them
-                            // unless a signature rides the part.
-                            if text.is_empty() && thought_signature.is_none() {
-                                continue;
-                            }
                             if *thought == Some(true) {
                                 events.push(ParsedEvent::Valid(GeminiEvent::ThinkingDelta {
                                     text: text.clone(),
@@ -406,6 +426,8 @@ pub(crate) struct GeminiMapper {
     partial: AssistantMessage,
     saw_done: bool,
     saw_finish: bool,
+    started: bool,
+    prompt_block: Option<&'static str>,
     current_block: Option<CurrentBlock>,
     /// Locally generated ids for unsigned or duplicate tool calls; ids are
     /// unique per stream and derive from the tool name (pi
@@ -440,6 +462,8 @@ impl GeminiMapper {
             partial: empty_assistant_message(provider, wire, model),
             saw_done: false,
             saw_finish: false,
+            started: false,
+            prompt_block: None,
             current_block: None,
             id_counter: 0,
             used_ids: std::collections::HashSet::new(),
@@ -463,13 +487,17 @@ impl GeminiMapper {
         }
         self.saw_done = true;
         let mut events = Vec::new();
-        self.close_block(&mut events);
         self.start_if_empty(&mut events);
+        self.close_block(&mut events);
         self.snapshot.record(&self.partial);
         if !self.saw_finish {
-            return vec![Err(self.failure(ProviderError::StreamError(
-                ProviderErrorSummary::attested_static("stream ended without a terminal event"),
-            )))];
+            let detail = self
+                .prompt_block
+                .unwrap_or("stream ended without a terminal event");
+            events.push(Err(self.failure(ProviderError::StreamError(
+                ProviderErrorSummary::attested_static(detail),
+            ))));
+            return events;
         }
         if self.partial.stop_reason == StopReason::Error {
             let reason = self.partial.raw_stop_reason.as_deref().unwrap_or_default();
@@ -478,9 +506,10 @@ impl GeminiMapper {
             } else {
                 format!("Provider stopped with: {reason}")
             };
-            return vec![Err(self.failure(ProviderError::StreamError(
+            events.push(Err(self.failure(ProviderError::StreamError(
                 ProviderErrorSummary::sanitized(message),
-            )))];
+            ))));
+            return events;
         }
         events.push(Ok(AssistantStreamEvent::Done {
             reason: self.partial.stop_reason,
@@ -489,12 +518,16 @@ impl GeminiMapper {
         events
     }
 
-    /// Start event on first content (exactly once per stream).
+    pub(crate) fn take_start(&mut self) -> Option<AssistantStreamEvent> {
+        (!std::mem::replace(&mut self.started, true)).then(|| AssistantStreamEvent::Start {
+            partial: self.partial.clone(),
+        })
+    }
+
+    /// Offline fixture inspection starts on the first available output.
     fn start_if_empty(&mut self, events: &mut Vec<Result<AssistantStreamEvent, ProviderError>>) {
-        if self.partial.content.is_empty() {
-            events.push(Ok(AssistantStreamEvent::Start {
-                partial: self.partial.clone(),
-            }));
+        if let Some(start) = self.take_start() {
+            events.push(Ok(start));
         }
     }
 
@@ -559,6 +592,10 @@ impl GeminiMapper {
                 if self.partial.response_id.is_none() {
                     self.partial.response_id = Some(id);
                 }
+                Vec::new()
+            }
+            GeminiEvent::PromptBlocked(detail) => {
+                self.prompt_block.get_or_insert(detail);
                 Vec::new()
             }
             GeminiEvent::TextDelta { text, signature } => {
@@ -640,7 +677,11 @@ impl GeminiMapper {
                 self.start_if_empty(&mut events);
 
                 let id = self.resolve_tool_call_id(id, &name);
-                let args_str = serde_json::to_string(&args).unwrap_or_default();
+                let args_str = if args.is_null() {
+                    "{}".to_owned()
+                } else {
+                    args.to_string()
+                };
                 let content_index = self.partial.content.len();
 
                 self.partial.content.push(AssistantContent::ToolCall {
@@ -648,6 +689,7 @@ impl GeminiMapper {
                         id: id.clone(),
                         name: name.clone(),
                         arguments: args_str.clone(),
+                        namespace: None,
                         arguments_error: None,
                         signature: signature.clone(),
                     },
@@ -657,12 +699,18 @@ impl GeminiMapper {
                     content_index,
                     partial: self.partial.clone(),
                 }));
+                events.push(Ok(AssistantStreamEvent::ToolCallDelta {
+                    content_index,
+                    delta: args_str.clone(),
+                    partial: self.partial.clone().into(),
+                }));
                 events.push(Ok(AssistantStreamEvent::ToolCallEnd {
                     content_index,
                     tool_call: ToolCall {
                         id,
                         name,
                         arguments: args_str,
+                        namespace: None,
                         arguments_error: None,
                         signature,
                     },
@@ -686,7 +734,7 @@ impl GeminiMapper {
                         StopReason::ToolUse
                     }
                     "STOP" => StopReason::Stop,
-                    "MAX_TOKENS" => StopReason::Length,
+                    "MAX_TOKENS" | "CONTINUATION" => StopReason::Length,
                     _ => StopReason::Error,
                 };
                 Vec::new()
@@ -736,11 +784,12 @@ pub(crate) fn empty_assistant_message(
 /// Major Gemini version of a model id (`gemini-3-pro`/`gemini-live-4` -> 3/4).
 fn google_major_version(model_id: &str) -> Option<u32> {
     let id = model_id.to_ascii_lowercase();
-    let rest = id
-        .strip_prefix("gemini-live-")
-        .or_else(|| id.strip_prefix("gemini-"))?;
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
+    id.match_indices("gemini-").find_map(|(start, prefix)| {
+        let rest = &id[start + prefix.len()..];
+        let rest = rest.strip_prefix("live-").unwrap_or(rest);
+        let end = rest.bytes().take_while(u8::is_ascii_digit).count();
+        (end != 0).then(|| rest[..end].parse().unwrap_or(u32::MAX))
+    })
 }
 
 /// Models behind Google APIs that require explicit tool call ids in
@@ -809,6 +858,56 @@ fn uses_google_thinking_level(model_id: &str) -> bool {
 /// tool-calling modes (pi `supportsGoogleStrictToolSampling`).
 fn supports_google_strict_tool_sampling(model_id: &str) -> bool {
     google_major_version(model_id).is_some_and(|major| major >= 3)
+}
+
+/// Google honors string and number enums in parametersJsonSchema. Walk the
+/// schema positions only so instance literals in defaults and examples stay intact.
+fn rewrite_google_const_as_enum(schema: &mut Value) {
+    if let Some(items) = schema.as_array_mut() {
+        items.iter_mut().for_each(rewrite_google_const_as_enum);
+        return;
+    }
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    for (keyword, child) in object.iter_mut() {
+        match keyword.as_str() {
+            "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas"
+            | "dependencies" => {
+                if let Some(schemas) = child.as_object_mut() {
+                    schemas.values_mut().for_each(rewrite_google_const_as_enum);
+                }
+            }
+            "additionalProperties"
+            | "unevaluatedProperties"
+            | "propertyNames"
+            | "items"
+            | "prefixItems"
+            | "additionalItems"
+            | "unevaluatedItems"
+            | "contains"
+            | "allOf"
+            | "anyOf"
+            | "oneOf"
+            | "not"
+            | "if"
+            | "then"
+            | "else"
+            | "contentSchema" => {
+                rewrite_google_const_as_enum(child);
+            }
+            _ => {}
+        }
+    }
+    if !object.contains_key("enum")
+        && matches!(
+            object.get("const"),
+            Some(Value::String(_) | Value::Number(_))
+        )
+        && let Some(value) = object.shift_remove("const")
+    {
+        object.insert("enum".into(), Value::Array(vec![value]));
+    }
 }
 
 /// Neutral level budget tables (pi `getGoogleBudget`): custom budgets win,
@@ -1068,15 +1167,6 @@ impl GeminiRouteContext {
             .map(crate::transcript::system_message_text)
             .unwrap_or_default();
         let current_tools = crate::transcript::get_current_tools(transcript.messages());
-        // Task 20.11 (AIR-040, fail-closed): a require intent on a wire
-        // without strict projection fails typed before dispatch.
-        crate::constrained_sampling::assert_supported_constraints(&current_tools, false).map_err(
-            |error| {
-                crate::provider::ProviderError::Config(
-                    crate::provider::ProviderErrorSummary::sanitized(error.detail()),
-                )
-            },
-        )?;
 
         // Canonical replay projection (task 20.7) before body building.
         let replay_route = crate::replay::ReplayRoute {
@@ -1246,8 +1336,9 @@ impl GeminiRouteContext {
                         })
                         .collect();
                     let has_images = !images.is_empty();
-                    let value = if !texts.is_empty() {
-                        texts.join("\n")
+                    let text = texts.join("\n");
+                    let value = if !crate::schema::ecma_number::js_trim(&text).is_empty() {
+                        text
                     } else if has_images {
                         "(see attached image)".to_owned()
                     } else {
@@ -1347,6 +1438,7 @@ impl GeminiRouteContext {
         // System instruction is a separate object
         if !system_prompt.is_empty() {
             body["systemInstruction"] = serde_json::json!({
+                "role": "user",
                 "parts": [{"text": system_prompt}]
             });
         }
@@ -1365,14 +1457,23 @@ impl GeminiRouteContext {
             body["generationConfig"] = gen_config;
         }
 
-        // Tools (task 20.40): declarations ride the original JSON Schema via
-        // `parametersJsonSchema`; strict-capable models (Gemini 3+) project
+        // Tools ride JSON Schema via parametersJsonSchema; strict-capable models project
         // prefer/require strict and select VALIDATED function calling.
         if !current_tools.is_empty() {
             use crate::constrained_sampling::{
                 NoRejectedKeywords, make_strict_json_schema, resolve_json_schema_strict_sampling,
             };
-            let supports_strict = supports_google_strict_tool_sampling(model_id);
+            let supports_strict = match selected_model.map(|model| &model.compat) {
+                Some(
+                    WireCompat::GoogleGenerativeAiConfigured {
+                        supports_strict_mode,
+                    }
+                    | WireCompat::GoogleVertexConfigured {
+                        supports_strict_mode,
+                    },
+                ) => *supports_strict_mode,
+                _ => supports_google_strict_tool_sampling(model_id),
+            };
             let mut any_strict = false;
             let declarations: Vec<serde_json::Value> = current_tools
                 .iter()
@@ -1387,13 +1488,14 @@ impl GeminiRouteContext {
                             crate::provider::ProviderErrorSummary::sanitized(error.detail()),
                         )
                     })?;
-                    let schema = if strict == Some(true) {
+                    let mut schema = if strict == Some(true) {
                         any_strict = true;
                         make_strict_json_schema(&tool.input_schema, &NoRejectedKeywords)
                             .expect("resolve succeeded so the conversion succeeds")
                     } else {
                         tool.input_schema.clone()
                     };
+                    rewrite_google_const_as_enum(&mut schema);
                     Ok(serde_json::json!({
                         "name": tool.name,
                         "description": tool.description,
@@ -1519,14 +1621,12 @@ impl GeminiRouteContext {
     async fn stream_http(
         http_client: reqwest::Client,
         provider_identity: String,
-        api_key: String,
         base_url: String,
         model_id: String,
         body: &serde_json::Value,
         cancel: CancellationToken,
         timeout: Option<std::time::Duration>,
-        model_headers: Vec<(String, Option<String>)>,
-        extra_headers: Vec<(String, String)>,
+        extra_headers: ChatHeaders,
         callbacks: crate::callbacks::RequestCallbacks,
         snapshot: crate::stream::ProducerSnapshot,
         tx: &tokio::sync::mpsc::Sender<Result<AssistantStreamEvent, ProviderError>>,
@@ -1535,36 +1635,13 @@ impl GeminiRouteContext {
             "{}/models/{model_id}:streamGenerateContent?alt=sse",
             base_url.trim_end_matches('/')
         );
-        let route_headers = vec![
-            ("x-goog-api-key".to_owned(), api_key),
-            ("content-type".to_owned(), "application/json".to_owned()),
-        ];
-        let merged = ProviderHeaders::default().merge_model_request(
-            &model_headers,
-            &route_headers,
-            &extra_headers,
-        )?;
         // Header transform (task 20.51) on the transformable per-call set; the
         // protected identity/wire headers are stamped back after the
         // transform and never enter it.
-        let transformable: Vec<(String, String)> = merged
-            .iter()
-            .filter(|(name, _)| {
-                !route_headers
-                    .iter()
-                    .any(|(managed, _)| name.eq_ignore_ascii_case(managed))
-            })
-            .cloned()
-            .collect();
-        let transformed = callbacks
-            .apply_header_transform_async(&transformable)
-            .await?;
-        let mut headers = route_headers.clone();
-        headers.extend(transformed);
-        let mut request = http_client.post(&url);
-        for (name, value) in headers {
-            request = request.header(name, value);
-        }
+        let mut request = extra_headers
+            .transform_assembled(&callbacks, &["x-goog-api-key", "content-type"])
+            .await?
+            .apply(http_client.post(&url))?;
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
@@ -1586,11 +1663,26 @@ impl GeminiRouteContext {
         let status = response.status();
         if !status.is_success() {
             let headers = response.headers().clone();
-            if status == reqwest::StatusCode::BAD_REQUEST {
-                let body = crate::http::read_bounded_error_body(response, &cancel, timeout).await?;
-                return Err(map_gemini_error(status, body.as_deref(), &headers));
-            }
-            return Err(map_gemini_error(status, None, &headers));
+            let body = crate::http::observe_chat_rejection(
+                response,
+                &callbacks,
+                &cancel,
+                timeout,
+                false,
+                status == reqwest::StatusCode::BAD_REQUEST,
+            )
+            .await?;
+            let cause = map_gemini_error(status, body.as_deref(), &headers);
+            let detail = matches!(cause, ProviderError::ProviderSide(_))
+                .then(|| crate::http::context_rejection_detail(status, body.as_deref(), false))
+                .flatten();
+            return Err(snapshot
+                .failure(cause)
+                .with_assistant_error_detail(detail)
+                .with_http_retry(crate::retry::HttpRetryAdvice::for_chat(
+                    status.as_u16(),
+                    None,
+                )));
         }
 
         snapshot.received_response();
@@ -1604,6 +1696,11 @@ impl GeminiRouteContext {
         );
 
         mapper.set_snapshot(snapshot);
+        if let Some(start) = mapper.take_start()
+            && !send_or_cancel(&cancel, tx, Ok(start)).await?
+        {
+            return Ok(());
+        }
         let result: Result<(), ProviderError> = async {
             loop {
                 let chunk = tokio::select! {
@@ -1718,22 +1815,7 @@ pub(crate) fn google_response_stream(
                             stamp(&mut message);
                             Ok(AssistantStreamEvent::Done { reason, message })
                         }
-                        Err(cause) => {
-                            let cause = snapshot.failure(cause);
-                            let received = cause.response_received();
-                            let (message, cause) = cause.into_stream_parts();
-                            let cause = if let Some(mut message) = message {
-                                stamp(&mut message);
-                                cause.with_partial(message)
-                            } else {
-                                cause
-                            };
-                            Err(if received {
-                                cause.after_response()
-                            } else {
-                                cause
-                            })
-                        }
+                        Err(cause) => Err(snapshot.failure(cause).map_partial(stamp)),
                         other => other,
                     };
                     let terminal = match &item {
@@ -1883,14 +1965,6 @@ impl GeminiRouteContext {
         let event_projection = projection.clone();
         crate::stream::project_call(event_projection, || -> EventStream {
             request.callbacks = request.callbacks.ensure_call_scope();
-            // Google exposes parsed raw chunks but has no HTTP response hook.
-            if request.callbacks.has_response_observer() {
-                return Box::pin(stream::iter(vec![Err(
-                    ProviderError::UnsupportedCapability(ProviderErrorSummary::attested_static(
-                        "Google wires do not support response callbacks",
-                    )),
-                )]));
-            }
             let secret = auth.secret.expose_secret();
             let api_key = match auth.scheme {
                 crate::auth::AuthScheme::ApiKey => secret.to_string(),
@@ -1919,8 +1993,18 @@ impl GeminiRouteContext {
             let callbacks = request.callbacks.clone();
             let cancel = request.cancel.clone();
             let timeout = request.timeout;
-            let model_headers = model.headers.clone();
-            let extra_headers = request.extra_headers;
+            let route_headers = [
+                ("x-goog-api-key".to_owned(), api_key),
+                ("content-type".to_owned(), "application/json".to_owned()),
+            ];
+            let extra_headers = ProviderHeaders::default().prepare_chat_headers(
+                Some(model),
+                (&self.provider_identity, &base_url),
+                &route_headers,
+                &request,
+                OptionsOverlay::Folded,
+                None,
+            );
             let http_client = self.client.client().clone();
             let provider_identity = self.provider_identity.clone();
 
@@ -1942,20 +2026,23 @@ impl GeminiRouteContext {
             let producer = async move {
                 let run = async {
                     let result = async {
+                        let uses_options = extra_headers.uses_options();
+                        let extra_headers = extra_headers.resolve(&callbacks).await;
+                        if uses_options && let Err(error) = &extra_headers {
+                            return Err(error.clone());
+                        }
                         let body = callbacks
                             .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body)
                             .await?;
                         Self::stream_http(
                             http_client,
                             provider_identity,
-                            api_key,
                             base_url,
                             model_id,
                             &body,
                             producer_cancel.clone(),
                             timeout,
-                            model_headers,
-                            extra_headers,
+                            extra_headers?,
                             callbacks,
                             producer_snapshot,
                             &tx,

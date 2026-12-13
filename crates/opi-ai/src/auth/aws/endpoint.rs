@@ -1,7 +1,7 @@
 //! STS, SSO, SSO OIDC, and SignIn endpoint resolution.
 //!
 //! Pure partition/region arithmetic: no SDK default resolver, no
-//! `SMITHY_CLIENT_SDK_CUSTOM_PARTITION`, no ambient reads. An explicit
+//! `SMITHY_CLIENT_SDK_CUSTOM_PARTITION`. An explicit
 //! override always wins; China-partition regions resolve to the `.cn`
 //! suffix; every other known partition keeps the standard `amazonaws.com`
 //! host. Unknown regions are never silently rewritten to us-east-1 — the
@@ -12,6 +12,50 @@
 //! standard published regional endpoints. The corpus pins the SignIn wire
 //! path (`POST /v1/token`) but not its host; the `signin.{region}` host is
 //! a documented opi default behind the injectable override.
+
+use crate::auth::AuthContext;
+
+/// Read a selected service's configured destination. The caller's injected
+/// endpoint wins. Ambient overrides can use HTTPS or local fixture HTTP.
+pub(super) fn service_override(
+    context: &dyn AuthContext,
+    name: &str,
+    explicit: Option<&str>,
+) -> Result<Option<String>, ()> {
+    if let Some(explicit) = explicit.filter(|value| !value.trim().is_empty()) {
+        return Ok(Some(explicit.trim().to_owned()));
+    }
+    if context
+        .env("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS")
+        .map_err(|_| ())?
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+    {
+        return Ok(None);
+    }
+    let Some(value) = context
+        .env(name)
+        .map_err(|_| ())?
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let url = url::Url::parse(value.trim()).map_err(|_| ())?;
+    let loopback = match url.host().ok_or(())? {
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+        url::Host::Domain(host) => host == "localhost",
+    };
+    if (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+    {
+        Ok(Some(url.as_str().trim_end_matches('/').to_owned()))
+    } else {
+        Err(())
+    }
+}
 
 /// Resolve the regional STS endpoint for `region`.
 ///

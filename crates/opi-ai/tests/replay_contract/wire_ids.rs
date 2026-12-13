@@ -1,6 +1,7 @@
 //! Preserve call/result pairing through Responses item IDs and wire ID legalization.
 
 use opi_ai::message::Message;
+use opi_ai::providers::openai::OpenAiChatProvider;
 use opi_ai::providers::openai_responses::OpenAiResponsesProvider;
 use opi_ai::stream::StopReason;
 use serde_json::json;
@@ -128,4 +129,53 @@ fn legalized_wire_ids_remain_bijective_when_a_source_id_matches_a_generated_id()
     assert_eq!(results[0]["tool_use_id"], ids[0]);
     assert_eq!(results[1]["tool_use_id"], ids[1]);
     assert_eq!(serde_json::to_value(&req.context).unwrap(), canonical);
+}
+
+#[test]
+fn chat_foreign_packed_id_collisions_preserve_result_association() {
+    let first = "shared|fc_a+b";
+    let second = "shared|fc_a=b";
+    let long = format!("shared|fc_{}", "a".repeat(64));
+    let mut turn = assistant(
+        vec![
+            call(first, "read"),
+            call(second, "read"),
+            call(&long, "read"),
+        ],
+        StopReason::ToolUse,
+    );
+    let Message::Assistant(source) = &mut turn else {
+        unreachable!();
+    };
+    source.api = opi_ai::ApiKind::OpenAi;
+    source.wire = Some(opi_ai::WireApi::OpenAiResponses);
+    source.provider = "openai".into();
+    source.model = "gpt-4o".into();
+    let request = request(
+        "openai:gpt-4o",
+        vec![
+            user("q"),
+            turn,
+            result(second, "read", "second"),
+            result(&long, "read", "third"),
+            result(first, "read", "first"),
+        ],
+    );
+    let canonical = serde_json::to_value(&request.context).unwrap();
+    let provider = OpenAiChatProvider::new(None);
+    let body = provider.build_request_body(&request).unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    let ids: Vec<_> = messages[1]["tool_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids[..2], ["shared_fc_a_b", "shared_fc_a_b_1"]);
+    assert!(ids[2].starts_with("shared_") && ids[2].len() <= 40);
+    assert_eq!(messages[2]["tool_call_id"], ids[1]);
+    assert_eq!(messages[3]["tool_call_id"], ids[2]);
+    assert_eq!(messages[4]["tool_call_id"], ids[0]);
+    assert_eq!(provider.build_request_body(&request).unwrap(), body);
+    assert_eq!(serde_json::to_value(&request.context).unwrap(), canonical);
 }

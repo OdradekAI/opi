@@ -37,6 +37,92 @@ pub struct VertexRouteContext {
     pub(crate) express: bool,
 }
 
+#[cfg(feature = "provider-vertex")]
+impl VertexRouteContext {
+    /// Select the default or host-supplied API origin and scope its model path.
+    pub(crate) fn resolve_model_endpoint(
+        base_url: Option<&str>,
+        project_location: Option<(&str, &str)>,
+        model_id: &str,
+    ) -> String {
+        let base = base_url.map(str::to_owned).unwrap_or_else(|| {
+            match project_location.map(|(_, location)| location) {
+                None | Some("global") => "https://aiplatform.googleapis.com".into(),
+                Some(location @ ("us" | "eu")) => {
+                    format!("https://aiplatform.{location}.rep.googleapis.com")
+                }
+                Some(location) => format!("https://{location}-aiplatform.googleapis.com"),
+            }
+        });
+        let base = base.trim_end_matches('/');
+        Self::scope_model_endpoint(format!("{base}/v1"), project_location, model_id)
+    }
+
+    /// Resolve a custom endpoint for the supplied Vertex model ID.
+    /// Catalog entries with a location template use the default endpoint.
+    pub(crate) fn custom_model_endpoint(base: &str, model_id: &str) -> Option<String> {
+        let base = base.trim();
+        if base.is_empty() || base.contains("{location}") {
+            return None;
+        }
+        let version = if vertex_base_has_api_version(base) {
+            ""
+        } else {
+            "/v1"
+        };
+        Some(Self::scope_model_endpoint(
+            format!("{}{version}", base.trim_end_matches('/')),
+            None,
+            model_id,
+        ))
+    }
+
+    /// Short names are relative to the publisher collection. A complete
+    /// resource name supplies its own project, location and collection.
+    fn scope_model_endpoint(
+        api_base: String,
+        project_location: Option<(&str, &str)>,
+        model_id: &str,
+    ) -> String {
+        if model_id.starts_with("projects/") {
+            return api_base;
+        }
+        match project_location {
+            Some((project, location)) => {
+                format!(
+                    "{api_base}/projects/{project}/locations/{location}/publishers/google/models"
+                )
+            }
+            None => format!("{api_base}/publishers/google/models"),
+        }
+    }
+}
+
+#[cfg(feature = "provider-vertex")]
+fn vertex_base_has_api_version(base: &str) -> bool {
+    let parsed = url::Url::parse(base);
+    let path = parsed.as_ref().map_or(base, url::Url::path);
+    path.split('/').any(|part| {
+        let Some(version) = part.strip_prefix('v') else {
+            return false;
+        };
+        let (digits, beta) = version
+            .split_once("beta")
+            .map_or((version, None), |(digits, beta)| (digits, Some(beta)));
+        !digits.is_empty()
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+            && beta.is_none_or(|suffix| suffix.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+/// Inputs for the model retry policy on a registered Bedrock route.
+#[cfg(feature = "builtins")]
+#[derive(Clone)]
+pub(crate) struct BuiltinBedrockRetry {
+    pub(crate) host: Arc<dyn crate::auth::AuthContext>,
+    pub(crate) configured_profile: Option<String>,
+}
+
 /// Route state owned by the AWS Bedrock Converse adapter.
 #[cfg(feature = "provider-bedrock")]
 #[derive(Clone)]
@@ -45,6 +131,10 @@ pub struct BedrockRouteContext {
     pub(crate) base_url: Option<String>,
     pub(crate) client: Arc<HttpClient>,
     pub(crate) placeholder_client: Option<Arc<HttpClient>>,
+    #[cfg(feature = "builtins")]
+    pub(crate) builtin_proxy: Option<Arc<crate::auth::aws::proxy::BedrockProxy>>,
+    #[cfg(feature = "builtins")]
+    pub(crate) builtin_retry: Option<BuiltinBedrockRetry>,
     pub(crate) models: Vec<ModelInfo>,
     pub(crate) retry: crate::retry::smithy::SmithyRetryConfig,
 }
@@ -89,6 +179,7 @@ pub struct PiMessagesRouteContext {
     pub(crate) base_url: String,
     pub(crate) client: Arc<crate::http::HttpClient>,
     pub(crate) models: Vec<ModelInfo>,
+    pub(crate) gateway_origin: Option<String>,
 }
 
 /// Route state shared by the Anthropic Messages adapter.
@@ -101,6 +192,7 @@ pub struct AnthropicRouteContext {
     pub(crate) headers: crate::types::headers::ProviderHeaders,
     pub(crate) auth_invalid_policy: crate::auth::AuthInvalidPolicy,
     pub(crate) direct_oauth_beta: bool,
+    pub(crate) beta_messages_query: bool,
     pub(crate) copilot_headers: bool,
     pub(crate) client: Arc<crate::http::HttpClient>,
     pub(crate) federation: crate::auth::anthropic_federation::FederationCache,
@@ -138,6 +230,19 @@ pub struct AzureRouteContext {
     pub(crate) inner: OpenAiConfiguredRoute,
     pub(crate) client: Arc<crate::http::HttpClient>,
     pub(crate) deployment_map: Option<String>,
+}
+
+#[cfg(feature = "provider-azure-openai")]
+impl AzureRouteContext {
+    pub(crate) fn is_resource_endpoint(url: &url::Url) -> bool {
+        const HOST_SUFFIXES: [&str; 3] = [
+            ".openai.azure.com",
+            ".cognitiveservices.azure.com",
+            ".ai.azure.com",
+        ];
+        url.host_str()
+            .is_some_and(|host| HOST_SUFFIXES.iter().any(|suffix| host.ends_with(suffix)))
+    }
 }
 
 /// Route state shared by the subscription-specific Codex Responses adapters.

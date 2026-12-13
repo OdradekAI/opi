@@ -968,7 +968,8 @@ async fn multiline_sse_line_endings_survive_http_chunk_splits() {
 mod source_compat_controls {
     use super::*;
     use opi_ai::model_info::{
-        OpenAiResponsesCompat, OpenAiResponsesSourceCompat, SessionAffinityFormat, WireCompat,
+        OpenAiResponsesCompat, OpenAiResponsesSourceCompat, PromptCacheKeyMode,
+        SessionAffinityFormat, WireCompat,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1139,7 +1140,7 @@ mod source_compat_controls {
                     body.get("prompt_cache_key").is_some(),
                     retention != CacheRetention::Disabled
                 );
-                for name in ["session_id", "x-client-request-id"] {
+                for name in ["session-id", "x-client-request-id"] {
                     assert_eq!(
                         sent[0]
                             .headers
@@ -1240,13 +1241,22 @@ mod source_compat_controls {
                 let sent = server.received_requests().await.unwrap();
                 assert_eq!(sent.len(), 1);
                 let body: serde_json::Value = serde_json::from_slice(&sent[0].body).unwrap();
-                let inline = body["input"]
+                assert!(body.get("tools").is_none());
+                let inline: Vec<_> = body["input"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .find(|item| item["type"] == "additional_tools")
-                    .unwrap();
-                for declaration in [&body["tools"][0], &inline["tools"][0]] {
+                    .filter(|item| item["type"] == "additional_tools")
+                    .map(|item| &item["tools"][0])
+                    .collect();
+                assert_eq!(
+                    inline
+                        .iter()
+                        .map(|tool| tool["name"].as_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    ["initial", "inline"]
+                );
+                for declaration in inline {
                     assert_eq!(
                         declaration["strict"],
                         preference.is_some(),
@@ -1499,7 +1509,7 @@ mod source_compat_controls {
                 let headers = &sent[0].headers;
                 let enabled = retention != CacheRetention::Disabled;
                 assert_eq!(
-                    headers.contains_key("session_id"),
+                    headers.contains_key("session-id"),
                     enabled && format == SessionAffinityFormat::OpenAi
                 );
                 assert_eq!(
@@ -1513,7 +1523,7 @@ mod source_compat_controls {
                 if let Some(value) = headers.get(if format == SessionAffinityFormat::OpenRouter {
                     "x-session-id"
                 } else {
-                    "session_id"
+                    "session-id"
                 }) {
                     assert_eq!(value.to_str().unwrap(), full_id);
                 }
@@ -1536,6 +1546,11 @@ mod source_compat_controls {
         for retention in [CacheRetention::Short, CacheRetention::Disabled] {
             for (mode, expected, before_transform) in [
                 ("default", Some("raw-session-id"), Some("raw-session-id")),
+                (
+                    "key-disabled",
+                    Some("raw-session-id"),
+                    Some("raw-session-id"),
+                ),
                 ("caller", Some("caller-value"), Some("caller-value")),
                 ("model", Some("model-value"), Some("model-value")),
                 ("remove", None, None),
@@ -1564,6 +1579,8 @@ mod source_compat_controls {
                 let source = OpenAiResponsesSourceCompat {
                     session_affinity_format: Some(SessionAffinityFormat::OpenRouter),
                     supports_mid_convo_system_messages: Some(true),
+                    prompt_cache_key_mode: (mode == "key-disabled")
+                        .then_some(PromptCacheKeyMode::Disabled),
                     ..Default::default()
                 };
                 let mut model = source_model(None, source.clone());
@@ -1612,15 +1629,17 @@ mod source_compat_controls {
                 let counter = calls.clone();
                 let mut request = request("openai-responses", retention);
                 let generated = retention != CacheRetention::Disabled;
-                let expected = if mode == "default" && !generated {
-                    None
-                } else {
-                    expected
+                let expected = match (mode, generated) {
+                    ("default" | "key-disabled", false) => None,
+                    // The model's mixed-case option updates the existing SDK property in place.
+                    // The lowercase generated field still comes later.
+                    ("model", true) => Some("raw-session-id"),
+                    _ => expected,
                 };
-                let before_transform = if matches!(mode, "default" | "transform") && !generated {
-                    None
-                } else {
-                    before_transform
+                let before_transform = match (mode, generated) {
+                    ("default" | "key-disabled" | "transform", false) => None,
+                    ("model", true) => Some("raw-session-id"),
+                    _ => before_transform,
                 };
                 if mode == "caller" {
                     request
@@ -1663,6 +1682,13 @@ mod source_compat_controls {
                 );
                 let sent = server.received_requests().await.unwrap();
                 assert_eq!(sent.len(), 1);
+                let body = sent[0].body_json::<serde_json::Value>().unwrap();
+                assert_eq!(
+                    body.get("prompt_cache_key")
+                        .and_then(serde_json::Value::as_str),
+                    (generated && mode != "key-disabled").then_some("raw-session-id"),
+                    "mode={mode}: cache key follows its own policy"
+                );
                 let values: Vec<_> = sent[0]
                     .headers
                     .get_all("x-session-id")
@@ -1722,6 +1748,7 @@ mod source_compat_controls {
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].headers.contains_key("x-session-id"), router);
             assert_eq!(sent[0].headers.contains_key("x-client-request-id"), !router);
+            assert!(!sent[0].headers.contains_key("session-id"));
             assert!(!sent[0].headers.contains_key("session_id"));
             assert_eq!(
                 sent[0].headers[if router {

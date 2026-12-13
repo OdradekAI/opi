@@ -14,6 +14,9 @@ import tomllib
 import unittest
 
 sys.dont_write_bytecode = True
+
+import run_agent_readme_examples as agent
+
 SCRIPT = Path(__file__).with_name("run_readme_examples.py")
 
 # A separate interpreter exercises the same report/source admission called by
@@ -46,7 +49,7 @@ def passing_report() -> dict:
     idle = {"source_reads": 0, "store_reads": 0, "requests": 0}
     checks = []
     for name in ("quick_start", "quick_start_stream", "tool_loop"):
-        request = {"method": "POST", "target": "/v1/messages",
+        request = {"method": "POST", "target": "/v1/messages?beta=true",
                    "headers": {"x-api-key": "readme-synthetic-key"},
                    "body": {"model": "claude-sonnet-4-5", "messages": []}}
         requests = [copy.deepcopy(request)]
@@ -65,6 +68,49 @@ def passing_report() -> dict:
                        "continuation": name == "tool_loop", "requests": requests})
     return {"schema": "opi-readme-execution/2", "verdict": "PASS", "failed": 0,
             "total": 3, "checks": checks}
+
+
+class AgentReadmeAdmissionTests(unittest.TestCase):
+    def test_unfrozen_pi_proxy_archive_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            install = Path(root)
+            (install / "earendil-works-pi-agent-core-1.6.1.tgz").write_bytes(b"wrong archive")
+            with self.assertRaisesRegex(ValueError, "differs from the frozen 1.6.1 package"):
+                agent.verify_pi_install(install)
+
+    def test_guides_publish_identical_consumer_manifests(self):
+        root = agent.REPO / "crates" / "opi-agent"
+        en, zh = (agent.guide_manifests(root / guide) for guide in agent.GUIDES)
+        self.assertEqual(en, zh)
+        self.assertEqual(
+            set(tomllib.loads(en[0])["dependencies"]),
+            {"opi-agent", "opi-ai", "tokio"},
+        )
+        self.assertEqual(
+            set(tomllib.loads(en[1])["dependencies"]),
+            {"opi-agent", "opi-ai", "tokio", "serde_json", "tokio-util"},
+        )
+
+    def test_denied_tool_proof_requires_zero_execution_and_correlated_error_on_wire(self):
+        request = {"path": "/v1/messages?beta=true", "synthetic_key": True,
+                   "body": {"model": agent.MODEL, "stream": True, "tools": [{"name": "double"}]}}
+        second = copy.deepcopy(request)
+        second["body"]["messages"] = [{"content": [
+            {"type": "tool_use", "id": "toolu_double", "name": "double", "input": {"n": 21}},
+            {"type": "tool_result", "tool_use_id": "toolu_double", "is_error": True,
+             "content": "The application did not authorize this tool."},
+        ]}]
+        good = "Permission denied.\nAgent finished\nexecutions=0\n"
+        agent.check_execution(good, [request, second], "Permission denied.", "deny")
+        with self.assertRaisesRegex(ValueError, "Anthropic requests"):
+            agent.check_execution(good, [dict(request, path="/v1/messages"), second],
+                                  "Permission denied.", "deny")
+        with self.assertRaisesRegex(ValueError, "execution count"):
+            agent.check_execution(good.replace("=0", "=1"), [request, second],
+                                  "Permission denied.", "deny")
+        second["body"]["messages"][0]["content"][1]["tool_use_id"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "correlated result"):
+            agent.check_execution(good, [request, second], "Permission denied.", "deny")
 
 
 class ReadmeExecutionAdmissionTests(unittest.TestCase):
@@ -232,7 +278,7 @@ class ReadmeExecutionAdmissionTests(unittest.TestCase):
             ),
             "transport": (
                 "proxy_from_env", "TlsOptions", "cleanup_session_resources",
-                "fetch_deferred_ready", "cancel_deferred",
+                "fetch_deferred", "cancel_deferred",
             ),
             "utilities": (
                 "validate_tool_call", "TranscriptContext", "ReplayProjection::Strict", "Request::callbacks",
@@ -251,24 +297,15 @@ class ReadmeExecutionAdmissionTests(unittest.TestCase):
 
     def test_telemetry_readmes_describe_current_ai_integration_boundary(self):
         root = Path(__file__).parents[2] / "crates" / "opi-telemetry"
-        english = (root / "README.md").read_text(encoding="utf-8")
-        chinese = (root / "README.zh.md").read_text(encoding="utf-8")
-        for fragment in (
-            "ordinary `Models` chat installs an AI-owned",
-            "`pi.ai.request`",
-            "deferred fetch installs `pi.ai.poll`",
-            "Raw `ChatStream` and prepared raw attempts remain manual",
-            "AI schema, token, and cost rules remain in `opi-ai`",
-        ):
-            self.assertIn(fragment, english, f"opi-telemetry README omits AI boundary: {fragment}")
-        for fragment in (
-            "普通 `Models` chat",
-            "会安装由 AI 拥有的 `pi.ai.request`",
-            "deferred fetch 会安装 `pi.ai.poll`",
-            "raw `ChatStream` 与 prepared raw attempt 仍是手动边界",
-            "AI schema、token 和 cost 规则仍由 `opi-ai` 拥有",
-        ):
-            self.assertIn(fragment, chinese, f"opi-telemetry README.zh.md omits AI boundary: {fragment}")
+        for suffix, manual_span in (("", "add your own span"), (".zh", "自行创建 span")):
+            guide = root / f"README{suffix}.md"
+            text = guide.read_text(encoding="utf-8")
+            for fragment in (
+                "request.telemetry_context = Some(recorder.context())", "`Models`",
+                "`pi.ai.request`", "`pi.ai.poll`", "`ChatStream`", manual_span,
+                f"](../opi-ai/docs/cost-pricing{suffix}.md)",
+            ):
+                self.assertIn(fragment, text, f"{guide.name} omits AI integration: {fragment}")
 
     def probe(self, mode: str, *arguments: Path) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, "-c", PROBE, str(SCRIPT), mode,

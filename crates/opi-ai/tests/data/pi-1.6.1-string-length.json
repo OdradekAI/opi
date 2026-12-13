@@ -1,0 +1,16 @@
+[
+  {"id": "empty", "text": "", "points": 0},
+  {"id": "ascii", "text": "abc", "points": 3},
+  {"id": "bmp", "text": "雪", "points": 1},
+  {"id": "astral", "text": "😀", "points": 1},
+  {"id": "precomposed", "text": "é", "points": 1},
+  {"id": "combining", "text": "e\u0301", "points": 2},
+  {"id": "zwj", "text": "👩\u200d💻", "points": 3},
+  {"id": "multiple-zwj", "text": "👩\u200d💻\u200d🦢", "points": 5},
+  {"id": "flag", "text": "🇨🇳", "points": 2},
+  {"id": "flags", "text": "🇨🇳🇫🇷", "points": 4},
+  {"id": "hangul-syllable", "text": "가", "points": 1},
+  {"id": "hangul-jamo", "text": "\u1100\u1161", "points": 2},
+  {"id": "emoji-modifier", "text": "👍🏽", "points": 2},
+  {"id": "variation-selector", "text": "✈\ufe0f", "points": 2}
+]

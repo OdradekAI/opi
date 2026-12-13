@@ -52,6 +52,17 @@ class SelectionTests(unittest.TestCase):
         command = next(r for r in explicit["tests"] if r["target"] == "classifier_contract")
         self.assertNotIn("--", command["args"])
 
+    def test_pi_decision_fixture_and_shared_transport_select_consumers(self):
+        focused = self.plan("src/api/pi_decision.rs", "tests/data/pi-decision.json")
+        self.assertEqual(focused["scope"], "focused")
+        rows = {row["target"]: row["args"] for row in focused["tests"]}
+        self.assertEqual(rows["classifier_contract"][-2:], ["--", "pi_decision::"])
+        self.assertEqual(rows["radius_builtin_catalog"][-1], "builtin_radius_restores_and_classifies_a_gateway_model")
+        broad = self.plan("src/api/classifier_http.rs")
+        self.assertEqual(broad["scope"], "focused")
+        rows = {row["target"]: row["args"] for row in broad["tests"]}
+        self.assertNotIn("--", rows["classifier_contract"])
+
     def test_qualified_filter_requires_the_declared_classifier_module(self):
         path = "src/api/openai_decisions.rs"
         with patch.dict(selector.PRODUCTION, {
@@ -83,31 +94,46 @@ class SelectionTests(unittest.TestCase):
     def test_external_sdk_topics_keep_their_filters_and_archive_owner(self):
         command = [*selector.CARGO_TEST, "--no-default-features", "--features", "builtins",
                    "--test", "external_sdk"]
-        runner = "archive@scripts/pi-sdk-conformance/run_readme_examples.py"
+        runners = [
+            "archive@scripts/pi-sdk-conformance/run_readme_examples.py",
+            "differential@scripts/pi-sdk-conformance/differential/replay_lazy_bedrock_oauth.py",
+            "differential@scripts/pi-sdk-conformance/differential/replay_lazy_hosts.py",
+            "differential@scripts/pi-sdk-conformance/differential/replay_lazy_responses.py",
+            "differential@scripts/pi-sdk-conformance/differential/replay_provider_wire.py",
+        ]
         for source, query in (
             ("tests/external_sdk/chat_matrix.rs", "chat_matrix::"),
             ("tests/external_sdk/classifier_and_images.rs", "classifier_and_images::"),
             ("tests/external_sdk/models_contract.rs", "models_contract::"),
+            ("tests/external_sdk/provider_dependencies/bedrock_hosts.rs",
+             "provider_dependencies::bedrock_hosts::"),
+            ("tests/external_sdk/provider_dependencies/lazy_bedrock_oauth.rs",
+             "provider_dependencies::lazy_bedrock_oauth::"),
+            ("tests/external_sdk/provider_dependencies/lazy_responses.rs",
+             "provider_dependencies::lazy_responses::"),
+            ("tests/external_sdk/provider_dependencies/oauth_first_use.rs",
+             "provider_dependencies::oauth_first_use::"),
             ("tests/external_sdk/fixtures.rs", None),
             ("tests/external_sdk.rs", None),
         ):
             with self.subTest(source=source):
                 plan = self.plan(source)
                 self.assertEqual(plan["scope"], "focused")
-                self.assertEqual(plan["runners"], [runner])
+                self.assertEqual(plan["runners"], runners)
                 self.assertEqual([row["args"] for row in plan["tests"]],
                                  [command + (["--", query] if query else [])])
-        for source, query in (
-            ("src/api/openai_completions.rs", "assembled_matrix_drives"),
-            ("src/api/system_one.rs", "classifier_and_image_apis_answer_typed_through_one_instance"),
+        for source, queries in (
+            ("src/api/openai_completions.rs",
+             ["assembled_matrix_drives", "provider_dependencies::openai_chat_http_and_sse"]),
+            ("src/api/system_one.rs", ["classifier_and_image_apis_answer_typed_through_one_instance"]),
         ):
             with self.subTest(source=source):
                 plan = self.plan(source)
                 self.assertEqual(plan["scope"], "focused")
-                self.assertIn(runner, plan["runners"])
+                self.assertTrue(set(runners).issubset(plan["runners"]))
                 self.assertIn("archive@" + selector.ARCHIVE, plan["runners"])
                 self.assertEqual([row["args"] for row in plan["tests"]
-                                  if row["target"] == "external_sdk"], [command + ["--", query]])
+                                  if row["target"] == "external_sdk"], [command + ["--", *queries]])
 
     def test_codex_protocol_topics_select_only_their_module(self):
         for source, module in (
@@ -438,6 +464,42 @@ class SelectionTests(unittest.TestCase):
                 filters = ["--", f"{topic}::"] if topic and topic != "fixtures" else []
                 self.assertEqual([row["args"] for row in plan["tests"]], [command + filters])
 
+    def test_schema_finish_fixture_selects_the_paired_rust_tests(self):
+        plan = self.plan("tests/data/pi-1.6.1-schema-finish.json", "tests/schema_public/finish.rs")
+        self.assertEqual(plan["scope"], "focused")
+        command = [*selector.CARGO_TEST, "--no-default-features", "--test", "schema_public", "--", "finish::"]
+        self.assertEqual([row["args"] for row in plan["tests"]], [command])
+
+    def test_provider_dependencies_select_their_consumers(self):
+        cases = [
+            ("pi-1.6.1-get-auth.json", ["--features", "builtins", "--test", "auth_contracts",
+                                      "--", "get_auth::"]),
+            ("pi-1.6.1-cloud-lookup.json", ["--features", "builtins", "--test", "builtin_native_scoped",
+                                           "--", "lookup::"]),
+            ("pi-1.6.1-provider-wire.json", ["--features", "builtins", "--test", "external_sdk",
+                                             "--", "provider_dependencies::"]),
+            ("pi-1.6.1-anthropic-auth-wire.json", ["--features", "builtins", "--test", "external_sdk",
+                                                   "--", "provider_dependencies::anthropic_auth::"]),
+            ("pi-1.6.1-anthropic-federation-transport.json", ["--features", "builtins", "--test", "external_sdk",
+                                                             "--", "provider_dependencies::anthropic_federation_transport::"]),
+            ("pi-1.6.1-anthropic-threads.json", ["--features", "builtins", "--test", "external_sdk",
+                                                  "--", "provider_dependencies::anthropic_threads::"]),
+            ("pi-1.6.1-partial-json.json", ["--features", "builtins", "--test", "public_utilities", "--",
+                "pi_1_6_1_helper_and_incremental_preview_have_distinct_boundaries"]),
+        ]
+        for fixture, expected in cases:
+            with self.subTest(fixture=fixture):
+                plan = self.plan(f"tests/data/{fixture}")
+                self.assertEqual(plan["scope"], "focused")
+                self.assertEqual([row["args"] for row in plan["tests"]], [
+                    [*selector.CARGO_TEST, "--no-default-features", *expected],
+                ])
+                if "external_sdk" in expected:
+                    self.assertIn(
+                        "differential@scripts/pi-sdk-conformance/differential/replay_provider_wire.py",
+                        plan["runners"],
+                    )
+
     def test_custom_registration_topics_select_independently_with_minimal_archive(self):
         target = "custom_provider_registration"
         command = [*selector.CARGO_TEST, "--no-default-features", "--test", target]
@@ -464,7 +526,8 @@ class SelectionTests(unittest.TestCase):
             "pending_auth": {"classifier_contract", "deferred_contract", "openrouter_fixtures"},
             "catalog_store": {"catalog_lifecycle", "node4_preparation", "provider_collection",
                               "radius_builtin_catalog", "registry"},
-            "tls_fixtures": {"bedrock_fixtures", "oauth_copilot", "oauth_regressions", "http_acceptance", "tls_contract", "ws_upgrade"},
+            "tls_fixtures": {"bedrock_fixtures", "external_sdk", "http_acceptance", "oauth_copilot",
+                             "oauth_regressions", "tls_contract", "ws_upgrade"},
             "ws_peer": {"codex_native_options", "service_tier_cost", "ws_upgrade", "lib"},
         }
         for helper, targets in expected.items():
@@ -481,6 +544,10 @@ class SelectionTests(unittest.TestCase):
                     self.assertIn("archive@scripts/pi-sdk-conformance/run_minimal_package.py",
                                   plan["runners"])
                 if helper == "tls_fixtures":
+                    self.assertIn(
+                        "differential@scripts/pi-sdk-conformance/differential/replay_provider_wire.py",
+                        plan["runners"],
+                    )
                     self.assertEqual(
                         [name for name in plan["runners"] if "package_slice.py" in name],
                         [
@@ -551,8 +618,27 @@ class SelectionTests(unittest.TestCase):
                 targets = {row["target"] for row in plan["tests"]}
                 self.assertTrue({"api_mapped_provider", "provider_collection"}.issubset(targets))
 
+    def test_responses_profile_and_adapter_select_cache_affinity_at_the_peer(self):
+        for path in ("src/providers/openai_responses.rs", "src/api/openai_responses.rs"):
+            with self.subTest(path=path):
+                plan = self.plan(path)
+                self.assertEqual(plan["scope"], "focused")
+                rows = {row["target"]: row["args"] for row in plan["tests"]}
+                self.assertIn("session_affinity::", rows["request_enrichment"])
+                self.assertIn("callbacks::responses_option_transform_freezes_across_acquisition_retry",
+                              rows["request_enrichment"])
+                self.assertIn("provider_dependencies::openai_responses_http_and_sse", rows["external_sdk"])
+                self.assertIn("opencode::", rows["provider_collection"])
+                if path.startswith("src/api/"):
+                    self.assertIn("provider_dependencies::azure_responses_http_and_sse", rows["external_sdk"])
+                    self.assertIn("azure_openai_fixtures", rows)
+                    self.assertIn("responses_affinity_header_admission_keeps_shared_protection",
+                                  rows["api_mapped_provider"])
+
     def test_gateway_and_completions_include_their_runtime_and_isolated_owners(self):
         for path, required in (
+            ("src/auth/oauth/radius.rs",
+             {"external_sdk", "oauth_radius", "oauth_regressions", "radius_builtin_catalog", "oauth_store_profile"}),
             ("src/providers/pi_messages.rs",
              {"radius_builtin_catalog", "provider_pi_messages_profile", "external_sdk"}),
             ("src/api/openai_completions.rs",
@@ -562,6 +648,72 @@ class SelectionTests(unittest.TestCase):
                 plan = self.plan(path)
                 self.assertEqual(plan["scope"], "focused")
                 self.assertTrue(required.issubset({row["target"] for row in plan["tests"]}))
+
+    def test_oauth_cancel_selects_flow_and_public_first_use(self):
+        for name, target in (("anthropic", "oauth_anthropic"), ("codex", "oauth_codex"),
+                             ("copilot", "oauth_copilot"), ("mod", "oauth_chatgpt")):
+            with self.subTest(name=name):
+                plan = self.plan(f"src/auth/oauth/{name}.rs")
+                self.assertEqual(plan["scope"], "focused")
+                rows = {row["target"]: row["args"] for row in plan["tests"]}
+                self.assertIn(target, rows)
+                self.assertIn("oauth_store_profile", rows)
+                self.assertIn("provider_dependencies::oauth_first_use::", rows["external_sdk"])
+
+    def test_radius_callback_selects_its_paired_runner_and_worker_test(self):
+        for name in ("mod", "radius"):
+            with self.subTest(name=name):
+                plan = self.plan(f"src/auth/oauth/{name}.rs")
+                rows = {row["target"]: row["args"] for row in plan["tests"]}
+                self.assertIn("provider_dependencies::bedrock_hosts::cloudflare_node_compat_lazy_registration",
+                              rows["external_sdk"])
+                self.assertIn("oauth_radius", rows)
+                self.assertIn("differential@scripts/pi-sdk-conformance/differential/replay_radius_callback.py",
+                              plan["runners"])
+                self.assertIn("differential@scripts/pi-sdk-conformance/differential/replay_radius_interaction.py",
+                              plan["runners"])
+
+    def test_radius_oauth_window_selects_store_owners_and_interaction_replay(self):
+        runner = "differential@scripts/pi-sdk-conformance/differential/replay_radius_interaction.py"
+        for path in ("src/auth/oauth_contract.rs", "src/auth/store_oauth.rs"):
+            with self.subTest(path=path):
+                plan = self.plan(path)
+                rows = {row["target"]: row["args"] for row in plan["tests"]}
+                self.assertEqual(plan["scope"], "focused")
+                self.assertIn("get_auth::", rows["auth_contracts"])
+                self.assertTrue({"oauth_radius", "oauth_store_integration", "oauth_store_profile"} <= rows.keys())
+                self.assertIn(runner, plan["runners"])
+        plan = self.plan("tests/oauth_radius/interaction.rs")
+        self.assertEqual([row["target"] for row in plan["tests"]], ["oauth_radius"])
+        self.assertIn("interaction::", plan["tests"][0]["args"])
+        self.assertIn(runner, plan["runners"])
+
+    def test_radius_catalog_refresh_selects_and_filters_the_paired_consumer(self):
+        runner = "differential@scripts/pi-sdk-conformance/differential/replay_radius_catalog_auth.py"
+        for path in ("src/auth/store_oauth.rs", "src/models/catalog_owner.rs",
+                     "tests/radius_builtin_catalog/catalog_auth.rs"):
+            with self.subTest(path=path):
+                plan = self.plan(path)
+                self.assertEqual(plan["scope"], "focused")
+                row = next(row for row in plan["tests"] if row["target"] == "radius_builtin_catalog")
+                args = row["args"]
+                self.assertIn("--no-default-features", args)
+                self.assertEqual(args[args.index("--features") + 1], "builtins")
+                self.assertIn(runner, plan["runners"])
+                if path.startswith("tests/"):
+                    self.assertEqual(len(plan["tests"]), 1)
+                    self.assertIn("catalog_auth::", args)
+
+    def test_radius_catalog_lifecycle_selects_the_new_scenarios_and_replay(self):
+        plan = self.plan("tests/radius_builtin_catalog/catalog_lifecycle.rs")
+        self.assertEqual(plan["scope"], "focused")
+        row, = plan["tests"]
+        self.assertEqual(row["target"], "radius_builtin_catalog")
+        self.assertEqual(row["args"][-2:], ["--", "catalog_auth::lifecycle::"])
+        self.assertIn(
+            "differential@scripts/pi-sdk-conformance/differential/replay_radius_catalog_lifecycle.py",
+            plan["runners"],
+        )
 
     def test_unknown_and_feature_paths_do_not_hide_a_broad_check_requirement(self):
         for path in ("Cargo.toml", "src/providers/collection.rs", "src/transcript.rs", "tests/missing.rs"):

@@ -1,4 +1,4 @@
-//! Cloudflare Workers AI's fixed Pi 1.5 catalog and wire behavior.
+//! Cloudflare Workers AI's fixed Pi 1.6.1 catalog and wire behavior.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -19,7 +19,7 @@ use wiremock::{
 const PROVIDER: &str = "cloudflare-workers-ai";
 const FIXTURE_KEY: &str = "fixture-cloudflare-key";
 const ACCOUNT_ID: &str = "account-id";
-const CHAT_IDS: [&str; 19] = [
+const CHAT_IDS: [&str; 20] = [
     "@cf/deepseek-ai/deepseek-v4-flash-0731",
     "@cf/deepseek-ai/deepseek-v4-pro-0813",
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
@@ -35,6 +35,7 @@ const CHAT_IDS: [&str; 19] = [
     "@cf/openai/gpt-oss-20b",
     "@cf/qwen/qwen3-30b-a3b-fp8",
     "@cf/qwen/qwen3.8-27b",
+    "@cf/thinkingmachines/inkling-2-small",
     "@cf/zai-org/glm-4.7-flash",
     "@cf/zai-org/glm-5.2",
     "@cf/zai-org/glm-5.3",

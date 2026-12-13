@@ -177,6 +177,10 @@ struct Sources {
 
 impl AuthContext for Sources {
     fn env(&self, name: &str) -> Result<Option<String>, AuthContextError> {
+        Ok(self.env_raw(name)?.filter(|value| !value.trim().is_empty()))
+    }
+
+    fn env_raw(&self, name: &str) -> Result<Option<String>, AuthContextError> {
         self.reads.lock().unwrap().push(name.into());
         Ok(self.env.get(name).cloned())
     }
@@ -192,6 +196,168 @@ fn fixture_response() -> ResponseTemplate {
     ResponseTemplate::new(200)
         .set_body_string(format!("data: {raw}\n\n"))
         .insert_header("content-type", "text/event-stream")
+}
+
+#[tokio::test]
+async fn builtin_vertex_refreshes_default_adc_each_call_through_connect() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+    use wiremock::matchers::path;
+
+    let origin = MockServer::start().await;
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let alternate = MockServer::start().await;
+    let proxy_url = format!(
+        "http://user%40name:p%40ss%3Aword@{}",
+        proxy.local_addr().unwrap()
+    );
+    let origin_address = *origin.address();
+    let forward = tokio::spawn(async move {
+        for _ in 0..4 {
+            let (stream, _) = proxy.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut first = String::new();
+            stream.read_line(&mut first).await.unwrap();
+            assert_eq!(first, format!("CONNECT {origin_address} HTTP/1.1\r\n"));
+            let mut headers = Vec::new();
+            loop {
+                let mut line = String::new();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push(line);
+            }
+            headers.sort();
+            assert_eq!(
+                headers,
+                [
+                    format!("host: {origin_address}\r\n"),
+                    "proxy-authorization: Basic dXNlckBuYW1lOnBAc3M6d29yZA==\r\n".to_owned()
+                ]
+            );
+            let mut target = TcpStream::connect(origin_address).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n")
+                .await
+                .unwrap();
+            tokio::task::yield_now().await;
+            stream.write_all(b"\r\n").await.unwrap();
+            tokio::io::copy_bidirectional(&mut stream, &mut target)
+                .await
+                .unwrap();
+        }
+    });
+    Mock::given(method("GET"))
+        .and(path("/subject"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("synthetic-subject"))
+        .mount(&origin)
+        .await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(move |_: &wiremock::Request| {
+            let index = requests.fetch_add(1, Ordering::SeqCst) + 1;
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": format!("fixture-adc-{index}"),
+                "expires_in": 3600,
+                "token_type": "Bearer",
+            }))
+        })
+        .mount(&origin)
+        .await;
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::path_regex("streamGenerateContent$"))
+        .respond_with(fixture_response())
+        .mount(&origin)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = dir.path().join("adc.json");
+    std::fs::write(
+        &credentials,
+        serde_json::json!({
+            "type": "external_account",
+            "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/providers/o",
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+            "token_url": format!("{}/token", origin.uri()),
+            "credential_source": {"url": format!("{}/subject", origin.uri())},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let context = Arc::new(Sources {
+        env: BTreeMap::from([
+            (
+                "GOOGLE_APPLICATION_CREDENTIALS".into(),
+                credentials.to_str().unwrap().into(),
+            ),
+            ("HTTPS_PROXY".into(), proxy_url),
+            ("HTTP_PROXY".into(), alternate.uri()),
+            ("NO_PROXY".into(), String::new()),
+            ("no_proxy".into(), "127.0.0.1".into()),
+        ]),
+        ..Default::default()
+    });
+    let mut overrides = BuiltinOverrides::default();
+    overrides.vertex_auth.base_url = Some(origin.uri());
+    overrides.vertex_auth.project = Some("fixture-project".into());
+    overrides.vertex_auth.location = Some("us-central1".into());
+    let mut models = Models::new();
+    register_builtin(
+        &mut models,
+        context,
+        Arc::new(opi_ai::http::HttpClient::new()),
+        &overrides,
+    )
+    .unwrap();
+    let model = models
+        .get_model("google-vertex", "gemini-2.5-flash")
+        .unwrap();
+    for _ in 0..2 {
+        let mut request = lifecycle_text_request();
+        request.model = format!("google-vertex:{}", model.id);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            models.complete_simple(
+                ChatModelRecord::new("google-vertex", model.clone()),
+                request,
+                Default::default(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(5), forward)
+        .await
+        .expect("empty NO_PROXY keeps the selected proxy for both ADC exchanges")
+        .unwrap();
+    let replies = origin.received_requests().await.unwrap();
+    let model_tokens: Vec<_> = replies
+        .iter()
+        .filter(|request| request.url.path().ends_with("streamGenerateContent"))
+        .map(|request| request.headers["authorization"].to_str().unwrap())
+        .collect();
+    assert_eq!(
+        model_tokens,
+        ["Bearer fixture-adc-1", "Bearer fixture-adc-2"]
+    );
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|request| !request.url.path().ends_with("streamGenerateContent"))
+            .map(|request| request.url.path())
+            .collect::<Vec<_>>(),
+        ["/subject", "/token", "/subject", "/token"]
+    );
+    assert!(
+        replies
+            .iter()
+            .all(|request| !request.headers.contains_key("proxy-authorization"))
+    );
+    assert!(alternate.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -944,7 +1110,10 @@ async fn node5_builtin_adc_configuration_token_and_generation_are_distinct() {
     });
     let overrides = BuiltinOverrides {
         vertex_auth: BuiltinVertexConfig {
-            base_url: Some(server.uri()),
+            base_url: Some(format!(
+                "{}/v1/projects/fixture-project/locations/europe-west1",
+                server.uri()
+            )),
             adc: Some(
                 AdcNativeOwner::new(
                     AdcAuthSelection::Auto,

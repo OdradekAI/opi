@@ -211,8 +211,15 @@ pub fn without_initial_system_message(messages: &[Message]) -> Vec<Message> {
 /// order. Removals apply before additions within one message; the result
 /// keeps first-addition order.
 pub fn get_current_tools(messages: &[Message]) -> Vec<ToolDef> {
+    replay_tool_declarations(messages.iter().filter_map(as_system_message))
+}
+
+/// Resolve the effective tools from the system messages in a conversation.
+pub fn replay_tool_declarations<'a>(
+    messages: impl IntoIterator<Item = &'a SystemMessage>,
+) -> Vec<ToolDef> {
     let mut tools: Vec<(String, ToolDef)> = Vec::new();
-    for message in messages.iter().filter_map(as_system_message) {
+    for message in messages {
         for removed in &message.tools_removed {
             tools.retain(|(name, _)| name != &removed.name);
         }
@@ -235,7 +242,7 @@ pub fn get_current_system_message(messages: &[Message]) -> Option<SystemMessage>
     let mut sections: Vec<SystemSection> = Vec::new();
     let mut timestamp: Option<i64> = None;
     for message in messages.iter().filter_map(as_system_message) {
-        *timestamp.get_or_insert(message.timestamp_ms) = *timestamp.get_or_insert(0);
+        timestamp.get_or_insert(message.timestamp_ms);
         if !message.content.is_empty() {
             content.push(&message.content);
         }
@@ -351,6 +358,9 @@ pub enum TranscriptProjection {
 pub struct ProjectionOptions {
     pub temporal: TranscriptProjection,
     pub replay: crate::replay::ReplayProjection,
+    /// Send a full Anthropic Messages transcript without claiming or recording
+    /// a message thread. Use for cache warming to retain the live thread.
+    pub disable_continuation: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -364,6 +374,16 @@ enum NativeTools {
     None,
     AddOnly,
     Full,
+    RemovalNotices,
+}
+impl NativeTools {
+    fn support(self) -> TranscriptToolSupport {
+        match self {
+            Self::None => TranscriptToolSupport::None,
+            Self::AddOnly => TranscriptToolSupport::Additions,
+            Self::Full | Self::RemovalNotices => TranscriptToolSupport::Changes,
+        }
+    }
 }
 #[derive(Clone, Copy)]
 struct TemporalCapabilities {
@@ -418,21 +438,48 @@ fn resolve_temporal(
             tools,
         ));
     }
-    let native_tools = capabilities.tools == NativeTools::Full
-        || (capabilities.tools == NativeTools::AddOnly
-            && changes
-                .iter()
-                .all(|(_, _, _, tools)| tools.tools_removed.is_empty()));
+    let tool_prefix = if capabilities.tools == NativeTools::AddOnly {
+        // An ineffective withdrawal or structurally equivalent declaration
+        // leaves subsequent placement intact.
+        let initial = get_initial_system_message(context.messages());
+        let mut end = usize::from(initial.is_some());
+        let mut declared: std::collections::BTreeSet<_> = initial
+            .into_iter()
+            .flat_map(|system| &system.tools_added)
+            .map(|tool| tool.name.as_str())
+            .collect();
+        for (index, _, _, tools) in &changes {
+            let mut non_additive = !tools.tools_removed.is_empty();
+            for tool in &tools.tools_added {
+                non_additive |= !declared.insert(tool.name.as_str());
+            }
+            if non_additive {
+                end = index + 1;
+            }
+        }
+        end
+    } else {
+        tool_prefix_end(context.messages(), capabilities.tools.support())
+    };
     let mut changed = false;
     let mut unsupported = 0;
     let mut affected_end = 0;
     for (index, body, sections, tools) in &changes {
         changed |= *body || *sections || !tools.is_empty();
-        if (*body && !capabilities.body)
+        let folded = (*body && !capabilities.body)
             || (*sections && !capabilities.sections)
-            || (!tools.is_empty() && !native_tools)
-        {
+            || (!tools.is_empty() && *index < tool_prefix);
+        let removal_as_text = capabilities.tools == NativeTools::RemovalNotices
+            && tools.tools_removed.iter().any(|removed| {
+                tools
+                    .tools_added
+                    .iter()
+                    .all(|added| added.name != removed.name)
+            });
+        if folded || removal_as_text {
             unsupported += 1;
+        }
+        if folded {
             affected_end = index + 1;
         }
     }
@@ -442,14 +489,14 @@ fn resolve_temporal(
         });
     }
     let facts = TemporalProjectionFacts {
-        mode: if unsupported > 0 {
+        mode: if affected_end > 0 {
             ProjectionMode::Collapse
         } else if changed {
             ProjectionMode::Native
         } else {
             ProjectionMode::Lossless
         },
-        affected_ranges: if unsupported > 0 {
+        affected_ranges: if affected_end > 0 {
             vec![MessageRange {
                 start: 0,
                 end: affected_end,
@@ -467,7 +514,7 @@ fn resolve_temporal(
             Message::System(system) => {
                 (!capabilities.body && !system.content.is_empty())
                     || (!capabilities.sections && !system.sections.is_empty())
-                    || (!native_tools
+                    || (index < tool_prefix
                         && (!system.tools_added.is_empty() || !system.tools_removed.is_empty()))
                     || (capabilities.tools == NativeTools::AddOnly
                         && changes
@@ -489,15 +536,18 @@ fn resolve_temporal(
     let final_head = get_current_system_message(context.messages()).unwrap_or_default();
     let mut head = get_initial_system_message(context.messages())
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_else(|| SystemMessage {
+            timestamp_ms: final_head.timestamp_ms,
+            ..SystemMessage::default()
+        });
     if !capabilities.body {
         head.content = final_head.content;
     }
     if !capabilities.sections {
         head.sections = final_head.sections;
     }
-    if !native_tools {
-        head.tools_added = final_head.tools_added;
+    if tool_prefix > 0 {
+        head.tools_added = get_current_tools(&context.messages()[..tool_prefix]);
         head.tools_removed.clear();
     }
     let mut messages = vec![Message::System(head)];
@@ -514,7 +564,7 @@ fn resolve_temporal(
                 if !capabilities.sections {
                     system.sections.clear();
                 }
-                if !native_tools {
+                if index < tool_prefix {
                     system.tools_added.clear();
                     system.tools_removed.clear();
                 } else if capabilities.tools == NativeTools::AddOnly
@@ -547,7 +597,7 @@ pub(crate) struct RequestProjection<'a> {
     pub replay: crate::replay::ReplayOutput,
     pub facts: ProjectionFacts,
     #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
-    pub tools: TranscriptTools,
+    pub tools: TranscriptToolPlacement,
 }
 
 /// The shared pure preauth/payload compiler. Auth-derived headers and endpoints
@@ -589,6 +639,14 @@ pub(crate) fn compile_request_projection<'a>(
             responses_temporal(&compat.source)
         }
         Some(WireCompat::OpenAiCodexResponses(compat)) => responses_temporal(&compat.source),
+        Some(WireCompat::MistralConversationsConfigured(compat)) => {
+            let native = compat.supports_mid_convo_system_messages.unwrap_or(false);
+            TemporalCapabilities {
+                body: native,
+                sections: native,
+                tools: NativeTools::None,
+            }
+        }
         _ if wire == crate::WireApi::PiMessages => TemporalCapabilities {
             body: true,
             sections: true,
@@ -603,14 +661,20 @@ pub(crate) fn compile_request_projection<'a>(
     let temporal = resolve_temporal(&request.context, caps, request.projection.temporal)?;
     #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
     let tools =
-        resolve_transcript_tools(temporal.context.messages(), caps.tools != NativeTools::None);
+        resolve_transcript_tool_placement(temporal.context.messages(), caps.tools.support());
     let replay = if wire == crate::WireApi::PiMessages {
         crate::replay::ReplayOutput {
             messages: temporal.context.messages().to_vec(),
             facts: Default::default(),
         }
     } else {
-        let messages = if wire == crate::WireApi::MistralConversations {
+        let messages = if matches!(
+            wire,
+            crate::WireApi::MistralConversations
+                | crate::WireApi::OpenAiResponses
+                | crate::WireApi::OpenAiCodexResponses
+                | crate::WireApi::AzureOpenAiResponses
+        ) {
             temporal.context.messages().to_vec()
         } else {
             without_initial_system_message(temporal.context.messages())
@@ -668,9 +732,9 @@ fn responses_temporal(
     TemporalCapabilities {
         body: native,
         sections: native,
-        tools: if source.supports_additional_tools.unwrap_or(false)
-            || source.supports_tool_search.unwrap_or(false)
-        {
+        tools: if native && source.supports_additional_tools.unwrap_or(false) {
+            NativeTools::RemovalNotices
+        } else if native && source.supports_tool_search.unwrap_or(false) {
             NativeTools::AddOnly
         } else {
             NativeTools::None
@@ -777,19 +841,82 @@ pub fn get_declared_tools(messages: &[Message]) -> Vec<ToolDef> {
 /// Whether tool history contains a removal or same-name redeclaration that an
 /// addition-only transport cannot replay.
 pub fn has_non_additive_tool_changes(messages: &[Message]) -> bool {
-    let mut declared: Vec<String> = Vec::new();
-    for message in messages.iter().filter_map(as_system_message) {
-        if !message.tools_removed.is_empty() {
-            return true;
+    last_non_additive_tool_change(messages).is_some()
+}
+
+/// Whether a tool name was declared with different definitions in this transcript.
+pub fn has_tool_redefinitions(messages: &[Message]) -> bool {
+    let mut declared = std::collections::BTreeMap::new();
+    messages.iter().filter_map(as_system_message).any(|system| {
+        system.tools_added.iter().any(|tool| {
+            declared
+                .insert(tool.name.as_str(), tool)
+                .is_some_and(|before| !declarations_equal(before, tool))
+        })
+    })
+}
+
+fn last_non_additive_tool_change(messages: &[Message]) -> Option<usize> {
+    let mut declared = std::collections::BTreeSet::new();
+    let mut last = None;
+    for (index, system) in messages
+        .iter()
+        .enumerate()
+        .filter_map(|(index, message)| as_system_message(message).map(|system| (index, system)))
+    {
+        if !system.tools_removed.is_empty() {
+            last = Some(index);
         }
-        for tool in &message.tools_added {
-            if declared.contains(&tool.name) {
-                return true;
+        for tool in &system.tools_added {
+            if !declared.insert(tool.name.as_str()) {
+                last = Some(index);
             }
-            declared.push(tool.name.clone());
         }
     }
-    false
+    last
+}
+
+/// Tool declaration changes the request transport can express in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranscriptToolSupport {
+    /// Only a top-level list of current tools.
+    None,
+    /// Top-level tools through the last withdrawal or repeat declaration, then inline additions.
+    Additions,
+    /// Inline definitions from the beginning, including later replacements.
+    Changes,
+}
+
+/// Split between request-level and chronological tool declarations.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TranscriptToolPlacement {
+    pub request_tools: Vec<ToolDef>,
+    /// Number of leading system messages whose tool state is already in the top-level list.
+    pub folded_system_messages: usize,
+}
+
+fn tool_prefix_end(messages: &[Message], support: TranscriptToolSupport) -> usize {
+    match support {
+        TranscriptToolSupport::None => messages.len(),
+        TranscriptToolSupport::Additions => last_non_additive_tool_change(messages).map_or_else(
+            || usize::from(get_initial_system_message(messages).is_some()),
+            |index| index + 1,
+        ),
+        TranscriptToolSupport::Changes => 0,
+    }
+}
+
+/// Resolve tool declarations in their original chronology for the selected transport.
+/// The request compiler can first strip ineffective deltas from its local view.
+pub fn resolve_transcript_tool_placement(
+    messages: &[Message],
+    support: TranscriptToolSupport,
+) -> TranscriptToolPlacement {
+    let prefix = &messages[..tool_prefix_end(messages, support)];
+    TranscriptToolPlacement {
+        request_tools: get_current_tools(prefix),
+        folded_system_messages: prefix.iter().filter_map(as_system_message).count(),
+    }
 }
 
 /// Split tool declarations between the top-level request field and in-place
@@ -832,7 +959,7 @@ pub fn validate_tool_declaration(tool: &ToolDef) -> Result<(), ToolDeclarationEr
     if tool.name.is_empty() {
         return Err(ToolDeclarationError::EmptyName);
     }
-    if let Err(error) = schema::compile(tool.input_schema.clone()) {
+    if let Err(error) = schema::compile_tool_schema(tool.input_schema.clone()) {
         return Err(ToolDeclarationError::SchemaCompilation {
             name: tool.name.clone(),
             detail: error.to_string(),

@@ -9,6 +9,21 @@ use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// SigV4 encodes every byte outside the RFC 3986 unreserved set.
+#[cfg(feature = "provider-bedrock")]
+pub(crate) fn escape_component(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut result = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            result.push(char::from(byte));
+        } else {
+            write!(result, "%{byte:02X}").expect("writing to String cannot fail");
+        }
+    }
+    result
+}
+
 /// AWS credentials for SigV4 signing.
 pub type AwsCredentials = crate::auth::AwsSigV4Credentials;
 

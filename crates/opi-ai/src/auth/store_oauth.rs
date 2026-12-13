@@ -2,10 +2,13 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::oauth_contract::DEFAULT_OAUTH_VALIDITY;
 use super::{
-    AuthResolver, LoginPresenter, OAuthCredential, OAuthLoginMethod, OAuthProvider, ResolvedAuth,
+    AuthResolver, ChatAuthOptions, LoginPresenter, OAuthCredential, OAuthLoginMethod,
+    OAuthProvider, ResolvedAuth, ResolvedChatAuth,
 };
 use crate::credential::{BoxAuthFuture, Credential, CredentialStore, CredentialStoreError};
+use crate::model_info::ModelInfo;
 use crate::mutation::{CredentialMutationOp, MutationDecision, MutationError, MutationOutcome};
 use crate::provider::{ProviderError, ProviderErrorSummary};
 
@@ -18,6 +21,14 @@ pub struct StoreOAuthResolver {
     key: String,
     flow: Arc<dyn OAuthProvider>,
     network_timeout: Duration,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum OAuthResolution {
+    Request,
+    Lookup(Option<Duration>),
+    #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
+    Catalog,
 }
 
 impl StoreOAuthResolver {
@@ -40,6 +51,152 @@ impl StoreOAuthResolver {
         self.network_timeout = timeout;
         self
     }
+
+    fn refresh_window(&self, resolution: OAuthResolution) -> Duration {
+        let validity = match resolution {
+            OAuthResolution::Request => DEFAULT_OAUTH_VALIDITY,
+            OAuthResolution::Lookup(minimum) => {
+                minimum.unwrap_or_default().max(DEFAULT_OAUTH_VALIDITY)
+            }
+            #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
+            OAuthResolution::Catalog => Duration::ZERO,
+        };
+        validity.saturating_add(self.flow.refresh_margin())
+    }
+
+    pub(super) async fn resolve_observed(
+        &self,
+        current: &OAuthCredential,
+        resolution: OAuthResolution,
+    ) -> Result<ResolvedAuth, ProviderError> {
+        let window = self.refresh_window(resolution);
+        if !current.expires_within(window) {
+            return Ok(self.flow.to_auth(current));
+        }
+        self.resolve_serialized(resolution, window).await
+    }
+
+    async fn resolve_serialized(
+        &self,
+        resolution: OAuthResolution,
+        window: Duration,
+    ) -> Result<ResolvedAuth, ProviderError> {
+        let lookup = matches!(resolution, OAuthResolution::Lookup(_));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let _waiting = CancelWait(cancel.clone());
+        let result = Arc::new(Mutex::new(None));
+        let committed = result.clone();
+        let flow = self.flow.clone();
+        let key = self.key.clone();
+        let timeout = self.network_timeout;
+        let op = CredentialMutationOp::Update(Box::new(move |view, current| {
+            let flow = flow.clone();
+            let committed = committed.clone();
+            let key = key.clone();
+            let cancel = cancel.clone();
+            Box::pin(async move {
+                if cancel.is_cancelled() {
+                    return Err(MutationError::Operation(ProviderError::Cancelled));
+                }
+                // Re-read the active identity and expiry under the same
+                // exclusion as login/logout/replace/refresh.
+                let current = match current {
+                    Some(Credential::ApiKey(_)) if !lookup => {
+                        return Err(MutationError::Operation(ProviderError::Config(
+                            ProviderErrorSummary::redacted(),
+                        )));
+                    }
+                    Some(credential @ Credential::OAuthToken { .. }) => {
+                        as_oauth(credential).expect("OAuth envelope")
+                    }
+                    _ => {
+                        return Err(MutationError::Operation(ProviderError::CredentialNeeded {
+                            provider_id: key,
+                        }));
+                    }
+                };
+                if !current.expires_within(window) {
+                    *committed.lock().unwrap() = Some(current);
+                    return Ok(MutationDecision::Keep);
+                }
+                // Cancellation after this point stops only the caller's wait.
+                let refreshed = tokio::time::timeout(timeout, flow.refresh(&current))
+                    .await
+                    .unwrap_or(Err(ProviderError::Timeout));
+                match refreshed {
+                    Ok(refreshed) => {
+                        *committed.lock().unwrap() = Some(refreshed.clone());
+                        Ok(MutationDecision::Write(refreshed.into()))
+                    }
+                    Err(error) => {
+                        // Some cross-process backends may reveal an already committed
+                        // same-identity rotation even after our exchange failed.
+                        if !lookup
+                            && let Ok(Some(credential)) = view.read_current().await
+                            && let Some(fresh) = as_oauth(&credential)
+                            && current.account_id.is_some()
+                            && fresh.account_id == current.account_id
+                            && fresh.client_id == current.client_id
+                            && fresh.enterprise_domain == current.enterprise_domain
+                            && fresh.base_url == current.base_url
+                            && !fresh.expires_within(window)
+                        {
+                            *committed.lock().unwrap() = Some(fresh);
+                            return Ok(MutationDecision::Keep);
+                        }
+                        Err(MutationError::Operation(error))
+                    }
+                }
+            })
+        }));
+        let receipt = self
+            .store
+            .modify(&self.key, op)
+            .await
+            .map_err(store_error)?;
+        match receipt.outcome {
+            MutationOutcome::Written { .. } | MutationOutcome::Unchanged { .. } => result
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| ProviderError::CredentialNeeded {
+                    provider_id: self.key.clone(),
+                })
+                .and_then(|credential| {
+                    if matches!(resolution, OAuthResolution::Lookup(Some(_)))
+                        && credential.expires_within(window)
+                    {
+                        return Err(ProviderError::AuthFailed(
+                            ProviderErrorSummary::attested_static(
+                                "OAuth refresh returned an access token that expires too soon",
+                            ),
+                        ));
+                    }
+                    if credential
+                        .expires_at
+                        .is_some_and(|expiry| expiry <= time::OffsetDateTime::now_utc())
+                    {
+                        Err(ProviderError::AuthFailed(
+                            ProviderErrorSummary::attested_static(
+                                "OAuth access expired before acknowledgement",
+                            ),
+                        ))
+                    } else {
+                        Ok(self.flow.to_auth(&credential))
+                    }
+                }),
+            MutationOutcome::Failed { error } => match &*error {
+                MutationError::Store(error) => Err(store_error(error.clone())),
+                MutationError::Operation(error) => Err(error.clone()),
+            },
+            MutationOutcome::Unknown { .. } => Err(ProviderError::AuthFailed(
+                ProviderErrorSummary::sanitized("OAuth mutation outcome unknown"),
+            )),
+            MutationOutcome::Deleted { .. } => Err(ProviderError::CredentialNeeded {
+                provider_id: self.key.clone(),
+            }),
+        }
+    }
 }
 
 struct CancelWait(tokio_util::sync::CancellationToken);
@@ -51,109 +208,29 @@ impl Drop for CancelWait {
 
 impl AuthResolver for StoreOAuthResolver {
     fn resolve(&self) -> BoxAuthFuture<'_, Result<ResolvedAuth, ProviderError>> {
+        let resolution = OAuthResolution::Request;
+        Box::pin(self.resolve_serialized(resolution, self.refresh_window(resolution)))
+    }
+
+    fn resolve_chat_lookup<'a>(
+        &'a self,
+        _model: Option<&'a ModelInfo>,
+        options: ChatAuthOptions<'a>,
+    ) -> BoxAuthFuture<'a, Result<ResolvedChatAuth, ProviderError>> {
         Box::pin(async move {
-            let cancel = tokio_util::sync::CancellationToken::new();
-            let _waiting = CancelWait(cancel.clone());
-            let result = Arc::new(Mutex::new(None));
-            let committed = result.clone();
-            let flow = self.flow.clone();
-            let key = self.key.clone();
-            let timeout = self.network_timeout;
-            let op = CredentialMutationOp::Update(Box::new(move |view, current| {
-                let flow = flow.clone();
-                let committed = committed.clone();
-                let key = key.clone();
-                let cancel = cancel.clone();
-                Box::pin(async move {
-                    if cancel.is_cancelled() {
-                        return Err(MutationError::Operation(ProviderError::Cancelled));
-                    }
-                    // Identity is selected exactly once, under the same exclusion
-                    // as login/logout/replace/refresh, never from an earlier peek.
-                    let current = match current {
-                        Some(Credential::ApiKey(_)) => {
-                            return Err(MutationError::Operation(ProviderError::Config(
-                                ProviderErrorSummary::redacted(),
-                            )));
-                        }
-                        Some(credential) => as_oauth(credential).expect("OAuth envelope"),
-                        None => {
-                            return Err(MutationError::Operation(
-                                ProviderError::CredentialNeeded { provider_id: key },
-                            ));
-                        }
-                    };
-                    if !current.needs_refresh() {
-                        *committed.lock().unwrap() = Some(current);
-                        return Ok(MutationDecision::Keep);
-                    }
-                    // Cancellation after this point stops only the caller's wait.
-                    let refreshed = tokio::time::timeout(timeout, flow.refresh(&current))
-                        .await
-                        .unwrap_or(Err(ProviderError::Timeout));
-                    match refreshed {
-                        Ok(refreshed) => {
-                            *committed.lock().unwrap() = Some(refreshed.clone());
-                            Ok(MutationDecision::Write(refreshed.into()))
-                        }
-                        Err(error) => {
-                            // Some cross-process backends may reveal an already committed
-                            // same-identity rotation even after our exchange failed.
-                            if let Ok(Some(credential)) = view.read_current().await
-                                && let Some(fresh) = as_oauth(&credential)
-                                && current.account_id.is_some()
-                                && fresh.account_id == current.account_id
-                                && fresh.client_id == current.client_id
-                                && fresh.enterprise_domain == current.enterprise_domain
-                                && fresh.base_url == current.base_url
-                                && !fresh.needs_refresh()
-                            {
-                                *committed.lock().unwrap() = Some(fresh);
-                                return Ok(MutationDecision::Keep);
-                            }
-                            Err(MutationError::Operation(error))
-                        }
-                    }
-                })
-            }));
-            let receipt = self
-                .store
-                .modify(&self.key, op)
-                .await
-                .map_err(store_error)?;
-            match receipt.outcome {
-                MutationOutcome::Written { .. } | MutationOutcome::Unchanged { .. } => result
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .ok_or_else(|| ProviderError::CredentialNeeded {
-                        provider_id: self.key.clone(),
-                    })
-                    .and_then(|credential| {
-                        if credential
-                            .expires_at
-                            .is_some_and(|expiry| expiry <= time::OffsetDateTime::now_utc())
-                        {
-                            Err(ProviderError::AuthFailed(
-                                ProviderErrorSummary::attested_static(
-                                    "OAuth access expired before acknowledgement",
-                                ),
-                            ))
-                        } else {
-                            Ok(self.flow.to_auth(&credential))
-                        }
-                    }),
-                MutationOutcome::Failed { error } => match &*error {
-                    MutationError::Store(error) => Err(store_error(error.clone())),
-                    MutationError::Operation(error) => Err(error.clone()),
-                },
-                MutationOutcome::Unknown { .. } => Err(ProviderError::AuthFailed(
-                    ProviderErrorSummary::sanitized("OAuth mutation outcome unknown"),
-                )),
-                MutationOutcome::Deleted { .. } => Err(ProviderError::CredentialNeeded {
+            let current = self.store.read(&self.key).await.map_err(store_error)?;
+            let current = current.as_ref().and_then(as_oauth).ok_or_else(|| {
+                ProviderError::CredentialNeeded {
                     provider_id: self.key.clone(),
-                }),
-            }
+                }
+            })?;
+            let auth = self
+                .resolve_observed(
+                    &current,
+                    OAuthResolution::Lookup(options.min_oauth_validity),
+                )
+                .await?;
+            Ok(ResolvedChatAuth::new(auth, Vec::new()))
         })
     }
 }
@@ -170,6 +247,7 @@ pub(crate) fn as_oauth(credential: &Credential) -> Option<OAuthCredential> {
             client_id,
             enterprise_domain,
             available_model_ids,
+            available_classifier_model_ids,
             scopes,
         } => Some(OAuthCredential {
             access: access.clone(),
@@ -180,6 +258,7 @@ pub(crate) fn as_oauth(credential: &Credential) -> Option<OAuthCredential> {
             client_id: client_id.clone(),
             enterprise_domain: enterprise_domain.clone(),
             available_model_ids: available_model_ids.clone(),
+            available_classifier_model_ids: available_classifier_model_ids.clone(),
             scopes: scopes.clone(),
         }),
         Credential::ApiKey(_) => None,

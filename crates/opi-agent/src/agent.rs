@@ -1,12 +1,14 @@
 //! Stateful Agent wrapper around the agent loop.
 //!
-//! Provides `prompt`, `continue_`, `abort`, `subscribe`, `steer`, and
+//! Provides `prompt`, `continue_from_context`, `abort`, `subscribe`, `steer`, and
 //! `follow_up` methods. The Agent is the sole durable owner of the complete
 //! mutable [`NextTurnState`] (conversation context, canonical provider:model
 //! selection, and inference configuration) and dispatches every logical model
 //! call through the registered [`opi_ai::Models`] via one prepared call.
 
 use std::collections::VecDeque;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use opi_ai::Models;
@@ -14,65 +16,21 @@ use opi_ai::message::{InputContent, Message, UserMessage};
 use opi_ai::provider::ThinkingConfig;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent_loop::{LoopOperation, clear_pending_tool_claims};
 use crate::diagnostic_sink::DiagnosticSink;
-use crate::event::{AgentEvent, AgentEventSink};
+use crate::event::{AgentEvent, AgentSubscription, LoopEventSink, PublicEventFanout};
 use crate::hooks::AgentHooks;
 use crate::loop_types::{
-    AgentError, AgentLoopConfig, AgentLoopContext, InferenceConfig, ModelSelection, NextTurnState,
-    validate_next_turn_candidate,
+    AgentError, AgentLoopConfig, AgentLoopContext, AgentRequestOptions, ContinuationError,
+    InferenceConfig, ModelSelection, NextTurnState, validate_next_turn_candidate,
 };
 use crate::message::AgentMessage;
 
 // -- Agent -------------------------------------------------------------------
 
-type EventSubscriber = Box<dyn Fn(&AgentEvent) + Send + Sync>;
-type SharedEventSubscriber = Arc<dyn Fn(&AgentEvent) + Send + Sync>;
+struct DefaultHooks;
 
-#[derive(Default)]
-struct PublicEventFanout {
-    subscribers: Mutex<Vec<SharedEventSubscriber>>,
-}
-
-impl PublicEventFanout {
-    fn subscribe(&self, subscriber: EventSubscriber) {
-        self.subscribers.lock().unwrap().push(Arc::from(subscriber));
-    }
-
-    fn emit(&self, event: AgentEvent) {
-        let public_event = event.redacted_for_public();
-        let subscribers = self.subscribers.lock().unwrap().clone();
-        for subscriber in subscribers {
-            subscriber(&public_event);
-        }
-    }
-}
-
-#[cfg(test)]
-mod event_fanout_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    #[test]
-    fn callback_runs_without_holding_the_subscriber_mutex() {
-        let fanout = Arc::new(PublicEventFanout::default());
-        let weak_fanout = Arc::downgrade(&fanout);
-        let lock_was_available = Arc::new(AtomicBool::new(false));
-        fanout.subscribe(Box::new({
-            let lock_was_available = lock_was_available.clone();
-            move |_| {
-                let fanout = weak_fanout.upgrade().expect("fan-out remains alive");
-                lock_was_available.store(fanout.subscribers.try_lock().is_ok(), Ordering::SeqCst);
-            }
-        }));
-
-        fanout.emit(AgentEvent::AgentStart);
-
-        assert!(
-            lock_was_available.load(Ordering::SeqCst),
-            "callbacks must run after the subscriber snapshot releases its lock"
-        );
-    }
-}
+impl AgentHooks for DefaultHooks {}
 
 /// Core-owned result of one public Agent operation.
 ///
@@ -501,6 +459,7 @@ impl Drop for AgentRunResult {
 #[derive(Clone)]
 pub struct AgentControl {
     cancel: CancellationToken,
+    running: Arc<AtomicBool>,
     steering_queue: Arc<Mutex<VecDeque<String>>>,
     follow_up_queue: Arc<Mutex<VecDeque<String>>>,
 }
@@ -509,6 +468,11 @@ impl AgentControl {
     /// Cancel the currently running agent operation.
     pub fn abort(&self) {
         self.cancel.cancel();
+    }
+
+    /// Whether an Agent operation is active, including terminal event delivery.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
     }
 
     /// Queue a steering message for the next provider request.
@@ -537,6 +501,14 @@ pub struct ArmedAgentRun {
 struct ArmedRunOwner;
 struct ArmedRunGeneration;
 
+struct RunningAgent<'a>(&'a AtomicBool);
+
+impl Drop for RunningAgent<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 impl ArmedAgentRun {
     /// Clone the cancellation token for this run generation.
     pub fn cancel_token(&self) -> CancellationToken {
@@ -556,11 +528,12 @@ pub struct Agent {
     registry: Arc<crate::authority::ToolRegistry>,
     authorizer: Option<Arc<dyn crate::authority::ToolAuthorizer>>,
     state: NextTurnState,
-    system: Option<String>,
     session_id: Option<String>,
     config: AgentLoopConfig,
+    request_options: AgentRequestOptions,
     hooks: Box<dyn AgentHooks>,
     cancel: CancellationToken,
+    running: Arc<AtomicBool>,
     armed_run_owner: Arc<ArmedRunOwner>,
     latest_armed_generation: Option<Arc<ArmedRunGeneration>>,
     event_fanout: Arc<PublicEventFanout>,
@@ -571,12 +544,31 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Create a new Agent over a dispatchable provider collection.
+    /// Create an in-memory Agent for a registered canonical `provider:model`
+    /// route, with standard message conversion and no registered tools.
+    pub fn for_model(
+        collection: Arc<Models>,
+        model_spec: impl Into<String>,
+    ) -> Result<Self, AgentError> {
+        Self::new(
+            collection,
+            Vec::new(),
+            None,
+            model_spec.into(),
+            None,
+            InferenceConfig::default(),
+            AgentLoopConfig::default(),
+            Box::new(DefaultHooks),
+        )
+    }
+
+    /// Create a configured Agent over a dispatchable provider collection.
     ///
     /// `model_spec` is the canonical `provider:model` selection for the first
     /// call; `inference` is the initial per-request inference configuration.
     /// Both live in the durable [`NextTurnState`] and may be replaced atomically
-    /// via [`Agent::replace_state`] between runs.
+    /// via [`Agent::replace_state`] between runs. The system prompt and initial
+    /// tool declarations seed the history as one leading system message.
     #[allow(clippy::too_many_arguments)] // Agent construction seam (carries the authorizer binding)
     pub fn new(
         collection: Arc<Models>,
@@ -600,21 +592,27 @@ impl Agent {
             }
         })?;
         let model_selection = ModelSelection::new(provider_id, model_id);
-        let state = NextTurnState::new(Vec::new(), model_selection, inference);
+        let mut state = NextTurnState::new(Vec::new(), model_selection, inference);
         validate_next_turn_candidate(&collection, &state)?;
-        let registry = Arc::new(
-            crate::authority::ToolRegistry::from_tools(registrations)
-                .map_err(|e| AgentError::InvalidToolRegistration(e.to_string()))?,
-        );
+        let registry = build_tool_registry(registrations)?;
+        if let Some(message) = opi_ai::transcript::create_initial_system_message(
+            system.as_deref(),
+            &registry.definitions(),
+        ) {
+            state
+                .context
+                .push(AgentMessage::Llm(Message::System(message)));
+        }
         Ok(Self {
             collection,
             registry,
             authorizer,
             state,
-            system,
             config,
+            request_options: AgentRequestOptions::default(),
             hooks,
             cancel: CancellationToken::new(),
+            running: Arc::new(AtomicBool::new(false)),
             armed_run_owner: Arc::new(ArmedRunOwner),
             latest_armed_generation: None,
             event_fanout: Arc::new(PublicEventFanout::default()),
@@ -626,11 +624,31 @@ impl Agent {
         })
     }
 
+    /// Replace the registered tool set and its host authorizer while idle.
+    /// The next model request records the changed declarations as a system
+    /// message. Invalid registrations leave the prior registry and authority
+    /// in place.
+    pub fn set_tools(
+        &mut self,
+        registrations: Vec<crate::authority::RegisteredTool>,
+        authorizer: Arc<dyn crate::authority::ToolAuthorizer>,
+    ) -> Result<(), AgentError> {
+        self.registry = build_tool_registry(registrations)?;
+        self.authorizer = Some(authorizer);
+        Ok(())
+    }
+
     /// Set the opaque session identifier carried into every provider Request.
     /// The harness calls this on startup, resume, and fork so the active
     /// session id flows through the agent loop to provider affinity headers.
     pub fn set_session_id(&mut self, session_id: Option<String>) {
         self.session_id = session_id;
+    }
+
+    /// Replace the SDK request options while idle. They take effect on the
+    /// next run and apply to every model turn until replaced.
+    pub fn set_request_options(&mut self, options: AgentRequestOptions) {
+        self.request_options = options;
     }
 
     /// Install a diagnostic sink that receives observations emitted from
@@ -679,7 +697,7 @@ impl Agent {
         if let Err(error) = self.validate_armed_run(&run) {
             return self.preflight_failure(error);
         }
-        self.run_operation(run.cancel, true).await
+        self.run_operation(run.cancel, LoopOperation::Prepare).await
     }
 
     /// Run a prompt with the cancellation generation already armed by a caller
@@ -693,8 +711,11 @@ impl Agent {
         if let Err(error) = self.validate_armed_run(&run) {
             return self.preflight_failure(error);
         }
-        self.push_user_text(text.into());
-        self.run_with_token(run.cancel).await
+        self.run_prompt(
+            vec![user_message(vec![InputContent::Text { text: text.into() }])],
+            run.cancel,
+        )
+        .await
     }
 
     /// Send a user message with arbitrary content (text + images) and run the
@@ -715,21 +736,56 @@ impl Agent {
         if let Err(error) = self.validate_armed_run(&run) {
             return self.preflight_failure(error);
         }
-        self.state
-            .context
-            .push(AgentMessage::Llm(Message::User(UserMessage {
-                content,
-                timestamp_ms: opi_ai::time::now_ms(),
-            })));
-        self.run_with_token(run.cancel).await
+        self.run_prompt(vec![user_message(content)], run.cancel)
+            .await
+    }
+
+    /// Send a batch of messages in one model turn. A pending system message
+    /// can carry instructions or sections. Agent reconciles the last pending
+    /// system message's tool declarations with the executable registry.
+    pub async fn prompt_messages(&mut self, messages: Vec<AgentMessage>) -> AgentRunResult {
+        let run = self.arm_run();
+        self.run_prompt(messages, run.cancel).await
     }
 
     /// Continue the conversation with an additional user message.
     ///
-    /// Requires the last context message to be a user message or tool result.
+    /// Requires an existing conversation. Use [`Self::continue_from_context`]
+    /// when the next model request should reuse the existing input.
     pub async fn continue_(&mut self, text: impl Into<String>) -> AgentRunResult {
         let run = self.arm_run();
         self.continue_armed(text, run).await
+    }
+
+    /// Continue from the current history without appending a new user message.
+    ///
+    /// A user message or tool result can be sent as-is. With an assistant at
+    /// the tail, queued steering takes priority over queued follow-up for the
+    /// first request. Empty or system-only history, and an assistant tail
+    /// without queued input, fail before dispatch.
+    pub async fn continue_from_context(&mut self) -> AgentRunResult {
+        let operation = match self.state.context.last() {
+            Some(AgentMessage::Llm(Message::Assistant(_))) => {
+                if self.steering_queue.lock().unwrap().is_empty()
+                    && self.follow_up_queue.lock().unwrap().is_empty()
+                {
+                    return self
+                        .preflight_failure(ContinuationError::AssistantWithoutQueuedInput.into());
+                }
+                LoopOperation::ContinueAfterAssistant
+            }
+            _ if self
+                .state
+                .context
+                .iter()
+                .all(|message| matches!(message, AgentMessage::Llm(Message::System(_)))) =>
+            {
+                return self.preflight_failure(ContinuationError::NoMessages.into());
+            }
+            _ => LoopOperation::Run,
+        };
+        let run = self.arm_run();
+        self.run_operation(run.cancel, operation).await
     }
 
     /// Continue with a cancellation generation armed before caller preflight.
@@ -742,12 +798,20 @@ impl Agent {
         if let Err(error) = self.validate_armed_run(&run) {
             return self.preflight_failure(error);
         }
-        if self.state.context.is_empty() {
+        if self
+            .state
+            .context
+            .iter()
+            .all(|message| matches!(message, AgentMessage::Llm(Message::System(_))))
+        {
             return self.preflight_failure(AgentError::Hook("cannot continue: no messages".into()));
         }
 
-        self.push_user_text(text.into());
-        self.run_with_token(run.cancel).await
+        self.run_prompt(
+            vec![user_message(vec![InputContent::Text { text: text.into() }])],
+            run.cancel,
+        )
+        .await
     }
 
     /// Re-run the agent loop with the current state, without pushing a new
@@ -766,7 +830,7 @@ impl Agent {
         if let Err(error) = self.validate_armed_run(&run) {
             return self.preflight_failure(error);
         }
-        self.run_with_token(run.cancel).await
+        self.run_operation(run.cancel, LoopOperation::Run).await
     }
 
     /// Cancel the current operation.
@@ -803,12 +867,12 @@ impl Agent {
         self.state.inference.thinking.clone()
     }
 
-    /// Emit an `AgentEvent` to all subscribers outside of the agent loop.
+    /// Emit a product event outside the agent loop to synchronous subscribers.
     ///
     /// Used by callers (e.g. harness) to surface lifecycle events that occur
     /// between loop invocations, such as compaction start/end.
     pub fn emit_event(&self, event: AgentEvent) {
-        self.event_fanout.emit(event);
+        self.event_fanout.emit_sync(event);
     }
 
     /// Snapshot the current conversation context.
@@ -836,9 +900,42 @@ impl Agent {
         self.registry.definitions()
     }
 
-    /// Register an event subscriber that receives all `AgentEvent`s.
-    pub fn subscribe(&mut self, callback: EventSubscriber) {
-        self.event_fanout.subscribe(callback);
+    /// Register a synchronous listener for run and out-of-run events.
+    pub fn subscribe(
+        &mut self,
+        callback: Box<dyn Fn(&AgentEvent) + Send + Sync>,
+    ) -> AgentSubscription {
+        self.event_fanout.subscribe(callback, true)
+    }
+
+    /// Register a synchronous listener that skips tool argument delta updates.
+    /// Tool starts and ends, final messages, and execution events still arrive.
+    pub fn subscribe_without_tool_deltas(
+        &mut self,
+        callback: Box<dyn Fn(&AgentEvent) + Send + Sync>,
+    ) -> AgentSubscription {
+        self.event_fanout.subscribe(callback, false)
+    }
+
+    /// Receive the normal public lifecycle with only the active tool's
+    /// redacted arguments for tool deltas. Callbacks run in registration order.
+    pub fn subscribe_tool_previews(
+        &mut self,
+        callback: impl Fn(crate::event::AgentEventView<'_>) + Send + Sync + 'static,
+    ) -> AgentSubscription {
+        self.event_fanout.subscribe_previews(Box::new(callback))
+    }
+
+    /// Register an asynchronous listener for run events. Listeners complete
+    /// in registration order before delivery advances, including for
+    /// `AgentEnd`. Listeners receive the current run's cancellation token.
+    /// The public run future settles after terminal delivery.
+    pub fn subscribe_async<F, Fut>(&mut self, callback: F) -> AgentSubscription
+    where
+        F: Fn(Arc<AgentEvent>, CancellationToken) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.event_fanout.subscribe_async(callback)
     }
 
     /// Return a clonable cancellation token for external cancellation.
@@ -852,6 +949,7 @@ impl Agent {
     pub fn control_handle(&self) -> AgentControl {
         AgentControl {
             cancel: self.cancel.clone(),
+            running: self.running.clone(),
             steering_queue: self.steering_queue.clone(),
             follow_up_queue: self.follow_up_queue.clone(),
         }
@@ -879,6 +977,7 @@ impl Agent {
         self.validate_armed_run(run)?;
         Ok(AgentControl {
             cancel: run.cancel_token(),
+            running: self.running.clone(),
             steering_queue: self.steering_queue.clone(),
             follow_up_queue: self.follow_up_queue.clone(),
         })
@@ -902,13 +1001,18 @@ impl Agent {
 
     // -- Internal helpers ---------------------------------------------------
 
-    fn push_user_text(&mut self, text: String) {
-        self.state
-            .context
-            .push(AgentMessage::Llm(Message::User(UserMessage {
-                content: vec![InputContent::Text { text }],
-                timestamp_ms: opi_ai::time::now_ms(),
-            })));
+    async fn run_prompt(
+        &mut self,
+        mut messages: Vec<AgentMessage>,
+        cancel: CancellationToken,
+    ) -> AgentRunResult {
+        // Keep accepted prompt input available for retry. New declarations
+        // belong to the working transcript until the run settles.
+        clear_pending_tool_claims(&mut messages);
+        let appended = messages.len();
+        self.state.context.extend(messages);
+        self.run_operation(cancel, LoopOperation::Prompt { appended })
+            .await
     }
 
     fn validate_armed_run(&self, run: &ArmedAgentRun) -> Result<(), AgentError> {
@@ -934,20 +1038,13 @@ impl Agent {
         self.maybe_reset_cancel();
     }
 
-    fn build_event_sink(&self) -> AgentEventSink {
-        let event_fanout = self.event_fanout.clone();
-        Box::new(move |event: AgentEvent| event_fanout.emit(event))
-    }
-
-    async fn run_with_token(&mut self, cancel: CancellationToken) -> AgentRunResult {
-        self.run_operation(cancel, false).await
-    }
-
     async fn run_operation(
         &mut self,
         cancel: CancellationToken,
-        preparation_only: bool,
+        operation: LoopOperation,
     ) -> AgentRunResult {
+        self.running.store(true, Ordering::Release);
+        let _running = RunningAgent(&self.running);
         let context = AgentLoopContext {
             collection: self.collection.clone(),
             registry: self.registry.clone(),
@@ -955,33 +1052,23 @@ impl Agent {
             evidence_health: crate::evidence::EvidenceHealth::healthy(),
             evidence_sink: self.evidence_sink.clone(),
             state: self.state.clone(),
-            system: self.system.clone(),
+            system: None,
             steering_queue: Some(self.steering_queue.clone()),
             follow_up_queue: Some(self.follow_up_queue.clone()),
             diagnostic_sink: self.diagnostic_sink.clone(),
             session_id: self.session_id.clone(),
         };
 
-        let sink = self.build_event_sink();
-        let run = if preparation_only {
-            crate::agent_loop::prepare_context_with_identities(
-                context,
-                self.config.clone(),
-                &*self.hooks,
-                sink,
-                cancel,
-            )
-            .await
-        } else {
-            crate::agent_loop::agent_loop_with_identities(
-                context,
-                self.config.clone(),
-                &*self.hooks,
-                sink,
-                cancel,
-            )
-            .await
-        };
+        let run = crate::agent_loop::run_operation(
+            context,
+            self.config.clone(),
+            &self.request_options,
+            &*self.hooks,
+            LoopEventSink::subscribers(self.event_fanout.clone(), cancel.clone()),
+            cancel,
+            operation,
+        )
+        .await;
 
         // Ordinary failure/cancellation rolls back to the most recent acknowledged
         // external preparation commit, or the original state when none committed.
@@ -1026,4 +1113,19 @@ impl Agent {
             lifecycle: AgentRunLifecycle::Active,
         }
     }
+}
+
+fn user_message(content: Vec<InputContent>) -> AgentMessage {
+    AgentMessage::Llm(Message::User(UserMessage {
+        content,
+        timestamp_ms: opi_ai::time::now_ms(),
+    }))
+}
+
+fn build_tool_registry(
+    registrations: Vec<crate::authority::RegisteredTool>,
+) -> Result<Arc<crate::authority::ToolRegistry>, AgentError> {
+    crate::authority::ToolRegistry::from_tools(registrations)
+        .map(Arc::new)
+        .map_err(|error| AgentError::InvalidToolRegistration(error.to_string()))
 }

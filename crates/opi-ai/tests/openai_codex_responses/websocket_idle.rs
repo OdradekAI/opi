@@ -206,8 +206,8 @@ async fn pooled_connection_does_not_deliver_idle_frames_to_the_next_call() {
             assert_eq!(
                 sent,
                 [
-                    json!({"connection": 1, "previous": null, "items": 1}),
-                    json!({"connection": 1, "previous": cached.then_some("resp_first"), "items": if cached { 1 } else { 2 }}),
+                    json!({"connection": 1, "previous": null, "items": 2}),
+                    json!({"connection": 1, "previous": cached.then_some("resp_first"), "items": if cached { 1 } else { 3 }}),
                 ],
                 "{name}/{transport}"
             );
@@ -483,13 +483,13 @@ async fn pooled_connection_attributes_post_send_terminals_by_response_identity()
             );
             let cached = preference != TransportPreference::Websocket;
             let mut expected_sent = vec![
-                json!({"connection": 1, "previous": null, "items": 1}),
-                json!({"connection": 1, "previous": cached.then_some("resp_first"), "items": if cached { 1 } else { 2 }}),
+                json!({"connection": 1, "previous": null, "items": 2}),
+                json!({"connection": 1, "previous": cached.then_some("resp_first"), "items": if cached { 1 } else { 3 }}),
             ];
             if follow_up {
                 expected_sent.push(json!({
                     "connection": 1, "previous": cached.then_some("resp_second"),
-                    "items": if cached { 1 } else { 4 },
+                    "items": if cached { 1 } else { 5 },
                 }));
                 assert_eq!(
                     third,

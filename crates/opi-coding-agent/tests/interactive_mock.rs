@@ -17,7 +17,7 @@ use opi_agent::message::AgentMessage;
 use opi_agent::tool::{Tool, ToolError, ToolResult};
 use opi_ai::message::{InputContent, Message};
 use opi_ai::provider::{EventStream, Provider, ProviderError, ProviderErrorSummary, Request};
-use opi_ai::stream::AssistantStreamEvent;
+use opi_ai::stream::{AssistantStreamEvent, StopReason};
 use opi_ai::test_support::{self, MockProvider, MockResponse};
 use opi_coding_agent::config::OpiConfig;
 use opi_coding_agent::harness::CodingHarness;
@@ -158,29 +158,15 @@ async fn harness_text_prompt_with_mock() {
 
     let result = harness.prompt("Hi there").await.unwrap();
 
-    // Should have user message + assistant response
-    assert!(
-        result.len() >= 2,
-        "expected >= 2 messages, got {}",
-        result.len()
-    );
-
-    // First message is user
-    if let AgentMessage::Llm(Message::User(user)) = &result[0] {
-        let text = &user.content[0];
-        assert!(
-            matches!(text, InputContent::Text { text } if text == "Hi there"),
-            "first message should be the user prompt"
-        );
-    } else {
-        panic!("first message should be a User message");
-    }
-
-    // Should have assistant message
-    let has_assistant = result
-        .iter()
-        .any(|m| matches!(m, AgentMessage::Llm(Message::Assistant(_))));
-    assert!(has_assistant, "should have at least one Assistant message");
+    let [
+        AgentMessage::Llm(Message::System(_)),
+        AgentMessage::Llm(Message::User(user)),
+        AgentMessage::Llm(Message::Assistant(_)),
+    ] = result.as_slice()
+    else {
+        panic!("expected the system prompt, user prompt and assistant response in order");
+    };
+    assert!(matches!(user.content.as_slice(), [InputContent::Text { text }] if text == "Hi there"));
 
     // Lifecycle events
     let ev_lock = events.lock().unwrap();
@@ -423,8 +409,7 @@ impl Provider for HangingThenCompleteProvider {
         *count += 1;
         let first = *count == 1;
         if first {
-            // Emit Start, then hang: the run is in flight but never finalizes,
-            // so aborting discards the partial assistant content.
+            // Emit Start, then hang so the harness can abort an active response.
             Box::pin(
                 stream::iter([Ok::<_, ProviderError>(AssistantStreamEvent::Start {
                     partial: test_support::base_assistant(),
@@ -452,10 +437,20 @@ async fn phase8_interactive_abort_shutdown_contract() {
     );
     let token = harness.cancel_token();
 
-    let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let events: Arc<Mutex<Vec<AgentEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let assistant_started = Arc::new(tokio::sync::Notify::new());
     let ev = events.clone();
+    let readiness = assistant_started.clone();
     harness.subscribe(Box::new(move |event| {
-        ev.lock().unwrap().push(event_name(event).to_owned());
+        ev.lock().unwrap().push(event.clone());
+        if matches!(
+            event,
+            AgentEvent::MessageStart {
+                message: AgentMessage::Llm(Message::Assistant(_))
+            }
+        ) {
+            readiness.notify_one();
+        }
     }));
 
     // Spawn the prompt (in-flight run). The interactive TUI abort keybinding
@@ -466,7 +461,9 @@ async fn phase8_interactive_abort_shutdown_contract() {
     });
 
     // Let the provider emit Start and enter its hang before aborting.
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    tokio::time::timeout(Duration::from_secs(2), assistant_started.notified())
+        .await
+        .expect("assistant stream opened before abort");
     token.cancel();
 
     let (mut harness, result) = handle.await.expect("prompt task panicked");
@@ -476,20 +473,29 @@ async fn phase8_interactive_abort_shutdown_contract() {
     );
 
     {
-        let seq = events.lock().unwrap();
-        assert!(
-            seq.contains(&"AgentStart".to_owned()),
-            "AgentStart emitted: {seq:?}"
-        );
+        let events = events.lock().unwrap();
+        let seq = events.iter().map(event_name).collect::<Vec<_>>();
+        assert!(seq.contains(&"AgentStart"), "AgentStart emitted: {seq:?}");
         assert_eq!(
-            seq.iter().filter(|s| s.as_str() == "AgentEnd").count(),
+            seq.iter().filter(|s| **s == "AgentEnd").count(),
             1,
             "aborted run emits exactly one terminal AgentEnd: {seq:?}"
         );
-        assert!(
-            !seq.contains(&"MessageEnd".to_owned()),
-            "partial assistant message must not be finalized (Done never arrived): {seq:?}"
-        );
+        let assistant_ends = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::MessageEnd {
+                    message: AgentMessage::Llm(Message::Assistant(message)),
+                } => Some(message.stop_reason),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(assistant_ends, [StopReason::Aborted]);
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::AgentEnd { messages, .. })
+                if messages.iter().all(|msg| !matches!(msg, AgentMessage::Llm(Message::Assistant(_))))
+        ));
     }
 
     // The harness returns to idle: after resetting the token, a new prompt is
@@ -750,7 +756,10 @@ async fn phase17_provider_error_canary_is_redacted_from_diagnostic_details() {
         "the provider error must surface recorded diagnostics"
     );
     for diagnostic in &diagnostics {
-        if let Some(details) = diagnostic.redacted_details(opi_agent::RedactionMode::Summary) {
+        if let Some(details) = diagnostic
+            .redacted_payload(opi_agent::RedactionMode::Summary)
+            .details
+        {
             let rendered = details.to_string();
             assert!(
                 !rendered.contains(canary),

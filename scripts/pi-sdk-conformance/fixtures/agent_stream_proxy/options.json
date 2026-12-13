@@ -1,0 +1,14 @@
+{
+  "temperature": 0.25,
+  "samplingParams": {"top_p": 0.9},
+  "maxTokens": 128,
+  "reasoning": "low",
+  "cacheRetention": "short",
+  "sessionId": "fixture-session",
+  "disableContinuation": false,
+  "headers": {"x-fixture": "forwarded"},
+  "metadata": {"case": "fixture"},
+  "transport": "sse",
+  "thinkingBudgets": {"low": 32},
+  "maxRetryDelayMs": 123
+}

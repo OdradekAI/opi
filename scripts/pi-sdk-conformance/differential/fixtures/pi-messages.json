@@ -1,0 +1,99 @@
+{
+  "model": {
+    "id": "fixture-chat",
+    "name": "Fixture Chat",
+    "provider": "radius",
+    "reasoning": true,
+    "thinkingLevelMap": {"high": "max"},
+    "input": ["text", "image"],
+    "cost": {"input": 3, "output": 9, "cacheRead": 1, "cacheWrite": 4},
+    "contextWindow": 256,
+    "maxTokens": 32
+  },
+  "usage": {
+    "input": 12,
+    "output": 5,
+    "cacheRead": 3,
+    "cacheWrite": 2,
+    "cacheWrite1h": 1,
+    "reasoning": 2,
+    "totalTokens": 22,
+    "cost": {"input": 0.001, "output": 0.002, "cacheRead": 0.003, "cacheWrite": 0.004, "total": 0.012, "totalFromProvider": true}
+  },
+  "rewrite": {
+    "policyId": "fixture-policy",
+    "policyVersion": 2,
+    "changed": true,
+    "tokenCountChange": -1,
+    "messageCountChange": 0,
+    "systemPromptChanged": true
+  },
+  "tools": {
+    "lookup": {"name": "lookup", "description": "Look up a key.", "parameters": {"type": "object", "properties": {"key": {"type": "string"}}}},
+    "old": {"name": "old", "description": "Retired.", "parameters": {"type": "object"}}
+  },
+  "history": {
+    "systemPrompt": "Base prompt",
+    "tools": ["lookup", "old"],
+    "messages": [
+      {"role": "user", "content": [{"type": "text", "text": "Find the record"}, {"type": "image", "data": "YWJj", "mimeType": "image/png"}]},
+      {"role": "assistant", "api": "anthropic-messages", "provider": "anthropic", "model": "history-chat", "stopReason": "toolUse",
+       "content": [
+         {"type": "thinking", "thinking": "plan", "thinkingSignature": "history-signature"},
+         {"type": "thinking", "thinking": "", "thinkingSignature": "history-opaque", "redacted": true},
+         {"type": "toolCall", "id": "history-call", "name": "lookup", "arguments": {"key": "one"}}
+       ]},
+      {"role": "toolResult", "toolCallId": "history-call", "toolName": "lookup", "content": [{"type": "text", "text": "result"}], "isError": false},
+      {"role": "system", "content": "Update prompt", "sections": {"policy": "Limit scope", "expired": null}, "remove": ["old"]},
+      {"role": "user", "content": "Continue"}
+    ]
+  },
+  "cases": [
+    {"id": "direct", "entry": "direct"},
+    {"id": "direct-simple", "entry": "direct-simple", "options": {"reasoning": "high", "maxTokens": 512, "toolChoice": "none"}},
+    {"id": "lazy", "entry": "lazy", "options": {"cacheRetention": "short"}},
+    {"id": "registered", "entry": "native", "auth": "request", "options": {"temperature": 0, "maxTokens": 512, "reasoning": "off", "cacheRetention": "none", "sessionId": "", "toolChoice": "required", "debug": true}},
+    {"id": "radius-refresh", "entry": "radius", "options": {"reasoning": "high", "toolChoice": "auto"}},
+    {"id": "explicit-auth", "auth": "request"},
+    {"id": "history-tools", "entry": "native", "history": true, "options": {"reasoning": "xhigh", "toolChoice": {"type": "function", "function": {"name": "lookup"}}}},
+    {"id": "legacy-cache", "envRetention": "long"},
+    {"id": "legacy-cache-other", "entry": "direct", "envRetention": "short"},
+    {"id": "explicit-cache", "entry": "direct", "envRetention": "long", "options": {"cacheRetention": "none"}},
+    {"id": "debug-slashes", "entry": "direct-simple", "baseSuffix": "///", "options": {"sessionId": "fixture-session", "debug": true}},
+    {"id": "header-options", "headers": "overlay"},
+    {"id": "direct-header", "entry": "direct", "headers": "overlay"},
+    {"id": "header-transform", "headers": "transform"},
+    {"id": "protected-auth", "headers": "protected"},
+    {"id": "payload-replace", "hook": "replace"},
+    {"id": "payload-reject", "hook": "payload"},
+    {"id": "response-reject", "hook": "response"},
+    {"id": "raw-reject", "hook": "raw"},
+    {"id": "no-env-key", "auth": "absent"},
+    {"id": "no-direct-key", "entry": "direct", "auth": "absent"},
+    {"id": "http-401", "status": 401},
+    {"id": "http-403", "status": 403, "body": {"error": {"code": "denied"}}},
+    {"id": "http-429", "status": 429, "options": {"maxRetries": 3}},
+    {"id": "http-503", "status": 503, "body": {"error": {"message": "synthetic failure", "code": ""}}, "options": {"maxRetries": 3}},
+    {"id": "no-body", "status": 204},
+    {"id": "empty-200", "reply": "empty"},
+    {"id": "only-done-marker", "reply": "marker"},
+    {"id": "length", "reply": "length"},
+    {"id": "terminal-repeat", "reply": "repeat"},
+    {"id": "tools", "reply": "tools"},
+    {"id": "wire-error", "reply": "error"},
+    {"id": "wire-aborted", "reply": "aborted"},
+    {"id": "eof-tail", "reply": "tail"},
+    {"id": "sse-framing", "reply": "framing"},
+    {"id": "heartbeat", "reply": "heartbeat"},
+    {"id": "early-eof", "reply": "early-eof"},
+    {"id": "malformed-json", "reply": "malformed"},
+    {"id": "sparse-start", "reply": "sparse"},
+    {"id": "unstarted-tool-end", "reply": "unstarted-tool"},
+    {"id": "missing-cost", "reply": "missing-cost"},
+    {"id": "cancel-before", "cancel": "before"},
+    {"id": "cancel-response", "cancel": "response"},
+    {"id": "cancel-delta", "cancel": "delta"},
+    {"id": "cancel-error-body", "cancel": "response", "status": 503},
+    {"id": "reopen-after-cancel"}
+  ]
+}

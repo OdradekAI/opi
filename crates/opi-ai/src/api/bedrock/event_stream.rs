@@ -14,6 +14,50 @@ pub struct EventFrame {
     pub payload: Vec<u8>,
 }
 
+pub(super) struct WireFrame {
+    pub event: EventFrame,
+    pub fault: Option<StreamFault>,
+}
+
+pub(super) struct StreamFault {
+    pub reason: &'static str,
+    pub detail: &'static str,
+}
+
+impl StreamFault {
+    fn modeled(name: &str, payload: &[u8]) -> Self {
+        let (reason, detail) = match name {
+            "modelStreamErrorException" | "ModelStreamErrorException" => {
+                ("ModelStreamErrorException", "Bedrock model stream error")
+            }
+            "internalServerException" | "InternalServerException" => {
+                ("InternalServerException", "Bedrock internal stream error")
+            }
+            "validationException" | "ValidationException" => (
+                "ValidationException",
+                if serde_json::from_slice(payload)
+                    .is_ok_and(|body| super::validation_context_overflow(&body))
+                {
+                    "Bedrock stream validation error: context window exceeded"
+                } else {
+                    "Bedrock stream validation error"
+                },
+            ),
+            "throttlingException" | "ThrottlingException" => {
+                ("ThrottlingException", "Bedrock stream throttled")
+            }
+            "serviceUnavailableException" | "ServiceUnavailableException" => {
+                ("ServiceUnavailableException", "Bedrock stream unavailable")
+            }
+            _ => (
+                "unknown_exception",
+                "Bedrock returned a streaming exception",
+            ),
+        };
+        Self { reason, detail }
+    }
+}
+
 /// An event-stream prelude or complete frame failed structural or checksum validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameParseError {
@@ -26,6 +70,13 @@ pub enum FrameParseError {
 /// Valid incomplete frames remain in the buffer for future appends. A complete
 /// invalid prelude fails immediately without waiting for its declared payload.
 pub fn parse_frames(buffer: &mut Vec<u8>) -> Result<Vec<EventFrame>, FrameParseError> {
+    Ok(parse_wire_frames(buffer)?
+        .into_iter()
+        .map(|frame| frame.event)
+        .collect())
+}
+
+pub(super) fn parse_wire_frames(buffer: &mut Vec<u8>) -> Result<Vec<WireFrame>, FrameParseError> {
     let mut frames = Vec::new();
     while buffer.len() >= PRELUDE_LEN {
         let total_len = read_u32_be(&buffer[0..4]);
@@ -50,7 +101,7 @@ const MIN_FRAME_SIZE: usize = 16;
 /// Prelude length: total_len (4) + headers_len (4) + prelude CRC (4).
 const PRELUDE_LEN: usize = 12;
 
-fn parse_single_frame(data: &[u8]) -> Result<EventFrame, FrameParseError> {
+fn parse_single_frame(data: &[u8]) -> Result<WireFrame, FrameParseError> {
     if data.len() < PRELUDE_LEN + 4 {
         return Err(FrameParseError::MalformedCompleteFrame);
     }
@@ -82,6 +133,8 @@ fn parse_single_frame(data: &[u8]) -> Result<EventFrame, FrameParseError> {
 
     let mut event_type = String::new();
     let mut content_type = String::new();
+    let mut message_type = "";
+    let mut exception_type = "";
 
     let mut pos = 0;
     while pos < headers_data.len() {
@@ -114,6 +167,8 @@ fn parse_single_frame(data: &[u8]) -> Result<EventFrame, FrameParseError> {
             match name {
                 ":event-type" => event_type = value.to_string(),
                 ":content-type" => content_type = value.to_string(),
+                ":message-type" => message_type = value,
+                ":exception-type" => exception_type = value,
                 _ => {}
             }
         } else {
@@ -127,10 +182,21 @@ fn parse_single_frame(data: &[u8]) -> Result<EventFrame, FrameParseError> {
         }
     }
 
-    Ok(EventFrame {
-        event_type,
-        content_type,
-        payload: payload.to_vec(),
+    let fault = match message_type {
+        "exception" => Some(StreamFault::modeled(exception_type, payload)),
+        "error" => Some(StreamFault {
+            reason: "transport_error",
+            detail: "Bedrock event-stream transport error",
+        }),
+        _ => None,
+    };
+    Ok(WireFrame {
+        event: EventFrame {
+            event_type,
+            content_type,
+            payload: payload.to_vec(),
+        },
+        fault,
     })
 }
 

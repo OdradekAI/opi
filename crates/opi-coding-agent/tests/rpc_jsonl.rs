@@ -1871,11 +1871,15 @@ fn rpc_model_info_with_max_output(
 #[derive(Clone)]
 struct BlockingCleanupProvider {
     cleanup_finished: Arc<AtomicBool>,
+    session_cleanup: Option<SessionCleanupProbe>,
 }
 
 impl BlockingCleanupProvider {
     fn new(cleanup_finished: Arc<AtomicBool>) -> Self {
-        Self { cleanup_finished }
+        Self {
+            cleanup_finished,
+            session_cleanup: None,
+        }
     }
 }
 
@@ -1888,6 +1892,10 @@ impl Provider for BlockingCleanupProvider {
         static MODELS: std::sync::LazyLock<Vec<ModelInfo>> =
             std::sync::LazyLock::new(|| vec![rpc_model_info("mock-model", false)]);
         &MODELS
+    }
+
+    fn session_resources(&self) -> Option<&dyn opi_ai::codex_resources::SessionResourceOwner> {
+        self.session_cleanup.as_ref().map(|probe| probe as _)
     }
 
     fn stream_prepared(&self, _request: Request, _auth: opi_ai::auth::ResolvedAuth) -> EventStream {
@@ -1914,6 +1922,30 @@ impl Drop for BlockingCleanupProvider {
     fn drop(&mut self) {
         std::thread::sleep(Duration::from_millis(150));
         self.cleanup_finished.store(true, Ordering::SeqCst);
+    }
+}
+
+#[derive(Clone)]
+struct SessionCleanupProbe {
+    cutoffs: tokio::sync::mpsc::UnboundedSender<Option<String>>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl opi_ai::codex_resources::SessionResourceOwner for SessionCleanupProbe {
+    fn new_namespace(&self) -> Arc<dyn opi_ai::codex_resources::SessionResourceOwner> {
+        Arc::new(self.clone())
+    }
+
+    fn cleanup_session_resources(
+        &self,
+        session: Option<&str>,
+    ) -> opi_ai::codex_resources::CleanupHandle {
+        self.cutoffs.send(session.map(str::to_owned)).unwrap();
+        let release = self.release.clone();
+        opi_ai::codex_resources::CleanupHandle::from_future(async move {
+            release.notified().await;
+            Ok(Default::default())
+        })
     }
 }
 
@@ -3226,6 +3258,412 @@ async fn rpc_eof_while_running_waits_for_active_task_cleanup() {
         cleanup_finished.load(Ordering::SeqCst),
         "RPC runner returned before the active run task completed cleanup"
     );
+}
+
+#[tokio::test]
+async fn rpc_close_awaits_resources_for_the_active_session_id() {
+    for quit in [true, false] {
+        let (cutoffs, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut provider = BlockingCleanupProvider::new(Arc::new(AtomicBool::new(false)));
+        provider.session_cleanup = Some(SessionCleanupProbe {
+            cutoffs,
+            release: release.clone(),
+        });
+        let (commands, mut output, task) = blocking_cleanup_runner(provider);
+        assert_eq!(recv_rpc_line(&mut output).await["type"], "rpc_ready");
+        commands
+            .send(RpcCommand::session_info { id: None })
+            .unwrap();
+        let info = recv_response(&mut output, "session_info").await;
+        let expected = info["data"]["session_id"].as_str().unwrap();
+        assert!(!expected.is_empty());
+        commands
+            .send(RpcCommand::prompt {
+                id: None,
+                message: "wait for RPC close".into(),
+            })
+            .unwrap();
+        while recv_rpc_line(&mut output).await["type"] != "MessageStart" {}
+
+        if quit {
+            commands.send(RpcCommand::quit { id: None }).unwrap();
+            assert_eq!(recv_response(&mut output, "quit").await["success"], true);
+        }
+        drop(commands);
+        let scope = tokio::time::timeout(Duration::from_secs(2), observed.recv())
+            .await
+            .expect("RPC close reached no session resource owner");
+        assert_eq!(scope.flatten().as_deref(), Some(expected));
+        assert!(
+            std::iter::from_fn(|| output.try_recv().ok()).any(|event| event["type"] == "AgentEnd"),
+            "the cancelled turn settles before session resources are released"
+        );
+        assert!(!task.is_finished(), "RPC close awaits resource settlement");
+        release.notify_one();
+        assert_eq!(task.await.unwrap(), 0);
+        assert!(observed.recv().await.is_none(), "one cleanup cutoff");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rpc_close_waits_for_an_admitted_credential_rotation() {
+    use opi_ai::auth::AuthResolver;
+    use opi_ai::{
+        BoxAuthFuture, Credential, CredentialMutationOp, CredentialStore, MutationDecision,
+    };
+    use opi_coding_agent::credential_store::{FakeKeyringBackend, KeychainCredentialStore};
+    use opi_coding_agent::project_trust::TrustDecision;
+    use tokio::sync::{Notify, mpsc};
+
+    struct RotationResolver {
+        store: Arc<KeychainCredentialStore>,
+        operation: Mutex<Option<CredentialMutationOp>>,
+    }
+
+    impl AuthResolver for RotationResolver {
+        fn resolve(&self) -> BoxAuthFuture<'_, Result<opi_ai::ResolvedAuth, ProviderError>> {
+            let operation = self.operation.lock().unwrap().take().unwrap();
+            Box::pin(async move {
+                self.store.modify("fixture", operation).await.unwrap();
+                Err(ProviderError::Cancelled)
+            })
+        }
+    }
+
+    // Exercise quit with a persisted rotation and EOF with a settled failure.
+    for write_succeeds in [true, false] {
+        let workspace = tempfile::tempdir().unwrap();
+        let store = Arc::new(KeychainCredentialStore::new(
+            Box::new(FakeKeyringBackend::new()),
+            workspace.path().to_path_buf(),
+        ));
+        let oauth = |access: &str, refresh: &str| Credential::OAuthToken {
+            access: secrecy::SecretString::from(access),
+            refresh: secrecy::SecretString::from(refresh),
+            expires_at: None,
+            base_url: None,
+            account_id: None,
+            client_id: None,
+            enterprise_domain: None,
+            available_model_ids: None,
+            available_classifier_model_ids: None,
+            scopes: None,
+        };
+        store
+            .write("fixture", &oauth("old-access", "old-refresh"))
+            .await
+            .unwrap();
+        let (cutoffs, mut observed) = mpsc::unbounded_channel();
+        let release_resources = Arc::new(Notify::new());
+        let mut provider = BlockingCleanupProvider::new(Arc::new(AtomicBool::new(false)));
+        provider.session_cleanup = Some(SessionCleanupProbe {
+            cutoffs,
+            release: release_resources.clone(),
+        });
+        let rotation_started = Arc::new(Notify::new());
+        let finish_rotation = Arc::new(Notify::new());
+        let operation = CredentialMutationOp::Update(Box::new({
+            let rotation_started = rotation_started.clone();
+            let finish_rotation = finish_rotation.clone();
+            let rotated = oauth("rotated-access", "rotated-refresh");
+            move |_, current| {
+                Box::pin(async move {
+                    assert!(matches!(current, Some(Credential::OAuthToken { .. })));
+                    rotation_started.notify_one();
+                    finish_rotation.notified().await;
+                    if write_succeeds {
+                        Ok(MutationDecision::Write(rotated))
+                    } else {
+                        Err(opi_ai::MutationError::Operation(ProviderError::Cancelled))
+                    }
+                })
+            }
+        }));
+        crate::shared_sessions_dir();
+        let mut runner = RpcRunner::new_with_runtime_packages_and_auth(
+            Box::new(provider),
+            "mock:mock-model".into(),
+            OpiConfig::default(),
+            workspace.path().to_path_buf(),
+            false,
+            ToolSelection::Disabled,
+            None,
+            Vec::new(),
+            RuntimePackageStartup {
+                extension_registry: ExtensionRegistry::new(),
+                installed_packages: Vec::new(),
+                diagnostics: Vec::new(),
+                trust_decision: TrustDecision::Trusted,
+            },
+            None,
+            None,
+            Arc::new(RotationResolver {
+                store: store.clone(),
+                operation: Mutex::new(Some(operation)),
+            }),
+            Some(store.clone()),
+            Vec::new(),
+        )
+        .unwrap();
+        let (commands, input) = mpsc::unbounded_channel();
+        let (output, mut events) = mpsc::unbounded_channel();
+        let mut task = tokio::spawn(async move { runner.run_with_channels(input, output).await });
+        assert_eq!(recv_rpc_line(&mut events).await["type"], "rpc_ready");
+        commands
+            .send(RpcCommand::prompt {
+                id: None,
+                message: "start credential rotation".into(),
+            })
+            .unwrap();
+        assert_eq!(recv_response(&mut events, "prompt").await["success"], true);
+        rotation_started.notified().await;
+        let barrier = store.mutation_barrier();
+        assert!(!barrier.report().is_complete());
+
+        if write_succeeds {
+            commands.send(RpcCommand::quit { id: None }).unwrap();
+            assert_eq!(recv_response(&mut events, "quit").await["success"], true);
+        }
+        drop(commands);
+        let scope = observed
+            .recv()
+            .await
+            .flatten()
+            .expect("cleanup reached the session owner");
+        assert!(!scope.is_empty());
+        assert!(!task.is_finished());
+        release_resources.notify_one();
+        let early_exit = tokio::time::timeout(Duration::from_millis(50), &mut task).await;
+        finish_rotation.notify_one();
+        assert!(
+            early_exit.is_err(),
+            "RPC returned before the credential rotation settled"
+        );
+        assert_eq!(task.await.unwrap(), 0);
+        let report = barrier.report();
+        assert!(report.is_complete());
+        let Some(opi_ai::mutation::BarrierEntry::Settled(receipt)) = report.captured.last() else {
+            panic!("rotation outcome must be recorded before RPC returns");
+        };
+        assert!(matches!(
+            (&receipt.outcome, write_succeeds),
+            (opi_ai::MutationOutcome::Written { .. }, true)
+                | (opi_ai::MutationOutcome::Failed { .. }, false)
+        ));
+        let Some(Credential::OAuthToken { refresh, .. }) = store.read("fixture").await.unwrap()
+        else {
+            panic!("fixture OAuth credential should still be readable");
+        };
+        use secrecy::ExposeSecret;
+        assert_eq!(
+            refresh.expose_secret(),
+            if write_succeeds {
+                "rotated-refresh"
+            } else {
+                "old-refresh"
+            }
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rpc_forced_close_releases_the_session_adopted_during_the_run() {
+    use opi_agent::extension::{SessionShutdownEvent, SessionShutdownReason};
+    use opi_agent::session::{SessionHeader, SessionWriter};
+    use opi_coding_agent::harness::ResumeInfo;
+    use opi_coding_agent::project_trust::TrustDecision;
+
+    struct StallSessionWrite {
+        started: Arc<tokio::sync::Notify>,
+        shutdown: tokio::sync::mpsc::UnboundedSender<SessionShutdownEvent>,
+        finish_shutdown: Arc<tokio::sync::Notify>,
+    }
+
+    impl Extension for StallSessionWrite {
+        fn name(&self) -> &str {
+            "stall-session-write"
+        }
+
+        fn serialize_state_async(
+            &self,
+        ) -> Pin<
+            Box<dyn Future<Output = Result<Option<serde_json::Value>, ExtensionError>> + Send + '_>,
+        > {
+            Box::pin(async {
+                self.started.notify_one();
+                std::future::pending().await
+            })
+        }
+
+        fn on_session_shutdown(
+            &self,
+            event: &SessionShutdownEvent,
+        ) -> Pin<Box<dyn Future<Output = Result<(), ExtensionError>> + Send + '_>> {
+            self.shutdown.send(event.clone()).unwrap();
+            Box::pin(async {
+                self.finish_shutdown.notified().await;
+                Ok(())
+            })
+        }
+    }
+
+    struct ProviderWithCleanup {
+        probe: SessionCleanupProbe,
+        dispatched: tokio::sync::mpsc::UnboundedSender<String>,
+    }
+
+    impl Provider for ProviderWithCleanup {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        fn models(&self) -> &[ModelInfo] {
+            static MODELS: std::sync::LazyLock<Vec<ModelInfo>> =
+                std::sync::LazyLock::new(|| vec![rpc_model_info("mock-model", false)]);
+            &MODELS
+        }
+
+        fn session_resources(&self) -> Option<&dyn opi_ai::codex_resources::SessionResourceOwner> {
+            Some(&self.probe)
+        }
+
+        fn stream_prepared(&self, request: Request, _auth: opi_ai::ResolvedAuth) -> EventStream {
+            self.dispatched.send(request.session_id.unwrap()).unwrap();
+            Box::pin(stream::iter(
+                text_response("finished model turn").into_iter().map(Ok),
+            ))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let previous_id = "parent-with-different-runtime-input";
+    let path = dir.path().join(format!("{previous_id}.jsonl"));
+    drop(
+        SessionWriter::create(
+            &path,
+            SessionHeader::new_for_test(
+                previous_id.to_owned(),
+                "2026-06-26T00:00:00Z".to_owned(),
+                dir.path().display().to_string(),
+                None,
+            ),
+        )
+        .unwrap(),
+    );
+    let resume = ResumeInfo {
+        path,
+        session_id: previous_id.to_owned(),
+        entries: Vec::new(),
+        original_cwd: dir.path().to_path_buf(),
+        diagnostics: Vec::new(),
+        recorded_model: None,
+        recorded_thinking: None,
+    };
+    let write_started = Arc::new(tokio::sync::Notify::new());
+    let (shutdown, mut shutdowns) = tokio::sync::mpsc::unbounded_channel();
+    let finish_shutdown = Arc::new(tokio::sync::Notify::new());
+    let mut registry = ExtensionRegistry::new();
+    registry
+        .register(Box::new(StallSessionWrite {
+            started: write_started.clone(),
+            shutdown,
+            finish_shutdown: finish_shutdown.clone(),
+        }))
+        .unwrap();
+    let (cutoffs, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let (dispatched, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let provider = ProviderWithCleanup {
+        probe: SessionCleanupProbe {
+            cutoffs,
+            release: release.clone(),
+        },
+        dispatched,
+    };
+    let mut runner = RpcRunner::new_with_runtime_packages(
+        Box::new(provider),
+        "mock:mock-model".to_owned(),
+        OpiConfig::default(),
+        dir.path().to_path_buf(),
+        false,
+        ToolSelection::Disabled,
+        None,
+        Vec::new(),
+        RuntimePackageStartup {
+            extension_registry: registry,
+            installed_packages: Vec::new(),
+            diagnostics: Vec::new(),
+            trust_decision: TrustDecision::Trusted,
+        },
+        Some(resume),
+        Vec::new(),
+    )
+    .unwrap();
+    let (commands, input) = tokio::sync::mpsc::unbounded_channel();
+    let (output, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move { runner.run_with_channels(input, output).await });
+    assert_eq!(recv_rpc_line(&mut events).await["type"], "rpc_ready");
+    commands
+        .send(RpcCommand::session_info { id: None })
+        .unwrap();
+    assert_eq!(
+        recv_response(&mut events, "session_info").await["data"]["session_id"],
+        previous_id
+    );
+    commands
+        .send(RpcCommand::prompt {
+            id: None,
+            message: "adopt a bound child".into(),
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), write_started.notified())
+        .await
+        .expect("finished turn reached the extension write");
+    let dispatched_id = requests.try_recv().unwrap();
+    assert_ne!(dispatched_id, previous_id);
+    commands.send(RpcCommand::quit { id: None }).unwrap();
+    assert_eq!(recv_response(&mut events, "quit").await["success"], true);
+    drop(commands);
+
+    let event = tokio::time::timeout(Duration::from_secs(6), shutdowns.recv())
+        .await
+        .expect("forced close reaches the extension")
+        .expect("shutdown event");
+    let adopted =
+        opi_coding_agent::session_cli::resume_session(dir.path(), &dispatched_id).unwrap();
+    assert_eq!(
+        event,
+        SessionShutdownEvent::new(
+            SessionShutdownReason::Quit,
+            Some((dispatched_id.clone(), adopted.path)),
+            None,
+        )
+    );
+    assert!(
+        observed.try_recv().is_err(),
+        "extension finishes before resource release"
+    );
+    finish_shutdown.notify_one();
+    let scope = observed.recv().await;
+    assert_eq!(scope, Some(Some(dispatched_id)));
+    assert!(
+        !task.is_finished(),
+        "RPC joins the resource release after abort"
+    );
+    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+        event["type"] == "SessionPersistError"
+            && event["message"]
+                == "rpc active run did not stop before shutdown timeout; task aborted"
+    }));
+    release.notify_one();
+    assert_eq!(
+        task.await.unwrap(),
+        1,
+        "forced abort remains a runtime failure"
+    );
+    assert!(observed.recv().await.is_none(), "one cleanup cutoff");
+    assert!(shutdowns.recv().await.is_none(), "one shutdown event");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

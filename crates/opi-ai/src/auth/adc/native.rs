@@ -23,9 +23,9 @@
 //! File selection: an explicit `GOOGLE_APPLICATION_CREDENTIALS` path (scoped
 //! or ambient through [`AuthContext`](crate::auth::AuthContext)) is terminal
 //! on read/parse failure — it never falls back to another source. Without an
-//! explicit path the portable well-known file (`%APPDATA%\gcloud\...` on
-//! Windows, `$HOME/.config/gcloud/...` elsewhere) is consulted; a missing
-//! well-known file means "not configured" and performs **zero** network work
+//! explicit path the well-known file is looked up in `CLOUDSDK_CONFIG`,
+//! or in `%APPDATA%\gcloud` on Windows and `$HOME/.config/gcloud` elsewhere.
+//! A missing well-known file means "not configured" and performs **zero** network work
 //! (no metadata, BIOS, or gcloud discovery). The `external_account`
 //! federation families are owned by the sibling `external`, `subject`, and
 //! `executable` modules; `impersonated_service_account` composes its source
@@ -329,14 +329,35 @@ pub trait AdcSourceTransport: Send + Sync {
         &self,
         request: AdcSourceRequest,
     ) -> BoxAuthFuture<'_, Result<AdcSourceResponse, AdcSourceHttpError>>;
+
+    /// Send a local metadata leg. The builtin transport keeps these requests
+    /// off ambient proxies. Injected transports also receive them by default.
+    fn send_metadata(
+        &self,
+        request: AdcSourceRequest,
+    ) -> BoxAuthFuture<'_, Result<AdcSourceResponse, AdcSourceHttpError>> {
+        self.send(request)
+    }
 }
 
 /// Real HTTP transport backed by the controlled opi-ai client. Source GETs
-/// follow the pinned twenty-redirect bound; token POST exchanges refuse
-/// redirects. Cross-origin GET redirects drop sensitive headers.
+/// follow up to 20 redirects, stripping protected headers across origins.
+/// Token POSTs follow the same bound only within the original origin.
 pub struct ReqwestAdcTransport {
     client: HttpClient,
-    get_client: HttpClient,
+    token_redirects: bool,
+    proxy: Option<AdcProxy>,
+}
+
+struct AdcProxy {
+    https: HttpClient,
+    http: super::proxy::HttpCredentialTunnel,
+}
+
+pub(super) struct AdcHttpResponse {
+    status: http::StatusCode,
+    headers: http::HeaderMap,
+    body: Vec<u8>,
 }
 
 impl Default for ReqwestAdcTransport {
@@ -348,66 +369,177 @@ impl Default for ReqwestAdcTransport {
 impl ReqwestAdcTransport {
     /// Build the transport with source-qualified defaults.
     pub fn new() -> Self {
-        Self {
-            client: HttpClientBuilder::new()
-                .redirects(RedirectPolicy::None)
-                .build()
-                .expect("source transport construction should not fail with valid defaults"),
-            get_client: HttpClientBuilder::new()
-                .redirects(RedirectPolicy::Limited(20))
-                .build()
-                .expect("source transport construction should not fail with valid defaults"),
-        }
+        Self::build(HttpClientBuilder::new(), true)
+            .expect("source transport construction should not fail with valid defaults")
     }
 
     /// Build a source transport with an explicit TLS configuration
-    /// (certificate-source mTLS: the identity rides only the STS exchange).
+    /// (certificate-source mTLS: the identity rides only the pinned STS
+    /// exchange, with token redirects disabled).
     pub fn with_tls(
         options: crate::tls::TlsOptions,
     ) -> Result<Self, crate::http::HttpClientBuildError> {
-        Ok(Self {
-            client: HttpClientBuilder::new()
+        Self::build(HttpClientBuilder::new().tls(options), false)
+    }
+
+    #[cfg(feature = "builtins")]
+    pub(crate) fn with_proxy(proxy: url::Url) -> Result<Self, AdcSourceHttpError> {
+        Self::with_source_roots(crate::tls::TlsOptions::new(), Some(proxy))
+    }
+
+    /// Extend trust for this ADC transport with the given PEM CA certificates.
+    ///
+    /// An optional HTTP or HTTPS proxy tunnels remote credential requests.
+    /// Metadata goes direct. Token redirects stay within the original origin.
+    /// The model client has its own trust and identity settings.
+    pub fn with_extra_roots_pem(
+        pem: &[u8],
+        proxy: Option<&str>,
+    ) -> Result<Self, AdcSourceHttpError> {
+        let tls = crate::tls::TlsOptions::new()
+            .with_extra_roots_pem(pem)
+            .map_err(|_| AdcSourceHttpError::Network)?;
+        let proxy = proxy
+            .map(url::Url::parse)
+            .transpose()
+            .map_err(|_| AdcSourceHttpError::Network)?;
+        Self::with_source_roots(tls, proxy)
+    }
+
+    fn with_source_roots(
+        tls: crate::tls::TlsOptions,
+        proxy: Option<url::Url>,
+    ) -> Result<Self, AdcSourceHttpError> {
+        let mut transport = Self::build(HttpClientBuilder::new().tls(tls.clone()), true)
+            .map_err(|_| AdcSourceHttpError::Network)?;
+        if let Some(proxy) = proxy {
+            if !matches!(proxy.scheme(), "http" | "https") || !proxy.has_host() {
+                return Err(AdcSourceHttpError::Network);
+            }
+            let https = HttpClientBuilder::new()
+                .tls(tls.clone())
                 .redirects(RedirectPolicy::None)
-                .tls(options.clone())
-                .build()?,
-            get_client: HttpClientBuilder::new()
-                .redirects(RedirectPolicy::Limited(20))
-                .tls(options)
-                .build()?,
+                .proxy(crate::http::ProxyConfig {
+                    url: Some(proxy.to_string()),
+                    no_proxy: None,
+                })
+                .build()
+                .map_err(|_| AdcSourceHttpError::Network)?;
+            transport.proxy = Some(AdcProxy {
+                https,
+                http: super::proxy::HttpCredentialTunnel::new(proxy, tls)?,
+            });
+        }
+        Ok(transport)
+    }
+
+    fn build(
+        builder: HttpClientBuilder,
+        token_redirects: bool,
+    ) -> Result<Self, crate::http::HttpClientBuildError> {
+        Ok(Self {
+            client: builder.redirects(RedirectPolicy::None).build()?,
+            token_redirects,
+            proxy: None,
         })
     }
-}
 
-impl AdcSourceTransport for ReqwestAdcTransport {
-    fn send(
+    async fn send_once(
         &self,
-        request: AdcSourceRequest,
-    ) -> BoxAuthFuture<'_, Result<AdcSourceResponse, AdcSourceHttpError>> {
-        Box::pin(async move {
-            let method = reqwest::Method::from_bytes(request.method.as_bytes())
-                .expect("ADC source methods are valid HTTP methods");
-            let client = if method == reqwest::Method::GET {
-                &self.get_client
+        method: http::Method,
+        url: &url::Url,
+        request: &AdcSourceRequest,
+        metadata: bool,
+    ) -> Result<AdcHttpResponse, AdcSourceHttpError> {
+        let proxy = self.proxy.as_ref().filter(|_| !metadata);
+        let client = proxy
+            .filter(|_| url.scheme() == "https")
+            .map_or(&self.client, |proxy| &proxy.https);
+        let mut builder = client.client().request(method, url.clone());
+        for (name, value) in &request.headers {
+            builder = builder.header(name, value);
+        }
+        if let Some(body) = request.body.as_deref() {
+            builder = builder.body(body.to_owned());
+        }
+        if let Some(proxy) = proxy.filter(|_| url.scheme() == "http") {
+            let request = builder
+                .build()
+                .and_then(TryInto::try_into)
+                .map_err(map_reqwest_error)?;
+            proxy.http.send(request).await
+        } else {
+            read_response(builder.send().await.map_err(map_reqwest_error)?).await
+        }
+    }
+
+    async fn exchange(
+        &self,
+        mut request: AdcSourceRequest,
+        metadata: bool,
+    ) -> Result<AdcSourceResponse, AdcSourceHttpError> {
+        let mut method = reqwest::Method::from_bytes(request.method.as_bytes())
+            .map_err(|_| AdcSourceHttpError::Network)?;
+        let mut url = url::Url::parse(&request.url).map_err(|_| AdcSourceHttpError::Network)?;
+        let subject_get = method == reqwest::Method::GET;
+        let redirect_limit =
+            if subject_get || (self.token_redirects && method == reqwest::Method::POST) {
+                20
             } else {
-                &self.client
+                0
             };
-            let mut builder = client.client().request(method, &request.url);
-            for (name, value) in &request.headers {
-                builder = builder.header(name, value);
-            }
-            if let Some(timeout) = request.timeout {
-                builder = builder.timeout(timeout);
-            }
-            if let Some(body) = request.body.as_deref() {
-                builder = builder.body(body.to_owned());
-            }
-            let response = builder.send().await.map_err(map_reqwest_error)?;
-            let status = response.status().as_u16();
-            if response.status().is_redirection() {
-                return Err(AdcSourceHttpError::Redirect);
+        for hop in 0..=redirect_limit {
+            let metadata = metadata || is_metadata_url(&url);
+            let response = self
+                .send_once(method.clone(), &url, &request, metadata)
+                .await?;
+            let status = response.status.as_u16();
+            if response.status.is_redirection() {
+                if metadata
+                    || hop == redirect_limit
+                    || !matches!(status, 301 | 302 | 303 | 307 | 308)
+                {
+                    return Err(AdcSourceHttpError::Redirect);
+                }
+                let target = response
+                    .headers
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|location| url.join(location).ok())
+                    .filter(|target| {
+                        matches!(target.scheme(), "http" | "https")
+                            && target.username().is_empty()
+                            && target.password().is_none()
+                    })
+                    .ok_or(AdcSourceHttpError::Redirect)?;
+                if target.origin() != url.origin() {
+                    if !subject_get {
+                        return Err(AdcSourceHttpError::Redirect);
+                    }
+                    request.headers.retain(|(name, _)| {
+                        ![
+                            "authorization",
+                            "cookie",
+                            "cookie2",
+                            "proxy-authorization",
+                            "www-authenticate",
+                        ]
+                        .iter()
+                        .any(|protected| name.eq_ignore_ascii_case(protected))
+                    });
+                }
+                if method == reqwest::Method::POST && matches!(status, 301..=303) {
+                    method = reqwest::Method::GET;
+                    request.body = None;
+                    request
+                        .headers
+                        .retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
+                }
+                url = target;
+                continue;
             }
             let headers = response
-                .headers()
+                .headers
                 .iter()
                 .map(|(name, value)| {
                     (
@@ -416,13 +548,75 @@ impl AdcSourceTransport for ReqwestAdcTransport {
                     )
                 })
                 .collect();
-            let body = response.bytes().await.map_err(map_reqwest_error)?.to_vec();
-            Ok(AdcSourceResponse {
+            return Ok(AdcSourceResponse {
                 status,
                 headers,
-                body,
-            })
+                body: response.body,
+            });
+        }
+        unreachable!("the last redirect is refused at the hop limit")
+    }
+
+    fn send_with_deadline(
+        &self,
+        request: AdcSourceRequest,
+        metadata: bool,
+    ) -> BoxAuthFuture<'_, Result<AdcSourceResponse, AdcSourceHttpError>> {
+        let timeout = request.timeout;
+        Box::pin(async move {
+            let exchange = self.exchange(request, metadata);
+            match timeout {
+                Some(timeout) => tokio::time::timeout(timeout, exchange)
+                    .await
+                    .map_err(|_| AdcSourceHttpError::Timeout)?,
+                None => exchange.await,
+            }
         })
+    }
+}
+
+pub(super) async fn read_response(
+    response: reqwest::Response,
+) -> Result<AdcHttpResponse, AdcSourceHttpError> {
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = if status.is_redirection() {
+        Vec::new()
+    } else {
+        response.bytes().await.map_err(map_reqwest_error)?.to_vec()
+    };
+    Ok(AdcHttpResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+pub(crate) fn is_metadata_url(target: &url::Url) -> bool {
+    match target.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_link_local(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_unicast_link_local()
+                || ip == std::net::Ipv6Addr::from([0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254])
+        }
+        Some(url::Host::Domain(host)) => host.trim_end_matches('.') == "metadata.google.internal",
+        None => false,
+    }
+}
+
+impl AdcSourceTransport for ReqwestAdcTransport {
+    fn send(
+        &self,
+        request: AdcSourceRequest,
+    ) -> BoxAuthFuture<'_, Result<AdcSourceResponse, AdcSourceHttpError>> {
+        self.send_with_deadline(request, false)
+    }
+
+    fn send_metadata(
+        &self,
+        request: AdcSourceRequest,
+    ) -> BoxAuthFuture<'_, Result<AdcSourceResponse, AdcSourceHttpError>> {
+        self.send_with_deadline(request, true)
     }
 }
 
@@ -484,9 +678,9 @@ impl AdcClock for FixedAdcClock {
 /// selection that may consult the ambient context.
 #[derive(Debug, Clone)]
 pub enum AdcAuthSelection {
-    /// `GOOGLE_APPLICATION_CREDENTIALS` (scoped, else ambient) → portable
-    /// well-known file → not configured. Missing sources never trigger
-    /// metadata or gcloud discovery.
+    /// `GOOGLE_APPLICATION_CREDENTIALS` (scoped, else ambient) → well-known
+    /// file (`CLOUDSDK_CONFIG` or the platform default) → not configured.
+    /// Missing sources never trigger metadata or gcloud discovery.
     Auto,
     /// An explicitly selected credentials file. Read/parse failures are
     /// terminal for this resolution.
@@ -680,22 +874,20 @@ fn parse_adc_json(json: &serde_json::Value) -> Result<AdcFamily, AdcResolutionEr
     }
 }
 
+const ADC_FILE_NAME: &str = "application_default_credentials.json";
+
 /// Compute the portable well-known ADC file for one platform layout.
 fn well_known_for(appdata: Option<&str>, home: Option<&str>, windows: bool) -> Option<PathBuf> {
     if windows {
         let appdata = appdata?;
-        Some(
-            Path::new(appdata)
-                .join("gcloud")
-                .join("application_default_credentials.json"),
-        )
+        Some(Path::new(appdata).join("gcloud").join(ADC_FILE_NAME))
     } else {
         let home = home?;
         Some(
             Path::new(home)
                 .join(".config")
                 .join("gcloud")
-                .join("application_default_credentials.json"),
+                .join(ADC_FILE_NAME),
         )
     }
 }
@@ -707,14 +899,16 @@ pub fn well_known_adc_file(appdata: Option<&str>, home: Option<&str>) -> Option<
     well_known_for(appdata, home, cfg!(windows))
 }
 
-async fn ambient_env(
-    ambient: &dyn AuthContext,
-    name: &str,
-) -> Result<Option<String>, AdcResolutionError> {
-    match ambient.env(name) {
-        Ok(value) => Ok(value),
-        Err(_) => Ok(None),
+fn configured_adc_file(
+    env: impl Fn(&str) -> Result<Option<String>, AdcResolutionError>,
+) -> Result<Option<PathBuf>, AdcResolutionError> {
+    if let Some(dir) = env("CLOUDSDK_CONFIG")?.filter(|dir| !dir.is_empty()) {
+        return Ok(Some(PathBuf::from(dir).join(ADC_FILE_NAME)));
     }
+    Ok(well_known_adc_file(
+        env("APPDATA")?.as_deref(),
+        env("HOME")?.as_deref(),
+    ))
 }
 
 async fn read_credentials_file(path: &Path) -> Result<AdcFamily, AdcResolutionError> {
@@ -764,8 +958,8 @@ pub(crate) const TOKEN_BUDGET: GaxiosBudget = GaxiosBudget {
 /// Send one ADC source request under the fixed Gaxios retry configuration.
 /// Timeouts are terminal single-send failures (the measured corpus pins one
 /// send on timeout; no budget is derived from the no-response count).
-pub(crate) async fn send_with_gaxios_retry(
-    transport: &dyn AdcSourceTransport,
+pub(crate) async fn send_with_gaxios_retry<'a>(
+    send: impl Fn(AdcSourceRequest) -> BoxAuthFuture<'a, Result<AdcSourceResponse, AdcSourceHttpError>>,
     request: AdcSourceRequest,
     budget: &GaxiosBudget,
 ) -> Result<(AdcSourceResponse, usize), AdcResolutionError> {
@@ -773,7 +967,7 @@ pub(crate) async fn send_with_gaxios_retry(
     let mut retry_attempt = 0usize;
     loop {
         sends += 1;
-        match transport.send(request.clone()).await {
+        match send(request.clone()).await {
             Err(AdcSourceHttpError::Timeout) => {
                 return Err(AdcResolutionError::ExchangeTimeout { attempts: sends });
             }
@@ -969,7 +1163,7 @@ async fn exchange_family(
                 ("assertion", assertion),
             ]);
             let (response, sends) = send_with_gaxios_retry(
-                transport,
+                |request| transport.send(request),
                 post_form(endpoint, Vec::new(), body),
                 &TOKEN_BUDGET,
             )
@@ -1009,7 +1203,7 @@ async fn exchange_family(
                 ),
             ]);
             let (response, sends) = send_with_gaxios_retry(
-                transport,
+                |request| transport.send(request),
                 post_form(endpoint, Vec::new(), body),
                 &TOKEN_BUDGET,
             )
@@ -1069,7 +1263,7 @@ async fn exchange_family(
                 ),
             ]);
             let (response, sends) = send_with_gaxios_retry(
-                transport,
+                |request| transport.send(request),
                 post_form(&endpoint, headers, body),
                 &TOKEN_BUDGET,
             )
@@ -1246,21 +1440,17 @@ pub async fn resolve_adc_native_with_refresh(
             Ok(Some(token))
         }
         AdcAuthSelection::Auto => {
+            let env = |name: &str| Ok(input.ambient.env(name).ok().flatten());
             // Explicit environment path (scoped first, then ambient); a
             // present-but-invalid file is terminal.
             let explicit = match input.scoped.google_application_credentials.as_deref() {
                 Some(path) => Some(path.to_owned()),
-                None => ambient_env(input.ambient, "GOOGLE_APPLICATION_CREDENTIALS").await?,
+                None => env("GOOGLE_APPLICATION_CREDENTIALS")?,
             };
             let path = match explicit {
                 Some(path) => PathBuf::from(path),
                 None => {
-                    // Portable well-known file; absence = not configured
-                    // (zero network work, no discovery).
-                    let appdata = ambient_env(input.ambient, "APPDATA").await?;
-                    let home = ambient_env(input.ambient, "HOME").await?;
-                    let Some(candidate) = well_known_adc_file(appdata.as_deref(), home.as_deref())
-                    else {
+                    let Some(candidate) = configured_adc_file(env)? else {
                         return Ok(None);
                     };
                     match input.ambient.file_exists(&candidate.to_string_lossy()) {
@@ -1305,6 +1495,7 @@ pub struct AdcNativeOwner {
     impersonation_endpoint: Option<String>,
     universe_domain: Option<String>,
     scopes: Vec<String>,
+    reuse_access: bool,
     cache: Arc<AdcTokenCache>,
     state: Arc<Mutex<AdcOwnerState>>,
     queue: Arc<crate::mutation::MutationQueue>,
@@ -1365,6 +1556,7 @@ impl AdcNativeOwner {
             impersonation_endpoint: None,
             universe_domain: None,
             scopes: Vec::new(),
+            reuse_access: true,
             cache: Arc::new(AdcTokenCache::new()),
             state: Arc::new(Mutex::new(AdcOwnerState::default())),
             queue: Arc::new(crate::mutation::MutationQueue::new()),
@@ -1375,6 +1567,12 @@ impl AdcNativeOwner {
     /// Replace ambient source access without consulting the real environment.
     pub fn with_ambient(mut self, ambient: Arc<dyn AuthContext>) -> Self {
         self.ambient = ambient;
+        self
+    }
+
+    #[cfg(feature = "builtins")]
+    pub(crate) fn without_access_reuse(mut self) -> Self {
+        self.reuse_access = false;
         self
     }
     /// Set the source-scoped environment.
@@ -1417,7 +1615,7 @@ impl AdcNativeOwner {
     /// metadata or token endpoint is contacted. Explicit direct metadata is
     /// configured by selection, without claiming that the service is healthy.
     pub fn check_configured(&self) -> Result<bool, AdcResolutionError> {
-        let env = |name| {
+        let env = |name: &str| {
             self.ambient
                 .env(name)
                 .map_err(|_| AdcResolutionError::ContextUnavailable)
@@ -1431,9 +1629,7 @@ impl AdcNativeOwner {
             } {
                 Some(path) => PathBuf::from(path),
                 None => {
-                    let Some(path) =
-                        well_known_adc_file(env("APPDATA")?.as_deref(), env("HOME")?.as_deref())
-                    else {
+                    let Some(path) = configured_adc_file(env)? else {
                         return Ok(false);
                     };
                     path
@@ -1450,7 +1646,7 @@ impl AdcNativeOwner {
             let state = self.state.lock().expect("owner state lock");
             (state.generation, state.completed)
         };
-        let env = |name| {
+        let env = |name: &str| {
             self.ambient
                 .env(name)
                 .map_err(|_| AdcResolutionError::ContextUnavailable)
@@ -1465,8 +1661,7 @@ impl AdcNativeOwner {
                 Some(path) => Some(PathBuf::from(path)),
                 None => {
                     let candidate =
-                        well_known_adc_file(env("APPDATA")?.as_deref(), env("HOME")?.as_deref())
-                            .ok_or(AdcResolutionError::NotConfigured)?;
+                        configured_adc_file(env)?.ok_or(AdcResolutionError::NotConfigured)?;
                     if !self
                         .ambient
                         .file_exists(&candidate.to_string_lossy())
@@ -1559,6 +1754,7 @@ impl AdcNativeOwner {
                 snapshot.key,
                 self.clock.now(),
                 snapshot.observed,
+                self.reuse_access,
                 || async {
                     let refresh = self
                         .state
@@ -1736,6 +1932,19 @@ mod tests {
             PathBuf::from("/home/u/.config/gcloud/application_default_credentials.json")
         );
         assert!(well_known_for(Some("appdata"), None, false).is_none());
+    }
+
+    #[test]
+    fn cloudsdk_config_uses_the_config_directory_without_probing_home() {
+        let path = configured_adc_file(|name| {
+            assert_eq!(name, "CLOUDSDK_CONFIG");
+            Ok(Some("fixture-config".into()))
+        })
+        .unwrap();
+        assert_eq!(
+            path,
+            Some(PathBuf::from("fixture-config").join(ADC_FILE_NAME))
+        );
     }
 
     #[test]

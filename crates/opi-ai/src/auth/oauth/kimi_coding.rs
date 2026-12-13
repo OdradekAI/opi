@@ -200,10 +200,13 @@ impl KimiCodingOAuthProvider {
     /// Fully injected construction. Trailing slashes on the host are trimmed
     /// (pi `getOauthHost`).
     pub fn new_with_oauth_host(oauth_host: impl Into<String>) -> Self {
-        Self {
-            oauth_host: oauth_host.into().trim_end_matches('/').to_owned(),
-            client: reqwest::Client::new(),
-        }
+        Self::with_http_client(reqwest::Client::new()).with_oauth_host(oauth_host)
+    }
+
+    /// Override the OAuth host while keeping the configured HTTP client.
+    pub fn with_oauth_host(mut self, oauth_host: impl Into<String>) -> Self {
+        self.oauth_host = oauth_host.into().trim_end_matches('/').to_owned();
+        self
     }
 
     fn device_authorization_url(&self) -> String {
@@ -367,6 +370,7 @@ impl KimiCodingOAuthProvider {
                     scopes: cred.scopes.clone(),
                     enterprise_domain: cred.enterprise_domain.clone(),
                     available_model_ids: cred.available_model_ids.clone(),
+                    available_classifier_model_ids: cred.available_classifier_model_ids.clone(),
                 })
             }
             Ok(_) => unreachable!("parse_strict_triple only completes"),
@@ -493,6 +497,7 @@ impl OAuthProvider for KimiCodingOAuthProvider {
                             scopes: None,
                             enterprise_domain: None,
                             available_model_ids: None,
+                            available_classifier_model_ids: None,
                         });
                     }
                     Ok(KimiPoll::Pending) => {}

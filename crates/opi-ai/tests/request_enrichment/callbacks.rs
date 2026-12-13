@@ -52,6 +52,122 @@ async fn payload_wire_fixture(
     (server, models, record, request)
 }
 
+#[tokio::test]
+async fn responses_option_transform_freezes_across_acquisition_retry() {
+    use opi_ai::auth::{AuthEnv, AuthResolver, BoxAuthFuture, ResolvedAuth, ResolvedChatAuth};
+    use opi_ai::providers::openai_responses::OpenAiResponsesProvider;
+    use opi_ai::retry::AcquisitionPolicy;
+    use opi_ai::stream::ChatStream;
+
+    #[derive(Default)]
+    struct RetryResolver(AtomicUsize);
+
+    impl AuthResolver for RetryResolver {
+        fn resolve(&self) -> BoxAuthFuture<'_, Result<ResolvedAuth, ProviderError>> {
+            Box::pin(async { Ok(opi_ai::test_support::resolved_bearer_auth()) })
+        }
+
+        fn resolve_scoped_chat<'a>(
+            &'a self,
+            _: Option<&'a ModelInfo>,
+            _: &'a AuthEnv,
+        ) -> BoxAuthFuture<'a, Result<ResolvedChatAuth, ProviderError>> {
+            Box::pin(async {
+                let number = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(ResolvedChatAuth::new(
+                    self.resolve().await?,
+                    vec![("x-resolver-attempt".into(), Some(number.to_string()))],
+                ))
+            })
+        }
+    }
+
+    let (server, mut models, record, mut request) = payload_wire_fixture(true).await;
+    let resolver = Arc::new(RetryResolver::default());
+    models
+        .register_route(
+            Box::new(OpenAiResponsesProvider::new(Some(server.uri()))),
+            resolver.clone(),
+            opi_ai::AuthProvenanceSource::Static,
+            Default::default(),
+        )
+        .unwrap();
+    server.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after-ms", "1"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[]}}\n\n",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let spec = format!("{}:{}", record.provider_id(), record.model_id());
+    request.model = spec.clone();
+    request
+        .extra_headers
+        .push(("X-Legacy".into(), "legacy-value".into()));
+    request
+        .extra_headers
+        .push(("X-Amz-Request-Tag".into(), "retained-value".into()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    request.callbacks = RequestCallbacks::new()
+        .with_chat_headers(vec![("x-legacy".into(), None)])
+        .with_chat_header_transform(move |mut options| {
+            let counted = Arc::clone(&counted);
+            async move {
+                assert_eq!(
+                    options,
+                    [
+                        ("x-resolver-attempt".into(), Some("1".into())),
+                        ("x-legacy".into(), None),
+                    ]
+                );
+                let number = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                options.push(("x-transform".into(), Some(number.to_string())));
+                Ok(options)
+            }
+        });
+
+    let mut policy = AcquisitionPolicy::with_max_retries(1);
+    policy.jitter_seed = Some(0);
+    let call = models
+        .prepare_call_with_policy(&spec, request, policy)
+        .await
+        .unwrap();
+    let first = ChatStream::new(call.start_attempt().unwrap())
+        .result()
+        .await
+        .unwrap_err();
+    assert!(matches!(first.cause(), ProviderError::RateLimited { .. }));
+    let admission = call
+        .retry_admission()
+        .expect("one admitted acquisition retry");
+    tokio::time::sleep(std::time::Duration::from_millis(admission.delay_ms.max(1))).await;
+    ChatStream::new(call.start_attempt().unwrap())
+        .result()
+        .await
+        .unwrap();
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 1);
+    let sends = server.received_requests().await.unwrap();
+    assert_eq!(sends.len(), 2);
+    for request in sends {
+        assert!(!request.headers.contains_key("x-legacy"));
+        assert_eq!(request.headers["x-resolver-attempt"], "1");
+        assert_eq!(request.headers["x-transform"], "1");
+        assert_eq!(request.headers["x-amz-request-tag"], "retained-value");
+    }
+    server.verify().await;
+}
+
 async fn assert_invalid_payload_wire_shapes(
     responses: bool,
     cases: Vec<(&str, serde_json::Value)>,

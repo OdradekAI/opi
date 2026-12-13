@@ -3,7 +3,7 @@
 use super::*;
 
 /// The exact canonical builtin provider set, sorted (pi `builtinProviders`).
-const ALL_42_CANONICAL: [&str; 42] = [
+const CANONICAL_PROVIDERS: [&str; 43] = [
     "amazon-bedrock",
     "ant-ling",
     "anthropic",
@@ -35,6 +35,7 @@ const ALL_42_CANONICAL: [&str; 42] = [
     "qwen-token-plan",
     "qwen-token-plan-cn",
     "qwen-token-plan-individual",
+    "qwen-token-plan-individual-cn",
     "radius",
     "together",
     "typesafe",
@@ -49,11 +50,10 @@ const ALL_42_CANONICAL: [&str; 42] = [
 ];
 
 #[test]
-fn builtin_profiles_cover_exactly_the_42_canonical_providers() {
+fn builtin_profiles_cover_exactly_the_published_providers() {
     let profiles = builtin_provider_profiles();
-    assert_eq!(profiles.len(), 42, "the pinned capability inventory count");
     let ids: Vec<&str> = profiles.iter().map(|profile| profile.id).collect();
-    assert_eq!(ids, ALL_42_CANONICAL.to_vec(), "table is sorted canonical");
+    assert_eq!(ids, CANONICAL_PROVIDERS, "table is sorted canonical");
     // No permanent legacy aliases.
     for legacy in ["gemini", "vertex", "bedrock", "openai-responses"] {
         assert!(builtin_profile(legacy).is_none(), "{legacy} must not exist");
@@ -274,7 +274,7 @@ fn builtin_construction_and_static_selection_need_no_runtime_or_source_reads() {
         &BuiltinOverrides::default(),
     )
     .unwrap();
-    assert_eq!(report.registered.len(), 41);
+    assert_eq!(report.registered.len(), CANONICAL_PROVIDERS.len() - 1);
     let model = models
         .get_model("groq", &first_catalog_chat_model("groq"))
         .unwrap();

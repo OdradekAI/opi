@@ -19,6 +19,9 @@ async fn images_first_choice_orders_text_then_data_url_images() {
                             { "image_url": "https://example.com/not-a-data-url.png" },
                             { "image_url": { "url": "data:image/jpeg;base64,R0lG" } },
                             { "image_url": "data:broken-no-base64-marker" },
+                            { "image_url": "data:image/png;extra=x;base64,QUJD" },
+                            { "image_url": "data:image/png;base64,QU\nJD" },
+                            { "image_url": "data:image/png;base64,QUJD\u{2028}" },
                             { "image_url": { } }
                         ]
                     },
@@ -245,6 +248,73 @@ async fn images_zero_choices_is_success() {
     assert_eq!(result.stop_reason, ImagesStopReason::Stop);
     assert!(result.output.is_empty());
     assert_eq!(result.response_id.as_deref(), Some("gen-none"));
+}
+
+#[tokio::test]
+async fn images_missing_choices_keeps_billed_response_facts() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "gen-billed",
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let record = image_record(server.uri(), vec![ImageOutputModality::Image]);
+    let result = image_models(&record)
+        .generate_images(record, ImagesContext::default(), images_call())
+        .await;
+    assert_eq!(result.stop_reason, ImagesStopReason::Error);
+    assert!(matches!(result.error, Some(ProviderError::StreamError(_))));
+    assert_eq!(result.response_id.as_deref(), Some("gen-billed"));
+    assert_eq!(result.usage.unwrap().total_tokens, Some(7));
+    assert!(result.cost.is_some());
+    assert!(result.output.is_empty());
+}
+
+#[tokio::test]
+async fn images_malformed_image_list_keeps_decoded_prefix() {
+    use serde_json::json;
+
+    let first = json!({ "image_url": "data:image/png;base64,QUJD" });
+    for (images, includes_first_image) in [
+        (first.clone(), false),
+        (json!([first, null, first]), true),
+        (json!([first, {"image_url": {"url": 123}}, first]), true),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "gen-partial-images",
+                "usage": { "prompt_tokens": 5, "completion_tokens": 2 },
+                "choices": [{ "message": { "content": "Done", "images": images } }],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let record = image_record(server.uri(), vec![ImageOutputModality::Image]);
+        let result = image_models(&record)
+            .generate_images(record, ImagesContext::default(), images_call())
+            .await;
+        assert_eq!(result.stop_reason, ImagesStopReason::Error);
+        assert!(matches!(result.error, Some(ProviderError::StreamError(_))));
+        assert_eq!(result.response_id.as_deref(), Some("gen-partial-images"));
+        assert_eq!(result.usage.unwrap().total_tokens, Some(7));
+        assert!(result.cost.is_some());
+        let mut expected = vec![ImagesOutput::Text {
+            text: "Done".into(),
+        }];
+        if includes_first_image {
+            expected.push(ImagesOutput::Image {
+                mime_type: "image/png".into(),
+                data: "QUJD".into(),
+            });
+        }
+        assert_eq!(result.output, expected);
+    }
 }
 
 #[tokio::test]

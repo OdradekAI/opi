@@ -48,10 +48,12 @@ impl AuthContext for AmbientAuthContext {
     }
 
     fn env(&self, name: &str) -> Result<Option<String>, AuthContextError> {
+        Ok(self.env_raw(name)?.filter(|value| !value.trim().is_empty()))
+    }
+
+    fn env_raw(&self, name: &str) -> Result<Option<String>, AuthContextError> {
         match std::env::var(name) {
-            Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
-            // Unset or set-but-empty: not configured, never an error.
-            Ok(_) => Ok(None),
+            Ok(value) => Ok(Some(value)),
             Err(std::env::VarError::NotPresent) => Ok(None),
             Err(std::env::VarError::NotUnicode(_)) => Err(AuthContextError::EnvNotUnicode {
                 name: name.to_owned(),

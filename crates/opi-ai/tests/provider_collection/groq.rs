@@ -1,4 +1,4 @@
-//! Groq's fixed Pi 1.5 catalog and OpenAI Completions dispatch.
+//! Groq's fixed Pi 1.6.1 catalog and OpenAI Completions dispatch.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -16,13 +16,10 @@ use wiremock::{
 
 const PROVIDER: &str = "groq";
 const FIXTURE_KEY: &str = "fixture-groq-key";
-const PUBLISHED_IDS: [&str; 7] = [
-    "llama-3.1-8b-instant",
-    "llama-3.3-70b-versatile",
+const PUBLISHED_IDS: [&str; 4] = [
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
     "openai/gpt-oss-safeguard-20b",
-    "qwen/qwen3.6-27b",
     "qwen/qwen3.8-27b",
 ];
 

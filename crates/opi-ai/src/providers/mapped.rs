@@ -172,6 +172,15 @@ impl Provider for ApiMappedProvider {
         &self.models
     }
 
+    fn session_resources(&self) -> Option<&dyn crate::codex_resources::SessionResourceOwner> {
+        if self.routes.len() != 1 {
+            return None;
+        }
+        // A single wire owns the whole namespace. Keep its logical-call lease
+        // at Models so dropping the producer cannot cancel a queued terminal.
+        self.routes.first_key_value()?.1.session_resources()
+    }
+
     fn stream_prepared(&self, request: Request, auth: crate::auth::ResolvedAuth) -> EventStream {
         let Some(model_id) = self.model_id(&request.model) else {
             let provider_id = self.id.clone();

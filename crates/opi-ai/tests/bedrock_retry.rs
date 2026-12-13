@@ -4,22 +4,27 @@
 //! Bedrock request serialization and lifecycle fixtures remain in
 //! `bedrock_fixtures`; this target only shares the public provider contract.
 
+#[path = "bedrock_retry/strict_sessions.rs"]
+mod strict_sessions;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::StreamExt;
-use opi_ai::Models;
-use opi_ai::api::bedrock::{event_stream, map_bedrock_status};
+use opi_ai::api::bedrock::{
+    BedrockConverseStreamChatApi, BedrockOptions, event_stream, map_bedrock_status,
+};
 use opi_ai::auth::aws::sigv4::AwsCredentials;
 use opi_ai::auth::{
     AuthFallback, AuthProvenance, AuthProvenanceSource, AuthResolver, ResolvedAuth,
 };
 use opi_ai::credential::BoxAuthFuture;
 use opi_ai::http::HttpClient;
-use opi_ai::message::{InputContent, Message, UserMessage};
+use opi_ai::message::{AssistantContent, InputContent, Message, UserMessage};
 use opi_ai::provider::{CacheRetention, Provider, ProviderError, ProviderErrorCategory, Request};
 use opi_ai::providers::bedrock::BedrockProvider;
 use opi_ai::stream::StopReason;
+use opi_ai::{ChatApiHandle, ChatCall, ChatModelRecord, Models, SimpleOptions};
 use secrecy::SecretString;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -177,23 +182,239 @@ async fn mount_failures(
 
 async fn mount_success(server: &MockServer) {
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(
-            build_bedrock_stream(&[
-                ("messageStart", r#"{"role":"assistant"}"#),
-                (
-                    "contentBlockDelta",
-                    r#"{"delta":{"text":"ok"},"contentBlockIndex":0}"#,
-                ),
-                ("messageStop", r#"{"stopReason":"end_turn"}"#),
-                (
-                    "metadata",
-                    r#"{"usage":{"inputTokens":1,"outputTokens":1}}"#,
-                ),
-            ]),
-            "application/vnd.amazon.eventstream",
-        ))
+        .respond_with(success_response())
         .mount(server)
         .await;
+}
+
+fn success_response() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(
+        build_bedrock_stream(&[
+            ("messageStart", r#"{"role":"assistant"}"#),
+            (
+                "contentBlockDelta",
+                r#"{"delta":{"text":"ok"},"contentBlockIndex":0}"#,
+            ),
+            ("messageStop", r#"{"stopReason":"end_turn"}"#),
+            (
+                "metadata",
+                r#"{"usage":{"inputTokens":1,"outputTokens":1}}"#,
+            ),
+        ]),
+        "application/vnd.amazon.eventstream",
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RegisteredEntry {
+    Direct,
+    Native,
+    Simple,
+}
+
+impl RegisteredEntry {
+    const ALL: [Self; 3] = [Self::Direct, Self::Native, Self::Simple];
+
+    fn stream(
+        self,
+        models: &Models,
+        record: ChatModelRecord,
+        handle: &ChatApiHandle<BedrockOptions>,
+        request: Request,
+    ) -> ChatCall {
+        match self {
+            Self::Direct => models.stream_direct(
+                record,
+                request,
+                handle.options(BedrockOptions::default()),
+                prepared_aws_auth(1),
+            ),
+            Self::Native => {
+                models.stream(record, request, handle.options(BedrockOptions::default()))
+            }
+            Self::Simple => models.stream_simple(record, request, SimpleOptions::default()),
+        }
+    }
+}
+
+fn registered_collection(
+    provider: BedrockProvider,
+) -> (
+    Models,
+    ChatModelRecord,
+    ChatApiHandle<BedrockOptions>,
+    Arc<AtomicUsize>,
+) {
+    let model = provider
+        .models()
+        .iter()
+        .find(|model| SPEC.split_once(':').unwrap().1 == model.id)
+        .unwrap()
+        .clone();
+    let mut models = Models::new();
+    let resolutions = Arc::new(AtomicUsize::new(0));
+    let handle = models
+        .register_chat_api(
+            Arc::new(BedrockConverseStreamChatApi::new(Arc::new(provider), model.clone()).unwrap()),
+            Arc::new(CountingBedrockResolver {
+                resolutions: resolutions.clone(),
+            }),
+            opi_ai::AuthProvenanceSource::Static,
+        )
+        .unwrap();
+    (
+        models,
+        ChatModelRecord::new("bedrock", model),
+        handle,
+        resolutions,
+    )
+}
+
+async fn registered_entry_retries_acquisition(entry: RegisteredEntry) {
+    let peer = MockServer::start().await;
+    mount_failures(&peer, 503, Some("ServiceUnavailableException"), 1).await;
+    mount_success(&peer).await;
+    let (models, record, handle, resolutions) = registered_collection(provider(
+        peer.uri(),
+        SmithyRetryConfig {
+            max_attempts: 2,
+            ..Default::default()
+        },
+    ));
+    let outcome = entry
+        .stream(&models, record, &handle, text_stream_request())
+        .result_after_cleanup()
+        .await;
+    let sent = peer.received_requests().await.unwrap();
+    assert_eq!(sent.len(), 2, "{entry:?}: {outcome:?}");
+    assert_eq!(sent[0].headers["amz-sdk-request"], "attempt=1; max=2");
+    assert_eq!(sent[1].headers["amz-sdk-request"], "attempt=2; max=2");
+    assert_eq!(
+        sent[0].headers["amz-sdk-invocation-id"],
+        sent[1].headers["amz-sdk-invocation-id"]
+    );
+    assert_eq!(sent[0].body, sent[1].body);
+    assert_eq!(
+        resolutions.load(Ordering::SeqCst),
+        usize::from(!matches!(entry, RegisteredEntry::Direct))
+    );
+    let message = outcome.unwrap();
+    assert_eq!(message.stop_reason, StopReason::Stop);
+    assert!(matches!(
+        message.content.as_slice(),
+        [AssistantContent::Text { text, .. }] if text == "ok"
+    ));
+}
+
+#[tokio::test]
+async fn bedrock_registered_direct_retries_acquisition() {
+    registered_entry_retries_acquisition(RegisteredEntry::Direct).await;
+}
+
+#[tokio::test]
+async fn bedrock_registered_native_retries_acquisition() {
+    registered_entry_retries_acquisition(RegisteredEntry::Native).await;
+}
+
+#[tokio::test]
+async fn bedrock_registered_simple_retries_acquisition() {
+    registered_entry_retries_acquisition(RegisteredEntry::Simple).await;
+}
+
+#[tokio::test]
+async fn bedrock_registered_one_attempt_budget_stops_on_first_503() {
+    let peer = MockServer::start().await;
+    for entry in RegisteredEntry::ALL {
+        peer.reset().await;
+        mount_failures(&peer, 503, Some("ServiceUnavailableException"), 1).await;
+        mount_success(&peer).await;
+        let (models, record, handle, _) = registered_collection(provider(
+            peer.uri(),
+            SmithyRetryConfig {
+                max_attempts: 1,
+                ..Default::default()
+            },
+        ));
+        let failure = entry
+            .stream(&models, record, &handle, text_stream_request())
+            .result_after_cleanup()
+            .await
+            .expect_err("one attempt leaves the first service error as the result");
+        assert!(matches!(
+            failure.cause(),
+            ProviderError::ServiceFault { status: 503, .. }
+        ));
+        let sent = peer.received_requests().await.unwrap();
+        assert_eq!(sent.len(), 1, "{entry:?}");
+        assert_eq!(sent[0].headers["amz-sdk-request"], "attempt=1; max=1");
+    }
+}
+
+#[tokio::test]
+async fn bedrock_registered_simple_exhausts_one_inherited_budget() {
+    let peer = MockServer::start().await;
+    mount_failures(&peer, 503, Some("ServiceUnavailableException"), 2).await;
+    mount_success(&peer).await;
+    let (models, record, handle, _) = registered_collection(provider(
+        peer.uri(),
+        SmithyRetryConfig {
+            max_attempts: 2,
+            ..Default::default()
+        },
+    ));
+    let failure = RegisteredEntry::Simple
+        .stream(&models, record, &handle, text_stream_request())
+        .result_after_cleanup()
+        .await
+        .expect_err("a third send would have succeeded");
+    assert!(matches!(
+        failure.cause(),
+        ProviderError::ServiceFault { status: 503, .. }
+    ));
+    let sent = peer.received_requests().await.unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].headers["amz-sdk-request"], "attempt=1; max=2");
+    assert_eq!(sent[1].headers["amz-sdk-request"], "attempt=2; max=2");
+    assert_eq!(
+        sent[0].headers["amz-sdk-invocation-id"],
+        sent[1].headers["amz-sdk-invocation-id"]
+    );
+}
+
+#[tokio::test]
+async fn bedrock_registered_cancellation_after_first_503_prevents_retry() {
+    let peer = MockServer::start().await;
+    for entry in RegisteredEntry::ALL {
+        peer.reset().await;
+        mount_failures(&peer, 503, Some("ServiceUnavailableException"), 1).await;
+        mount_success(&peer).await;
+        let (models, record, handle, _) = registered_collection(provider(
+            peer.uri(),
+            SmithyRetryConfig {
+                max_attempts: 2,
+                ..Default::default()
+            },
+        ));
+        let mut request = text_stream_request();
+        let cancel = request.cancel.clone();
+        request.callbacks = request
+            .callbacks
+            .with_on_response(Arc::new(move |status, _| {
+                assert_eq!(status, 503);
+                cancel.cancel();
+                Ok(())
+            }));
+        let failure = entry
+            .stream(&models, record, &handle, request)
+            .result_after_cleanup()
+            .await
+            .expect_err("caller cancelled the first attempt");
+        assert_eq!(failure.cause().category(), ProviderErrorCategory::Cancelled);
+        assert_eq!(failure.message().stop_reason, StopReason::Aborted);
+        let sent = peer.received_requests().await.unwrap();
+        assert_eq!(sent.len(), 1, "{entry:?}");
+        assert_eq!(sent[0].headers["amz-sdk-request"], "attempt=1; max=2");
+    }
 }
 
 fn strict_tool_schema() -> serde_json::Value {
@@ -255,7 +476,7 @@ async fn strict_tool_limits_rebuild_only_prefer_with_a_fresh_smithy_episode() {
     let model = models.get_model("bedrock", STRICT_MODEL).unwrap();
     let mut request = strict_tool_request(true);
     let payloads = Arc::new(AtomicUsize::new(0));
-    let responses = Arc::new(AtomicUsize::new(0));
+    let responses = Arc::new(std::sync::Mutex::new(Vec::new()));
     request.callbacks = opi_ai::callbacks::RequestCallbacks::new()
         .with_async_on_payload({
             let payloads = payloads.clone();
@@ -268,8 +489,7 @@ async fn strict_tool_limits_rebuild_only_prefer_with_a_fresh_smithy_episode() {
         .with_async_on_response({
             let responses = responses.clone();
             move |status, _| {
-                assert_eq!(status, 200);
-                responses.fetch_add(1, Ordering::SeqCst);
+                responses.lock().unwrap().push(status);
                 async { Ok(()) }
             }
         });
@@ -289,7 +509,7 @@ async fn strict_tool_limits_rebuild_only_prefer_with_a_fresh_smithy_episode() {
     assert!(message.diagnostics[0].detail.is_none());
     assert_eq!(resolutions.load(Ordering::SeqCst), 1);
     assert_eq!(payloads.load(Ordering::SeqCst), 2);
-    assert_eq!(responses.load(Ordering::SeqCst), 1);
+    assert_eq!(*responses.lock().unwrap(), [504, 400, 504, 200]);
 
     let sent = server.received_requests().await.unwrap();
     assert_eq!(sent.len(), 4);
@@ -304,7 +524,7 @@ async fn strict_tool_limits_rebuild_only_prefer_with_a_fresh_smithy_episode() {
         );
         assert_eq!(
             request.headers["amz-sdk-invocation-id"],
-            sent[0].headers["amz-sdk-invocation-id"]
+            sent[index / 2 * 2].headers["amz-sdk-invocation-id"]
         );
         let signature = request.headers["authorization"].to_str().unwrap();
         assert!(signature.contains("Credential=AKIAPREPARED0001/"));
@@ -313,6 +533,10 @@ async fn strict_tool_limits_rebuild_only_prefer_with_a_fresh_smithy_episode() {
             opi_ai::auth::aws::sigv4::sha256_hex(&request.body),
         );
     }
+    assert_ne!(
+        sent[0].headers["amz-sdk-invocation-id"],
+        sent[2].headers["amz-sdk-invocation-id"]
+    );
     assert_ne!(
         sent[0].headers["authorization"],
         sent[2].headers["authorization"]
@@ -342,20 +566,181 @@ async fn strict_tool_limits_rebuild_only_prefer_with_a_fresh_smithy_episode() {
 }
 
 #[tokio::test]
+async fn caller_retry_limit_keeps_smithy_hints_and_modeled_strict_downgrade() {
+    let peer = MockServer::start().await;
+    mount_rejection(
+        &peer,
+        ResponseTemplate::new(429)
+            .insert_header("x-amzn-errortype", "ThrottlingException")
+            .insert_header("x-amz-retry-after", "25"),
+    )
+    .await;
+    mount_rejection(
+        &peer,
+        ResponseTemplate::new(422)
+            .insert_header("x-amzn-errortype", "ValidationException")
+            .set_body_json(json!({ "message": STRICT_TOOL_LIMIT })),
+    )
+    .await;
+    mount_success(&peer).await;
+    let (models, resolutions) = collection(provider(
+        peer.uri(),
+        SmithyRetryConfig {
+            max_attempts: 2,
+            ..Default::default()
+        },
+    ));
+    let spec = format!("bedrock:{STRICT_MODEL}");
+    let mut request = strict_tool_request(true);
+    request.model.clone_from(&spec);
+    let prepared = models
+        .prepare_simple_call_with_retry_limits(&spec, request, SimpleOptions::default(), 3, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(prepared.max_retries(), 1);
+    drive_attempt_until_admission_or_success(&prepared)
+        .await
+        .unwrap_err();
+    assert!(prepared.retry_admission().unwrap().delay_ms >= 25);
+    wait_out(&prepared).await;
+    drive_attempt_until_admission_or_success(&prepared)
+        .await
+        .unwrap_err();
+    assert!(prepared.retry_admission().is_none());
+    assert!(prepared.strict_variant_admission().is_some());
+    let message = prepared
+        .start_attempt_with_telemetry()
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    assert_eq!(message.diagnostics[0].kind, FALLBACK_DIAGNOSTIC);
+    assert_eq!(resolutions.load(Ordering::SeqCst), 1);
+    let sent = peer.received_requests().await.unwrap();
+    assert_eq!(sent.len(), 3);
+    for (request, attempt) in sent.iter().zip([1, 2, 1]) {
+        assert_eq!(
+            request.headers["amz-sdk-request"],
+            format!("attempt={attempt}; max=2")
+        );
+    }
+    assert_eq!(
+        sent[0].headers["amz-sdk-invocation-id"],
+        sent[1].headers["amz-sdk-invocation-id"]
+    );
+    assert_ne!(
+        sent[1].headers["amz-sdk-invocation-id"],
+        sent[2].headers["amz-sdk-invocation-id"]
+    );
+}
+
+#[tokio::test]
+async fn adaptive_strict_downgrade_wait_holds_send_until_cancelled() {
+    use std::time::Duration;
+
+    let server = MockServer::start().await;
+    mount_failures(&server, 429, Some("ThrottlingException"), 1).await;
+    mount_rejection(&server, strict_limit_response(STRICT_TOOL_LIMIT)).await;
+    mount_success(&server).await;
+    let config = SmithyRetryConfig {
+        mode: SmithyRetryMode::Adaptive,
+        smithy_2026: true,
+        max_attempts: 2,
+    };
+    let (models, resolutions) = collection(provider(server.uri(), config.clone()));
+    let spec = format!("bedrock:{STRICT_MODEL}");
+    let mut request = strict_tool_request(true);
+    request.model = spec.clone();
+    let cancel = request.cancel.clone();
+    let payloads = Arc::new(AtomicUsize::new(0));
+    request.callbacks = request.callbacks.with_async_on_payload({
+        let payloads = payloads.clone();
+        move |_| {
+            payloads.fetch_add(1, Ordering::SeqCst);
+            async { Ok(None) }
+        }
+    });
+    let prepared = models
+        .prepare_call_with_policy(
+            &spec,
+            request,
+            AcquisitionPolicy {
+                smithy_clock: SmithyClock::manual([
+                    100.0, // Initial manual-clock cursor.
+                    100.0, 100.0, 100.0, 100.0, 100.0, // Construction, then first throttle.
+                    102.5, // Token is available when the retry checks after backoff.
+                    102.5, 102.5, 102.5, // The rejected response updates the rate.
+                    102.5, // The rebuilt command has to wait for another token.
+                ]),
+                ..smithy_policy(config)
+            },
+        )
+        .await
+        .unwrap();
+    drive_attempt_until_admission_or_success(&prepared)
+        .await
+        .expect_err("first attempt is throttled");
+    wait_out(&prepared).await;
+    let error = drive_attempt_until_admission_or_success(&prepared)
+        .await
+        .expect_err("second attempt rejects preferred strict tools");
+    assert!(matches!(
+        direct_error_cause(&error),
+        ProviderError::StrictToolLimits { .. }
+    ));
+    assert!(prepared.strict_variant_admission().is_some());
+    assert!(prepared.retry_admission().is_none());
+    drop(prepared.start_attempt().expect("unused downgrade lease"));
+
+    let mut rebuilt = prepared.start_attempt().expect("rebuilt attempt");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), rebuilt.next())
+            .await
+            .is_err(),
+        "the rebuilt payload must wait for the enabled adaptive bucket"
+    );
+    assert_eq!(payloads.load(Ordering::SeqCst), 2);
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+
+    cancel.cancel();
+    let error = tokio::time::timeout(Duration::from_secs(1), rebuilt.next())
+        .await
+        .expect("waiting for a token is cancellable")
+        .unwrap()
+        .expect_err("cancelled before a third send");
+    assert_eq!(error.category(), ProviderErrorCategory::Cancelled);
+    assert!(matches!(
+        prepared.start_attempt(),
+        Err(opi_ai::ModelsError::CallCancelled)
+    ));
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    assert_eq!(resolutions.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn strict_tool_limits_native_route_uses_smithy_body_error_names() {
     use opi_ai::api::bedrock::{BedrockConverseStreamChatApi, BedrockOptions};
 
-    for body in [
-        json!({"code": "ValidationException", "message": "Too many strict tools (12)"}),
-        json!({"CoDe": "ValidationException,detail", "Message": "Too many strict tools (21)"}),
-        json!({
-            "__type": "com.amazonaws.bedrockruntime#ValidationException:detail",
-            "message": "",
-            "Message": "Schemas contains too many parameters with union types (42)"
-        }),
+    for (status, body) in [
+        (
+            400,
+            json!({"code": "ValidationException", "message": "Too many strict tools (12)"}),
+        ),
+        (
+            422,
+            json!({"CoDe": "ValidationException,detail", "Message": "Too many strict tools (21)"}),
+        ),
+        (
+            400,
+            json!({
+                "__type": "com.amazonaws.bedrockruntime#ValidationException:detail",
+                "message": "",
+                "Message": "Schemas contains too many parameters with union types (42)"
+            }),
+        ),
     ] {
         let server = MockServer::start().await;
-        mount_rejection(&server, ResponseTemplate::new(400).set_body_json(body)).await;
+        mount_rejection(&server, ResponseTemplate::new(status).set_body_json(body)).await;
         mount_success(&server).await;
         let provider = Arc::new(provider(server.uri(), SmithyRetryConfig::default()));
         let model = provider
@@ -573,6 +958,178 @@ async fn drive_attempt_until_admission_or_success(
 async fn wait_out(prepared: &opi_ai::PreparedProviderCall) {
     let delay = prepared.retry_admission().expect("admission").delay_ms;
     tokio::time::sleep(std::time::Duration::from_millis(delay + 5)).await;
+}
+
+#[tokio::test]
+async fn bedrock_body_error_names_select_the_smithy_retry_class() {
+    for (status, header, body, base_ms) in [
+        (
+            503,
+            None,
+            r#"{"CoDe":"fixture#ThrottlingException:ignored","message":"safe fixture"}"#,
+            1_000,
+        ),
+        (
+            400,
+            None,
+            r#"{"__type":"fixture#ModelNotReadyException,ignored"}"#,
+            50,
+        ),
+        (
+            429,
+            Some("ValidationException"),
+            r#"{"code":"ModelNotReadyException"}"#,
+            1_000,
+        ),
+        (503, None, "{", 50),
+    ] {
+        let server = MockServer::start().await;
+        let mut response = ResponseTemplate::new(status).set_body_raw(body, "application/json");
+        if let Some(header) = header {
+            response = response.insert_header("x-amzn-errortype", header);
+        }
+        mount_rejection(&server, response).await;
+        mount_success(&server).await;
+        let config = SmithyRetryConfig {
+            smithy_2026: true,
+            max_attempts: 2,
+            ..Default::default()
+        };
+        let (models, _) = collection(provider(server.uri(), config.clone()));
+        let prepared = models
+            .prepare_call_with_policy(
+                SPEC,
+                prepared_bedrock_request(CancellationToken::new()),
+                smithy_policy(config),
+            )
+            .await
+            .unwrap();
+        drive_attempt_until_admission_or_success(&prepared)
+            .await
+            .expect_err("first response is an HTTP error");
+        assert_eq!(
+            prepared
+                .retry_admission()
+                .map(|admission| admission.delay_ms),
+            Some((unit_draw(0) * f64::from(base_ms)).floor() as u64),
+            "HTTP {status}, {header:?}, {body}"
+        );
+        wait_out(&prepared).await;
+        drive_attempt_until_admission_or_success(&prepared)
+            .await
+            .expect("retry reaches the success response");
+        assert!(prepared.retry_admission().is_none(), "retry was dispatched");
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn bedrock_rest_json_error_name_precedence_and_malformed_values() {
+    for (status, header, body, expected_name) in [
+        (
+            503,
+            Some("fixture#ValidationException:ignored"),
+            r#"{"code":"ThrottlingException"}"#,
+            Some("ValidationException"),
+        ),
+        (400, Some(""), r#"{"code":"ThrottlingException"}"#, None),
+        (
+            400,
+            None,
+            r#"{"CoDe":"ValidationException","code":"ThrottlingException","__type":"ModelNotReadyException"}"#,
+            Some("ValidationException"),
+        ),
+        (
+            400,
+            None,
+            r#"{"code":null,"__type":"ModelNotReadyException"}"#,
+            None,
+        ),
+        (400, Some("ModelNotReadyException"), "{", None),
+    ] {
+        let server = MockServer::start().await;
+        let mut response = ResponseTemplate::new(status).set_body_raw(body, "application/json");
+        if let Some(header) = header {
+            response = response.insert_header("x-amzn-errortype", header);
+        }
+        mount_rejection(&server, response).await;
+        mount_success(&server).await;
+        let config = SmithyRetryConfig {
+            smithy_2026: true,
+            max_attempts: 2,
+            ..Default::default()
+        };
+        let (models, _) = collection(provider(server.uri(), config.clone()));
+        let prepared = models
+            .prepare_call_with_policy(
+                SPEC,
+                prepared_bedrock_request(CancellationToken::new()),
+                smithy_policy(config),
+            )
+            .await
+            .unwrap();
+        let error = drive_attempt_until_admission_or_success(&prepared)
+            .await
+            .expect_err("first response is an HTTP error");
+        let details = opi_ai::errors::extract_diagnostic_error(direct_error_cause(&error));
+        assert_eq!(details.error_name.as_deref(), expected_name, "{body}");
+        let sends = if status == 503 {
+            assert_eq!(
+                prepared.retry_admission().unwrap().delay_ms,
+                (unit_draw(0) * 50.0).floor() as u64
+            );
+            wait_out(&prepared).await;
+            drive_attempt_until_admission_or_success(&prepared)
+                .await
+                .expect("status still permits one transient retry");
+            2
+        } else {
+            assert!(prepared.retry_admission().is_none(), "{body}");
+            1
+        };
+        assert_eq!(server.received_requests().await.unwrap().len(), sends);
+    }
+}
+
+#[tokio::test]
+async fn bedrock_error_names_redact_untrusted_input_and_keep_auth_terminal() {
+    const NAME: &str = "ALPHANUMERIC_SECRET_ERROR_NAME";
+    const MESSAGE: &str = "fixture raw response canary";
+    for (status, header, body_name) in [
+        (400, None, NAME),
+        (400, Some(NAME), "ThrottlingException"),
+        (401, None, "ModelNotReadyException"),
+        (403, Some("ThrottlingException"), NAME),
+    ] {
+        let server = MockServer::start().await;
+        let mut response = ResponseTemplate::new(status)
+            .set_body_json(json!({"code": body_name, "message": MESSAGE}));
+        if let Some(header) = header {
+            response = response.insert_header("x-amzn-errortype", header);
+        }
+        mount_rejection(&server, response).await;
+        mount_success(&server).await;
+        let (models, _) = collection(provider(server.uri(), SmithyRetryConfig::default()));
+        let model = models.get_model("bedrock", STRICT_MODEL).unwrap();
+        let failure = models
+            .complete_simple(
+                ChatModelRecord::new("bedrock", model),
+                text_stream_request(),
+                Default::default(),
+            )
+            .await
+            .expect_err("one terminal fault");
+        let cause = failure.cause();
+        assert_eq!(matches!(cause, ProviderError::AuthFailed(_)), status != 400);
+        assert_eq!(
+            opi_ai::errors::extract_diagnostic_error(cause).error_name,
+            None
+        );
+        let rendered = format!("{failure:?} {cause}");
+        assert!(!rendered.contains(NAME), "{status}");
+        assert!(!rendered.contains(MESSAGE), "{status}");
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -963,8 +1520,8 @@ async fn adaptive_first_throttle_gates_the_next_send_with_a_token_wait() {
     };
     let (collection, _) = collection(provider(server.uri(), config.clone()));
 
-    // A frozen manual clock keeps the limiter math deterministic: all
-    // ticks read the same instant.
+    // The bucket stays empty even when the scheduler's backoff has elapsed.
+    // A retry may start then but the transport cannot send until refilled.
     let policy = AcquisitionPolicy {
         jitter_seed: Some(SEED),
         source: RetrySourcePolicy::Smithy(config),
@@ -985,20 +1542,20 @@ async fn adaptive_first_throttle_gates_the_next_send_with_a_token_wait() {
 
     let draw0 = unit_draw(0);
     let backoff = (draw0 * 500.0).floor() as u64;
-    // After the throttle the bucket is empty (0 tokens at the frozen
-    // instant) and the fill rate floored at 0.5/s, so the post-backoff
-    // send waits ceil((1 - backoff/1000*0.5)/0.5)s.
-    let refill = backoff as f64 / 1000.0 * 0.5;
-    let token_wait = (((1.0 - refill) / 0.5) * 1000.0).ceil() as u64;
     assert_eq!(
         prepared.retry_admission().expect("admitted").delay_ms,
-        backoff + token_wait,
-        "adaptive folds the send-token wait into the readiness deadline"
+        backoff,
+        "retry admission must not predict a future limiter sample"
     );
+    wait_out(&prepared).await;
+    let mut retry = prepared.start_attempt().expect("backoff elapsed");
     assert!(
-        token_wait > 0,
-        "the throttled bucket must gate the next send"
+        tokio::time::timeout(std::time::Duration::from_millis(50), retry.next())
+            .await
+            .is_err(),
+        "the throttled bucket must gate the admitted send"
     );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
 #[tokio::test]

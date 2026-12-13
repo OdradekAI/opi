@@ -10,10 +10,15 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use opi_ai::api::shared::headers::{ProviderHeaders, ProviderHeadersError};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
+#[doc(hidden)]
+pub use crate::pi_profile::PiProfile as PiCopilotProfile;
 use crate::project_trust::ProjectTrustDefault;
+#[doc(hidden)]
+pub use crate::radius_profile::PiRadiusProfile;
 
 // ---------------------------------------------------------------------------
 // Resolved config (public API — all fields present)
@@ -35,6 +40,15 @@ pub struct OpiConfig {
     pub extensions: ExtensionsConfig,
     pub packages: PackagesConfig,
     pub execution: ExecutionConfig,
+    /// User-level Pi Radius profile selected by the product startup.
+    #[doc(hidden)]
+    pub pi_radius: Option<PiRadiusProfile>,
+    /// User-level Pi profile selected for subscription-account migration.
+    #[doc(hidden)]
+    pub pi_copilot: Option<PiCopilotProfile>,
+    /// Whether startup selected a model from a layer above the built-in default.
+    #[doc(hidden)]
+    pub startup_model_explicit: bool,
 }
 
 /// `[defaults]` section.
@@ -75,10 +89,12 @@ pub enum CredentialBackendSource {
     Keychain,
 }
 
+pub(crate) const DEFAULT_STARTUP_MODEL: &str = "anthropic:claude-sonnet-4";
+
 impl Default for DefaultsConfig {
     fn default() -> Self {
         Self {
-            model: "anthropic:claude-sonnet-4".into(),
+            model: DEFAULT_STARTUP_MODEL.into(),
             max_iterations: None,
             max_output_tokens: None,
             tool_timeout_ms: None,
@@ -306,6 +322,27 @@ pub struct CustomProviderConfig {
     pub proxy: Option<ProviderProxyConfig>,
     pub headers: Vec<(String, String)>,
     pub models: Vec<opi_ai::ModelInfo>,
+    /// Model-scoped configuration resolved with the selected credential.
+    pub model_headers: BTreeMap<String, Vec<(String, String)>>,
+}
+
+pub(crate) fn custom_provider_headers(
+    models: &[opi_ai::ModelInfo],
+    headers: Vec<(String, String)>,
+) -> Result<ProviderHeaders, ProviderHeadersError> {
+    let wire = models
+        .first()
+        .map(|model| model.wire_api)
+        .filter(|wire| models.iter().all(|model| model.wire_api == *wire));
+    match wire {
+        Some(opi_ai::WireApi::OpenAiResponses) => {
+            ProviderHeaders::try_for_openai_responses(headers)
+        }
+        Some(opi_ai::WireApi::AnthropicMessages) => {
+            ProviderHeaders::try_for_anthropic_messages(headers)
+        }
+        _ => ProviderHeaders::try_new(headers),
+    }
 }
 
 /// `[providers.anthropic]` section.
@@ -618,6 +655,7 @@ struct TomlCustomModel {
     display_name: Option<String>,
     api: Option<String>,
     base_url: Option<String>,
+    headers: Option<BTreeMap<String, String>>,
     context_window: Option<u64>,
     max_output_tokens: Option<u64>,
     supports_images: Option<bool>,
@@ -637,6 +675,7 @@ struct TomlCustomCompat {
     supports_eager_tool_input_streaming: Option<bool>,
     force_adaptive_thinking: Option<bool>,
     supports_temperature: Option<bool>,
+    supports_message_threads: Option<bool>,
     // Retired Chat-wire keys, kept as explicit detectors so each config
     // position errors with a migration pointer (task 20.36 / V-11).
     system_role_override: Option<String>,
@@ -666,6 +705,7 @@ struct TomlCustomCompat {
     strict_tools: Option<bool>,
     responses_path: Option<String>,
     send_session_id_header: Option<bool>,
+    prompt_cache_key_mode: Option<opi_ai::model_info::PromptCacheKeyMode>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -1708,6 +1748,7 @@ fn validate_custom_provider(
 
     let mut seen = std::collections::BTreeSet::new();
     let mut validated_models = Vec::with_capacity(models.len());
+    let mut model_headers = BTreeMap::new();
     for raw_model in models {
         let model_id = raw_model.id.clone().unwrap_or_default();
         if model_id.trim().is_empty() {
@@ -1774,6 +1815,23 @@ fn validate_custom_provider(
         model
             .validate()
             .map_err(|error| invalid_custom(id, Some(&model_id), "model", &error.to_string()))?;
+        if let Some(headers) = raw_model.headers {
+            let checked = custom_provider_headers(
+                std::slice::from_ref(&model),
+                headers.into_iter().collect(),
+            )
+            .map_err(|error| invalid_custom(id, Some(&model_id), "headers", &error.to_string()))?;
+            let (fixed, editable) = checked.into_chat_options();
+            if !fixed.configured().is_empty() {
+                return Err(invalid_custom(
+                    id,
+                    Some(&model_id),
+                    "headers",
+                    "must contain editable chat headers",
+                ));
+            }
+            model_headers.insert(model_id.clone(), editable);
+        }
         validated_models.push(model);
     }
 
@@ -1803,7 +1861,7 @@ fn validate_custom_provider(
     }
 
     let headers: Vec<(String, String)> = raw.headers.unwrap_or_default().into_iter().collect();
-    opi_ai::api::shared::headers::ProviderHeaders::try_new(headers.clone())
+    custom_provider_headers(&validated_models, headers.clone())
         .map_err(|error| invalid_custom(id, None, "headers", &error.to_string()))?;
     let proxy = match raw.proxy {
         Some(proxy) => {
@@ -1828,6 +1886,7 @@ fn validate_custom_provider(
         proxy,
         headers,
         models: validated_models,
+        model_headers,
     })
 }
 
@@ -1929,6 +1988,7 @@ fn custom_compat(
                     .unwrap_or_default(),
                 force_adaptive_thinking: raw.force_adaptive_thinking.unwrap_or_default(),
                 supports_temperature: raw.supports_temperature.unwrap_or_default(),
+                supports_message_threads: raw.supports_message_threads,
                 supports_strict_tools: false,
                 supports_mid_convo_system_messages: false,
                 supports_mid_convo_tool_changes: false,
@@ -2061,6 +2121,8 @@ fn custom_compat(
                 require_assistant_after_tool_result: raw
                     .require_assistant_after_tool_result
                     .unwrap_or_default(),
+                requires_non_null_assistant_content: false,
+                requires_tools_with_tool_history: None,
                 requires_thinking_as_text: raw.requires_thinking_as_text.unwrap_or_default(),
                 requires_reasoning_content_on_assistant_messages: raw
                     .requires_reasoning_content_on_assistant_messages,
@@ -2085,13 +2147,16 @@ fn custom_compat(
                     supports_strict_mode: Some(raw.strict_tools.unwrap_or_default()),
                     supports_grammar_tools: Some(false),
                     supports_mid_convo_effort: Some(false),
+                    prompt_cache_key_mode: raw.prompt_cache_key_mode,
                     ..opi_ai::model_info::OpenAiResponsesCompat::default().source
                 },
-                send_session_id_header: raw.send_session_id_header.unwrap_or(false),
                 ..Default::default()
             };
             if let Some(value) = raw.responses_path {
                 compat.responses_path = value;
+            }
+            if let Some(value) = raw.send_session_id_header {
+                compat.send_session_id_header = value;
             }
             opi_ai::WireCompat::OpenAiResponses(compat)
         }
@@ -2148,20 +2213,24 @@ fn reject_wrong_compat_fields(
             strict_tools,
             responses_path,
             send_session_id_header,
+            prompt_cache_key_mode,
         ),
         opi_ai::WireApi::OpenAiCompletions => reject_fields!(
             supports_eager_tool_input_streaming,
             force_adaptive_thinking,
             supports_temperature,
+            supports_message_threads,
             store,
             strict_tools,
             responses_path,
             send_session_id_header,
+            prompt_cache_key_mode,
         ),
         opi_ai::WireApi::OpenAiResponses => reject_fields!(
             supports_eager_tool_input_streaming,
             force_adaptive_thinking,
             supports_temperature,
+            supports_message_threads,
             system_role_override,
             store_field,
             instruction_role,
@@ -2358,9 +2427,30 @@ pub struct StagedConfig {
     cli_model: Option<String>,
     env_model: Option<String>,
     project_dir: Option<PathBuf>,
+    pi_radius: Option<PiRadiusProfile>,
+    pi_profile_directory: Option<PathBuf>,
+    user_config_dir: PathBuf,
 }
 
 impl StagedConfig {
+    /// Add a user-level Pi profile below every opi configuration layer.
+    /// This reads Radius configuration and the default model, without loading
+    /// saved credentials or applying any project settings from Pi.
+    pub fn with_pi_radius_profile(mut self, directory: Option<&Path>) -> Self {
+        self.pi_radius = PiRadiusProfile::open(directory, &self.user_config_dir);
+        self
+    }
+
+    /// Select the user-level Pi profile. No account secret is loaded during
+    /// configuration or project-trust resolution.
+    #[doc(hidden)]
+    pub fn with_pi_profile(mut self, directory: Option<&Path>) -> Self {
+        self.pi_profile_directory = directory
+            .filter(|dir| dir.is_absolute())
+            .map(Path::to_owned);
+        self.with_pi_radius_profile(directory)
+    }
+
     /// Return the project-trust default from global/user-authorized layers
     /// only. A project cannot influence this value through `.opi/config.toml`.
     pub fn global_default_project_trust(&self) -> ProjectTrustDefault {
@@ -2375,6 +2465,16 @@ impl StagedConfig {
     /// layer between user config and the explicit `--config` layer.
     pub fn finalize_with_project(self, include_project: bool) -> Result<OpiConfig, ConfigError> {
         let mut config = OpiConfig::default();
+        let mut model_configured = self.user.defaults.model.is_some();
+        if let Some(spec) = self
+            .pi_radius
+            .as_ref()
+            .and_then(PiRadiusProfile::default_model)
+        {
+            config.defaults.model = spec;
+            model_configured = true;
+        }
+        config.pi_radius = self.pi_radius;
         let mut custom = BTreeMap::new();
         legacy_sandbox_rejection(&self.user)?;
         self.user.merge_into(&mut config, &mut custom);
@@ -2386,23 +2486,31 @@ impl StagedConfig {
             // `[execution.permissions]` BEFORE merging (merge_into is layer-blind).
             reject_project_execution_permissions(&project_raw)?;
             legacy_sandbox_rejection(&project_raw)?;
+            model_configured |= project_raw.defaults.model.is_some();
             project_raw.merge_into(&mut config, &mut custom);
         }
 
         let has_explicit = self.explicit.is_some();
         if let Some(explicit) = self.explicit {
             legacy_sandbox_rejection(&explicit)?;
+            model_configured |= explicit.defaults.model.is_some();
             explicit.merge_into(&mut config, &mut custom);
         }
 
         // Env model only applies when --config was NOT explicitly provided,
         // so that an explicit config file's model takes precedence over env.
         if !has_explicit && let Some(env_model) = self.env_model {
+            model_configured = true;
             config.defaults.model = env_model;
         }
         if let Some(cli_model) = self.cli_model {
+            model_configured = true;
             config.defaults.model = cli_model;
         }
+        config.pi_copilot = self
+            .pi_profile_directory
+            .map(|directory| PiCopilotProfile { directory });
+        config.startup_model_explicit = model_configured;
         config.migrate_legacy_provider_references();
 
         config.providers.custom = validate_custom_providers(custom)?;
@@ -2441,7 +2549,27 @@ pub fn stage_config(source: ConfigSource) -> Result<StagedConfig, ConfigError> {
         cli_model: source.cli_model,
         env_model: source.env_model,
         project_dir: source.project_dir,
+        pi_radius: None,
+        pi_profile_directory: None,
+        user_config_dir: user_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_owned(),
     })
+}
+
+/// Resolve the user-level migration source from the process environment
+/// before loading any workspace dotenv files.
+pub fn pi_profile_dir() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PI_CODING_AGENT_DIR").filter(|path| !path.is_empty()) {
+        let path = PathBuf::from(path);
+        return path.is_absolute().then_some(path);
+    }
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(home)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join(".pi").join("agent"))
 }
 
 /// Resolve configuration from all sources with correct precedence:
@@ -2473,6 +2601,7 @@ pub fn merge_project_config(
     // `[execution.permissions]` BEFORE merging (merge_into is layer-blind).
     reject_project_execution_permissions(&project_raw)?;
     legacy_sandbox_rejection(&project_raw)?;
+    config.startup_model_explicit |= project_raw.defaults.model.is_some();
     let mut project_custom = BTreeMap::new();
     project_raw.merge_into(&mut config, &mut project_custom);
     for (id, provider) in validate_custom_providers(project_custom)? {

@@ -177,6 +177,129 @@ async fn explicit_per_call_key_wins_over_every_source() {
 }
 
 #[tokio::test]
+async fn chat_auth_queries_the_model_and_uses_scoped_environment_values() {
+    use opi_ai::auth::AuthEnv;
+    use opi_ai::{ModelCapabilities, ModelInfo, WireApi};
+    use tokio_util::sync::CancellationToken;
+
+    let context = Arc::new(CountingMapContext::new([("OPI_AUTH_TEST", "ambient")]));
+    let mut collection = opi_ai::Models::new();
+    collection.set_auth_context(context.clone());
+    collection
+        .register(
+            provider_with_model("auth-test"),
+            opi_ai::AuthDescriptor::EnvApiKey {
+                env_var: "OPI_AUTH_TEST".into(),
+            },
+            Default::default(),
+        )
+        .unwrap();
+    let mut model = ModelInfo::new(
+        "caller-model",
+        "Caller model",
+        WireApi::OpenAiResponses,
+        ModelCapabilities::new(8_192, 512),
+    );
+    model.headers = vec![
+        ("X-Test".into(), Some("first".into())),
+        ("x-test".into(), Some("last".into())),
+        ("X-Removed".into(), None),
+    ];
+    let env = AuthEnv::from([(
+        "OPI_AUTH_TEST".to_owned(),
+        SecretString::from("fixture-scoped"),
+    )]);
+    let cancel = CancellationToken::new();
+    assert!(
+        collection
+            .get_chat_auth("unknown", Some(&model), &env, &cancel)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let provider_only = collection
+        .get_chat_auth("auth-test", None, &env, &cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        provider_only.auth().secret.expose_secret(),
+        "fixture-scoped"
+    );
+    assert!(provider_only.headers().is_empty());
+    let from_model = collection
+        .get_chat_auth("auth-test", Some(&model), &env, &cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(from_model.auth().secret.expose_secret(), "fixture-scoped");
+    assert_eq!(
+        from_model.headers(),
+        [
+            ("x-test".into(), Some("last".into())),
+            ("X-Removed".into(), None),
+        ]
+    );
+    assert_eq!(context.env_reads.load(Ordering::SeqCst), 0);
+    let ambient = collection
+        .get_auth("auth-test", Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ambient.secret.expose_secret(), "ambient");
+    assert_eq!(context.env_reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn chat_auth_cancellation_stops_waiting_and_prevents_new_source_reads() {
+    use tokio::sync::Notify;
+    use tokio_util::sync::CancellationToken;
+
+    #[derive(Default)]
+    struct WaitingSource {
+        entered: Notify,
+        calls: AtomicUsize,
+    }
+    impl AuthResolver for WaitingSource {
+        fn resolve(&self) -> BoxAuthFuture<'_, Result<ResolvedAuth, ProviderError>> {
+            Box::pin(async {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.entered.notify_one();
+                std::future::pending().await
+            })
+        }
+    }
+    let source = Arc::new(WaitingSource::default());
+    let mut models = opi_ai::Models::new();
+    models
+        .register_route(
+            provider_with_model("waiting"),
+            source.clone(),
+            opi_ai::AuthProvenanceSource::Static,
+            Default::default(),
+        )
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let env = Default::default();
+    let resolve = models.get_chat_auth("waiting", None, &env, &cancel);
+    tokio::pin!(resolve);
+    tokio::select! {
+        _ = source.entered.notified() => {}
+        result = &mut resolve => panic!("source must still be waiting: {result:?}"),
+    }
+    cancel.cancel();
+    assert!(matches!(
+        resolve.await,
+        Err(opi_ai::ModelsError::CallCancelled)
+    ));
+    assert!(matches!(
+        models.get_chat_auth("waiting", None, &env, &cancel).await,
+        Err(opi_ai::ModelsError::CallCancelled)
+    ));
+    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn explicit_per_call_typed_sigv4_credentials_win_without_source_access() {
     struct CountingResolver {
         resolves: std::sync::atomic::AtomicUsize,
@@ -363,6 +486,7 @@ async fn check_reports_expired_oauth_configured_without_refresh() {
         client_id: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
         scopes: None,
     };
     let store = std::sync::Arc::new(RecordingStore::new([("prov-oauth", expired)]));
@@ -771,6 +895,7 @@ async fn get_auth_resolves_descriptor_sources_without_refresh() {
         client_id: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
         scopes: None,
     };
     let store = std::sync::Arc::new(RecordingStore::new([("prov-store", expired)]));

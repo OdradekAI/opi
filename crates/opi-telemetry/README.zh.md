@@ -2,98 +2,76 @@
 
 [English](README.md)
 
-本 crate 跟随 current workspace version `0.8.4`。
+在 Rust 代码中记录操作耗时、事件和指标。把 `TelemetryContext` 传给需要观测的操作，即可用内存记录器在本地查看结果。调用方也可以传入 `TelemetryContext::noop()` 关闭记录，或接入应用已有的 tracing 订阅器。
 
-面向 Rust 库的显式、中立遥测。可选择 no-op、内存记录器或可选 tracing 适配，
-无需初始化全局 subscriber。默认构建不依赖 tracing、异步运行时、网络、AI、agent 或 CLI。
+## 记录第一条追踪
 
-本 crate 在 0.8.4 中引入。以下配置适用于已包含对应版本的 registry；
-发布是独立步骤。也可以将实际 `.crate` 解包后作为 Cargo path 依赖使用，无需 Opi workspace。
+如果你的二进制项目与 `opi` 源码仓库同级，可在 `Cargo.toml` 中加入本地 `0.8.4` 依赖。下面的内存记录示例使用默认功能，可以离线运行。
 
 ```toml
 [dependencies]
-opi-telemetry = { version = "0.8.4", default-features = false }
+opi-telemetry = { path = "../opi/crates/opi-telemetry" }
 ```
 
-## 记录一次操作
-
-完整离线程序位于 [examples/record_request.rs](examples/record_request.rs)。
-仓库内运行 `cargo run -p opi-telemetry --example record_request`；普通项目可将它复制为
-`src/main.rs`，配合上方依赖配置。
+把程序保存为 `src/main.rs` 并运行 `cargo run`。输出中，`search` 下面有一个子操作 `index.lookup`，子操作里记录了 `cache.hit` 事件。**Span** 表示一段有起止时间的操作，**事件**记录这段操作中某一时刻发生的事。
 
 ```rust
-use opi_telemetry::memory::Recorder;
 use opi_telemetry::{Attributes, SpanOptions};
+use opi_telemetry::memory::Recorder;
+use opi_telemetry::render::render_trace;
+use opi_telemetry::store::TraceQuery;
 
 fn main() -> opi_telemetry::Result<()> {
     let recorder = Recorder::default();
-    let context = recorder.context();
-    let owner = context.start_span(SpanOptions::new("example.operation"))?;
-    let observed = owner.span();
-    observed.add_event("work.started", &Attributes::new())?;
-    let answer = owner.context().in_scope(|| 42);
-    observed.set_attributes(&[("answer".into(), answer.to_string().into())].into())?;
-    owner.finish(None)?;
-    assert_eq!(recorder.spans()[0].end_sequence, Some(0));
+    let request = recorder.context().start_span(SpanOptions::new("search"))?;
+    let lookup = request.context().start_span(SpanOptions::new("index.lookup"))?;
+    lookup.span().add_event("cache.hit", &Attributes::new())?;
+    lookup.finish(None)?;
+    request.finish(None)?;
+
+    for trace in recorder.find_traces(&TraceQuery::default()).traces {
+        println!("{}", render_trace(&trace.spans));
+    }
     Ok(())
 }
 ```
 
-## 所有权与失败
+想看怎样给 span 加属性并检查它是否结束，可在仓库根目录运行 `cargo run -p opi-telemetry --example record_request`。[示例源码](examples/record_request.rs)
 
-`start_span` 同步开始记录。执行任务保留唯一的 `SpanOwner`，操作结束时显式 `finish`。
-可克隆的 `TelemetrySpan` 只负责观察；其 `context()` 提供子 span 与 metrics。
-丢弃观察句柄或 context 不结算逻辑 span，也不取消业务。丢弃 instrument 包装的 future
-会在捕获的作用域内丢弃 inner future；是否取消业务遵循该 future 自身的合同，包装层不结算
-逻辑 span。执行层仍需将请求所有权与流消费分开。
-未调用 `finish` 就丢弃 owner，会留下未结算记录。
+## 传递上下文并结束 span
 
-`finish(None)` 保留最后一次显式状态，缺省为 `Ok`；`finish(Some(ErrorStatus { .. }))`
-仅在没有显式状态时补充自动错误。显式状态优先。结算后的属性、事件、状态更新无效；
-通过已结算 live context 创建的子 span 不记录，但保留 metrics 能力。已开始的子 span 独立结算。
+- 让执行业务的任务持有 `start_span` 返回的 `SpanOwner`。用 `owner.context()` 创建子操作。其他组件需要追加事件或属性时，可传给它们 `owner.span()` 的克隆。
+- 成功时调用 `finish(None)`。出错时可用 `finish(Some(ErrorStatus { name, message }))` 记录错误。显式设置的 span 状态优先。直接丢弃 owner 会让这条记录停留在未结束状态。
+- 同步工作可放在 `context.in_scope(|| ...)` 中，异步工作可用 `context.instrument(future).await`。任务做完后由持有者结束 span。
+- 使用内存适配器跨进程追踪时，将 `owner.context().inject()?` 生成的映射随请求发送。接收方通过 `recorder.extract(carrier.as_ref())` 恢复父上下文，再创建子 span。两个操作有关联、又各自有父节点时可使用 `SpanLink`。
 
-后端错误通过 `TelemetryError` 返回并保留原始 source。factory、记录、结算均同步且可分别失败，
-没有隐式重试、panic 捕获或业务错误转换。`finish` 失败也会消费 owner；失败不能算成功结算。
-后端负责与并发记录的序列化。业务 callback/promise 的错误映射属于执行层。
+## 记录指标和查询追踪
 
-`in_scope` 恰好执行一次 body，正常返回或 unwind 时恢复调用方作用域。
-`instrument` 惰性包装 future，每次外层 poll 恰好 poll 一次内层，保留输出与 `Pending`，
-也对 inner Drop 建立短作用域。guard 不跨 await。no-op 只关闭中立记录，不静音宿主 ambient tracing。
+用计数器统计缓存命中总数，用可增减计数器记录当前活跃的搜索数，用直方图记录延迟分布。三者都通过上下文取得。
 
-## Metrics 与 schema
+```rust
+use opi_telemetry::{Attributes, InstrumentDefinition, MetricKind, TelemetryContext};
 
-`context.metrics()` 提供同步 counter、up/down counter 和 histogram factory。
-`InstrumentDefinition` 携带名称、描述、单位及可选 histogram boundaries；factory 决定 kind。
-counter 增量非负，测量值有限，histogram boundaries 有限且严格递增。这些是可信输入前提，
-不是新增运行时校验。histogram 可以携带显式 context。
+fn record_hit(context: &TelemetryContext) -> opi_telemetry::Result<()> {
+    let hits = context.metrics().counter(
+        InstrumentDefinition::new("search.cache_hits", MetricKind::Counter),
+    )?;
+    hits.add(1.0, &Attributes::new())
+}
+```
 
-`schema` 保存可序列化描述：父关系、开始/结束属性、事件属性及 required、状态和 metrics。
-属性元数据保留 values、examples、sensitive 与 cardinality。
-`MetricDefinition::instrument(name)` 将元数据交给 factory；通用记录不强制校验 schema 名称或属性。
-类型化埋点与领域 schema 归领域 crate 所有；此处没有 AI 名称或 token/cost 规则。
+`Recorder::find_traces` 返回已结束的 span。用 `TraceQuery` 设置筛选条件，或用 `get_trace` 按已知追踪 ID 查询。读取下一页时，沿用相同的筛选条件并传入上一页的游标。`find_metrics` 用于查询指标。记录器在其生命周期内把数据保存在内存中，适合测试和有明确结束时间的诊断。
 
-记录器返回脱离内部状态的快照：span 按开始顺序，metrics 按记录顺序，`end_sequence` 表示完成顺序。
-记录保留至 recorder 释放，适用于测试和有界诊断，不是无限累积的生产 exporter。
-当前没有 Store/query/render 或 wire propagation 接口。
+## 观测模型请求
 
-## 可选 tracing 适配
+发送 `opi-ai` 请求前设置 `request.telemetry_context = Some(recorder.context())`。如果模型请求属于更大的操作，可以传入父 span 的 `context()`。
 
-启用 `features = ["tracing"]` 后使用 `TelemetryContext::from_span(host_span)`。
-它冻结源 span 自身的 dispatcher，跨线程、poll 和 Drop 保持路由，不改用其他 ambient dispatcher。
-disabled span 退化为中立 no-op。
+通过 `Models` 发出聊天请求后，可以在追踪中看到 `pi.ai.request`。获取延迟结果时会看到 `pi.ai.poll`。如果自行驱动底层 `ChatStream` 或已准备好的原始请求，请自行创建 span。模型请求记录了哪些字段、怎样解读 token 用量和费用，见[模型 SDK](../opi-ai/README.zh.md)和[用量与价格](../opi-ai/docs/cost-pricing.zh.md)。
 
-中立子 span 使用静态名称 `opi.telemetry.span` 和动态 `telemetry.name` 字段；
-事件与 metrics 通过 `telemetry.*` debug 字段携带元数据。
-`telemetry.operation = "finish"` 事件标识逻辑完成；原生 tracing close 可能等待已进入的同步作用域结束。
-这是 tracing 适配，不是完整 exporter。初始化、过滤、采样、脱敏、flush/shutdown 归宿主所有。
+## 接入应用的遥测后端
 
-`opi-ai::telemetry` 重导出这些载体路径。调用方传入显式 context 时，普通 `Models` chat
-会安装由 AI 拥有的 `pi.ai.request` observer，deferred fetch 会安装 `pi.ai.poll`；
-因此 memory recorder 会记录经由这个中立载体产生的 AI span、事件和 usage/cost 结算。
-raw `ChatStream` 与 prepared raw attempt 仍是手动边界；image、classifier 和
-deferred-cancel 会透传 context，但有意不安装 AI span。省略 context 不会捕获 ambient
-subscriber。AI schema、token 和 cost 规则仍由 `opi-ai` 拥有；本 crate 只负责中立
-context、backend 与 adapter 契约。
+在依赖中启用 `features = ["tracing"]`，然后调用 `TelemetryContext::from_span(host_span)`，把操作挂到已有的 `tracing` span 上。订阅器、过滤和导出均由应用配置，关闭前应刷新导出器。选择可以安全导出的事件名称和属性，避免写入凭据和原始提示词。
 
-自定义后端实现 `backend` 合同。`tests/support` 的公共场景共同验证 no-op、内存和 tracing，
-后端专项测试验证路由。没有为测试增加生产状态探针。
+编写自己的适配器时，可先查阅[后端 trait](src/backend.rs)，然后用[适配器测试用例](src/testing.rs)检查 span 的结束、事件，以及适配器支持的传播和指标功能。要查看与当前源码对应的 API 参考，请运行 `cargo doc -p opi-telemetry --no-deps --open`。
+
+[MIT 许可证](LICENSE)

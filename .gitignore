@@ -49,6 +49,8 @@ __pycache__
 *.p12
 *.pfx
 credentials.toml
+# Public CA certificates embedded by opi-ai.
+!crates/opi-ai/src/tls/node-root-store.pem
 # Exception: synthetic loopback test PKI (CN=opi-adc-external-test-*) for the
 # ADC external-account mTLS contract tests; a fresh checkout must have them.
 !crates/opi-ai/tests/fixtures/adc-external/ca.pem

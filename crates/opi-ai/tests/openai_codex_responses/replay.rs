@@ -14,6 +14,7 @@ fn assistant() -> AssistantMessage {
                 id: "call_codex|fc_codex".into(),
                 name: "read".into(),
                 arguments: r#"{"path":"a.rs"}"#.into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },

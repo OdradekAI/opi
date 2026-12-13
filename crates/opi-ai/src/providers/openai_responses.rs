@@ -107,7 +107,8 @@ impl OpenAiResponsesConfiguredRoute {
         .with_affinity_policy(ResponsesAffinityPolicy::Direct)
     }
 
-    /// Build with provider id and route headers.
+    /// Build with provider id and route headers. The config's affinity flag
+    /// controls generation of session-derived keys and headers on this route.
     pub fn with_auth_extra(
         base_url: Option<String>,
         config: ResponsesConfig,
@@ -115,6 +116,7 @@ impl OpenAiResponsesConfiguredRoute {
         extra_headers: Vec<(String, String)>,
         client: Arc<HttpClient>,
     ) -> Self {
+        let copilot_headers = provider_id == "github-copilot";
         Self {
             route: OpenAiResponsesRouteContext {
                 base_url: base_url.unwrap_or_else(|| DEFAULT_BASE_URL.into()),
@@ -138,8 +140,9 @@ impl OpenAiResponsesConfiguredRoute {
             policy: OpenAiResponsesRoutePolicy {
                 catalog_compat: false,
                 auth_invalid_policy: AuthInvalidPolicy::Static,
-                affinity_policy: ResponsesAffinityPolicy::CustomDisabled,
-                copilot_headers: false,
+                affinity_policy: ResponsesAffinityPolicy::CustomOptIn,
+                copilot_headers,
+                opencode_session_header: false,
                 chatgpt_signin: None,
             },
         }
@@ -155,7 +158,9 @@ impl OpenAiResponsesConfiguredRoute {
         provider
     }
 
-    /// Build a standard Responses route for a mapped provider.
+    /// Build a standard Responses route for a mapped provider. Ordinary models
+    /// participate in session affinity by default. A model with an explicitly
+    /// false `send_session_id_header` retains the route's legacy opt-out.
     pub fn for_route(
         default_base_url: Option<String>,
         provider_id: String,
@@ -163,6 +168,7 @@ impl OpenAiResponsesConfiguredRoute {
         models: Vec<ModelInfo>,
         client: Arc<HttpClient>,
     ) -> Self {
+        let copilot_headers = provider_id == "github-copilot";
         Self {
             route: OpenAiResponsesRouteContext {
                 base_url: default_base_url.unwrap_or_else(|| DEFAULT_BASE_URL.into()),
@@ -177,7 +183,8 @@ impl OpenAiResponsesConfiguredRoute {
                 catalog_compat: true,
                 auth_invalid_policy: AuthInvalidPolicy::Static,
                 affinity_policy: ResponsesAffinityPolicy::CustomOptIn,
-                copilot_headers: false,
+                copilot_headers,
+                opencode_session_header: false,
                 chatgpt_signin: None,
             },
         }
@@ -198,6 +205,12 @@ impl OpenAiResponsesConfiguredRoute {
     /// Enable GitHub Copilot's request-dependent route headers.
     pub fn with_copilot_headers(mut self) -> Self {
         self.policy.copilot_headers = true;
+        self
+    }
+
+    #[cfg(feature = "builtins")]
+    pub(crate) fn with_opencode_session_header(mut self) -> Self {
+        self.policy.opencode_session_header = true;
         self
     }
 }

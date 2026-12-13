@@ -1,7 +1,7 @@
 use opi_telemetry::backend::{ContextBackend, InstrumentBackend, MetricsBackend, SpanBackend};
 use opi_telemetry::{
-    Attributes, ErrorStatus, InstrumentDefinition, MetricKind, Result, SpanOptions, SpanStatus,
-    TelemetryContext, TelemetryError,
+    Attributes, ErrorStatus, InstrumentDefinition, MetricKind, Result, SpanLink, SpanOptions,
+    SpanStatus, TelemetryCarrier, TelemetryContext, TelemetryError,
 };
 use std::sync::{
     Arc,
@@ -37,6 +37,10 @@ impl ContextBackend for Failing {
         self.check("start")?;
         Ok(Arc::new(self.clone()))
     }
+    fn inject(&self) -> Result<Option<TelemetryCarrier>> {
+        self.check("inject")?;
+        Ok(None)
+    }
     fn metrics(&self) -> Arc<dyn MetricsBackend> {
         Arc::new(self.clone())
     }
@@ -45,6 +49,9 @@ impl ContextBackend for Failing {
     }
 }
 impl SpanBackend for Failing {
+    fn add_link(&self, _: &SpanLink) -> Result<()> {
+        self.check("link")
+    }
     fn set_attributes(&self, _: &Attributes) -> Result<()> {
         self.check("attributes")
     }
@@ -74,8 +81,10 @@ impl InstrumentBackend for Failing {
 fn backend_failures_remain_distinct_synchronous_and_are_not_retried_or_swallowed() {
     for phase in [
         "start",
+        "inject",
         "attributes",
         "event",
+        "link",
         "status",
         "finish",
         "factory",
@@ -88,6 +97,7 @@ fn backend_failures_remain_distinct_synchronous_and_are_not_retried_or_swallowed
         }));
         let result = match phase {
             "start" => context.start_span(SpanOptions::new("failure")).map(|_| ()),
+            "inject" => context.inject().map(|_| ()),
             "factory" | "measurement" => context
                 .metrics()
                 .counter(InstrumentDefinition::new("failure", MetricKind::Counter))
@@ -97,6 +107,10 @@ fn backend_failures_remain_distinct_synchronous_and_are_not_retried_or_swallowed
                 match phase {
                     "attributes" => owner.span().set_attributes(&Attributes::new()),
                     "event" => owner.span().add_event("failure", &Attributes::new()),
+                    "link" => owner.span().add_link(&SpanLink {
+                        context: context.clone(),
+                        attributes: Attributes::new(),
+                    }),
                     "status" => owner.span().set_status(SpanStatus::Ok),
                     "finish" => owner.finish(None),
                     _ => unreachable!(),

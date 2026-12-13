@@ -1,0 +1,102 @@
+{
+  "providerHeaders": {
+    "X-Configured-Provider": "client-${OPI_CONFIGURED_PROVIDER}",
+    "X-Configured-Escape": "$$OPI_CONFIGURED_PROVIDER/$!literal/$1/${bad-name}",
+    "X-Configured-Literal": "UPPERCASE_LITERAL",
+    "X-Configured-Shared": "$OPI_CONFIGURED_PROVIDER",
+    "X-Configured-Remove": "to-be-removed"
+  },
+  "modelHeaders": {
+    "x-configured-model": "model-${OPI_CONFIGURED_MODEL}",
+    "x-configured-shared": "model-${OPI_CONFIGURED_MODEL}",
+    "x-configured-drop": "model-literal"
+  },
+  "keyCases": [
+    {
+      "id": "explicit-over-stored", "apiKey": "fixture-explicit-key", "stored": true,
+      "env": {"OPI_CONFIGURED_PROVIDER": "explicit-provider", "OPI_CONFIGURED_MODEL": "explicit-model", "OPI_CONFIGURED_KEY": "fixture-scoped-key"},
+      "ambient": {"OPI_CONFIGURED_KEY": "fixture-ambient-key"},
+      "headers": {"x-configured-shared": "call", "x-configured-remove": null}, "transform": true,
+      "expected": {"key": "fixture-explicit-key", "provider": "client-explicit-provider", "model": "model-explicit-model", "requests": 1}
+    },
+    {
+      "id": "explicit-without-configured-key", "apiKey": "fixture-no-config-key",
+      "ambient": {"OPI_CONFIGURED_PROVIDER": "ambient", "OPI_CONFIGURED_MODEL": "ambient"},
+      "expected": {"key": "fixture-no-config-key", "provider": "client-ambient", "model": "model-ambient", "requests": 1}
+    },
+    {
+      "id": "explicit-empty", "apiKey": "", "stored": true,
+      "ambient": {"OPI_CONFIGURED_KEY": "fixture-ambient-key"},
+      "expected": {"state": "unconfigured", "requests": 0}
+    },
+    {
+      "id": "explicit-missing-provider", "apiKey": "fixture-explicit-key", "stored": true,
+      "env": {"OPI_CONFIGURED_MODEL": "available"},
+      "expected": {"missing": "OPI_CONFIGURED_PROVIDER", "requests": 0}
+    },
+    {
+      "id": "explicit-missing-model", "apiKey": "fixture-explicit-key", "stored": true,
+      "env": {"OPI_CONFIGURED_PROVIDER": "available"},
+      "expected": {"provider": "client-available", "missing": "OPI_CONFIGURED_MODEL", "requests": 0}
+    },
+    {
+      "id": "explicit-cancelled", "apiKey": "fixture-explicit-key", "stored": true, "cancelled": true,
+      "expected": {"state": "cancelled", "requests": 0}
+    },
+    {
+      "id": "explicit-retry", "apiKey": "fixture-retry-key", "stored": true, "retry": true,
+      "ambient": {"OPI_CONFIGURED_PROVIDER": "retry", "OPI_CONFIGURED_MODEL": "retry"},
+      "expected": {"key": "fixture-retry-key", "provider": "client-retry", "model": "model-retry", "requests": 2}
+    },
+    {
+      "id": "stored-after-explicit", "stored": true,
+      "expected": {"key": "fixture-stored-key", "provider": "client-stored", "model": "model-stored", "requests": 1}
+    }
+  ],
+  "cases": [
+    {
+      "id": "ambient-one", "ambient": {"OPI_CONFIGURED_PROVIDER": "one", "OPI_CONFIGURED_MODEL": "a"},
+      "expected": {"provider": "client-one", "model": "model-a", "key": "fixture-ambient-key", "requests": 1}
+    },
+    {
+      "id": "ambient-two", "ambient": {"OPI_CONFIGURED_PROVIDER": "two", "OPI_CONFIGURED_MODEL": "b"},
+      "expected": {"provider": "client-two", "model": "model-b", "key": "fixture-ambient-key", "requests": 1}
+    },
+    {
+      "id": "scoped-retry",
+      "ambient": {"OPI_CONFIGURED_PROVIDER": "ambient", "OPI_CONFIGURED_MODEL": "ambient"},
+      "env": {"OPI_CONFIGURED_PROVIDER": "scoped", "OPI_CONFIGURED_MODEL": "local", "OPI_CONFIGURED_KEY": "fixture-scoped-key"},
+      "headers": {"X-Configured-Shared": "call", "x-configured-remove": null},
+      "transform": true,
+      "expected": {"provider": "client-scoped", "model": "model-local", "key": "fixture-scoped-key", "requests": 2}
+    },
+    {
+      "id": "stored",
+      "ambient": {"OPI_CONFIGURED_PROVIDER": "ambient", "OPI_CONFIGURED_MODEL": "ambient"},
+      "stored": {"OPI_CONFIGURED_PROVIDER": "stored", "OPI_CONFIGURED_MODEL": "stored"},
+      "env": {"OPI_CONFIGURED_MODEL": "call-model", "OPI_CONFIGURED_KEY": "fixture-scoped-key"},
+      "expected": {"provider": "client-stored", "model": "model-call-model", "key": "fixture-stored-key", "requests": 1}
+    },
+    {
+      "id": "empty-overlays",
+      "ambient": {"OPI_CONFIGURED_PROVIDER": "ambient", "OPI_CONFIGURED_MODEL": "ambient"},
+      "stored": {"OPI_CONFIGURED_PROVIDER": "stored", "OPI_CONFIGURED_MODEL": "stored"},
+      "env": {"OPI_CONFIGURED_PROVIDER": "", "OPI_CONFIGURED_MODEL": ""},
+      "expected": {"provider": "client-ambient", "model": "model-ambient", "key": "fixture-stored-key", "requests": 1}
+    },
+    {
+      "id": "missing-provider", "ambient": {"OPI_CONFIGURED_MODEL": "provided"},
+      "headers": {"X-Configured-Provider": "call"}, "transform": true,
+      "expected": {"missing": "OPI_CONFIGURED_PROVIDER", "requests": 0}
+    },
+    {
+      "id": "missing-model", "ambient": {"OPI_CONFIGURED_PROVIDER": "provided"},
+      "headers": {"X-Configured-Model": null}, "transform": true,
+      "expected": {"provider": "client-provided", "missing": "OPI_CONFIGURED_MODEL", "requests": 0}
+    },
+    {
+      "id": "ambient-recovery", "ambient": {"OPI_CONFIGURED_PROVIDER": "restored", "OPI_CONFIGURED_MODEL": "restored"},
+      "expected": {"provider": "client-restored", "model": "model-restored", "key": "fixture-ambient-key", "requests": 1}
+    }
+  ]
+}

@@ -34,7 +34,7 @@ use futures_util::stream;
 use opi_agent::agent::Agent;
 use opi_agent::event::AgentEvent;
 use opi_agent::hooks::{
-    AgentHooks, BeforeToolCallContext, BeforeToolCallResult, ShouldStopAfterTurnContext,
+    AgentHooks, BeforeToolCallContext, BeforeToolCallResult, FinishTurnContext, TurnDecision,
 };
 use opi_agent::loop_types::{
     AgentError, AgentLoopConfig, InferenceConfig, InvalidNextTurnReason, ModelSelection,
@@ -145,13 +145,6 @@ impl AgentHooks for TestHooks {
             }
         }
         Ok(result)
-    }
-
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
-        Box::pin(async { false })
     }
 
     fn before_tool_call(
@@ -780,12 +773,6 @@ impl AgentHooks for PrepareInferenceHooks {
             }
         })
     }
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
-        Box::pin(async { false })
-    }
     fn before_tool_call(
         &self,
         _ctx: BeforeToolCallContext,
@@ -1127,13 +1114,21 @@ impl AgentHooks for RerouteHooks {
             }
         })
     }
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
+    fn finish_turn<'a>(
+        &'a self,
+        _: FinishTurnContext<'a>,
+        _: tokio_util::sync::CancellationToken,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>>
+    {
         // Stop only after the rerouted (second) turn, so the run reaches provider B.
         let n = self.stop_calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async move { n > 0 })
+        Box::pin(async move {
+            Ok(if n > 0 {
+                TurnDecision::Stop
+            } else {
+                TurnDecision::Natural
+            })
+        })
     }
     fn before_tool_call(
         &self,

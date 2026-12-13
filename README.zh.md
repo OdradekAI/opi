@@ -84,6 +84,7 @@ opi -m openai:gpt-4o "审查公开 API。"
 /login anthropic
 /login github-copilot
 /login openai-codex
+/login openrouter
 /logout <provider>
 ```
 
@@ -141,20 +142,36 @@ opi --export-session <ID_OR_PATH> --output session.json --format json
 ## Provider 与模型
 
 配置凭据或 Provider 设置后，运行 `opi --list-models` 查看可用模型。
+终端界面和 RPC 在后台检查已配置的 Anthropic、OpenAI、GitHub Copilot
+和 OpenAI Codex 公开目录。用 `opi --offline` 或 `PI_OFFLINE=1` 启动时，
+目录读取在本地完成。列模型和单次提示也直接读取已保存的聊天目录。
+运行 `opi --refresh-models` 可立即检查，追加 `--force` 可在四小时内再次查询。
+
+Copilot 将内置和已保存的公开目录与当前钥匙串账号的聊天清单合并。
+`--list-models`、终端模型选择器和 RPC 切换可离线使用该清单。启动 opi 或列模型时，
+可自动将 Pi 已保存的 Copilot OAuth 账号迁入系统钥匙串。
+仅配置 `COPILOT_GITHUB_TOKEN` 时，opi 使用完整的本地 Copilot 聊天目录，
+并将令牌直接发给 Copilot API。
+[迁移 Pi Copilot 账号](crates/opi-coding-agent/README.zh.md#迁移-pi-github-copilot-账号)
+
+终端和 RPC 会话会在后台刷新 OpenRouter 账号的模型、限制和价格，也可运行
+`opi --refresh-models` 立即检查。离线时读取与当前密钥和 API 端点对应的目录。
+有效的 Pi 存量密钥迁入后可直接用于首次请求。[迁移 Pi OpenRouter 账号](crates/opi-coding-agent/README.zh.md#迁移-pi-openrouter-账号)
 
 | 前缀 | 后端 | 默认认证方式 |
 | --- | --- | --- |
 | `anthropic:` | Anthropic Messages | `ANTHROPIC_API_KEY` 或 `/login anthropic` |
 | `openai:` | OpenAI Responses | `OPENAI_API_KEY` |
 | `openai-responses:` | OpenAI Responses | `OPENAI_API_KEY` |
-| `openrouter:` | OpenRouter | `OPENROUTER_API_KEY` |
+| `openrouter:` | OpenRouter | 迁入或经 `/login openrouter` 保存的密钥，其次为 `OPENROUTER_API_KEY` |
 | `mistral:` | Mistral | `MISTRAL_API_KEY` |
 | `google:` | Gemini | `GEMINI_API_KEY` |
 | `bedrock:` | AWS Bedrock Converse | AWS 环境变量或共享 profile 凭据 |
 | `azure:` | Azure OpenAI Responses 和 Chat Completions | `AZURE_OPENAI_API_KEY` 和端点或 Azure 资源名 |
 | `google-vertex:` | Vertex AI Gemini | Express 使用 `GOOGLE_CLOUD_API_KEY`；ADC 或 `VERTEX_ACCESS_TOKEN` 需要配置 project 和 location |
-| `github-copilot:` | GitHub Copilot | `/login github-copilot` 和 OS keychain |
+| `github-copilot:` | GitHub Copilot | 优先使用迁入或经 `/login github-copilot` 保存的 OAuth，其次为 `COPILOT_GITHUB_TOKEN` |
 | `openai-codex:` | OpenAI Codex Responses | `/login openai-codex` 和 OS keychain |
+| `radius:` | 通过 Pi Messages 访问 Radius | 迁移的 Pi 账号、`/login radius` 或 `RADIUS_API_KEY` |
 | 自定义 profile | OpenAI 兼容 Chat Completions | 配置的 `api_key_env` |
 
 OAuth 凭据存储在 Windows Credential Manager、macOS Keychain 或 Freedesktop
@@ -268,7 +285,7 @@ extension、启动 hook 或默认捕获路径，普通 `opi` 运行时行为不�
 
 | 表面 | 版本 |
 | --- | --- |
-| NDJSON | `NDJSON_SCHEMA_VERSION = 2` |
+| NDJSON | `NDJSON_SCHEMA_VERSION = 3` |
 | SDK / RPC | `SDK_SCHEMA_VERSION = 3` |
 
 精确契约以 crate 文档和实际输出的 schema/version header 为准，不能从 workspace

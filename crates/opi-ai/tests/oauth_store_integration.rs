@@ -22,6 +22,7 @@ fn credential(access: &str, expires: i64) -> OAuthCredential {
         client_id: Some("issued-client".into()),
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
         scopes: Some(vec!["model.read".into()]),
     }
 }

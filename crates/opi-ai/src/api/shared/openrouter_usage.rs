@@ -38,8 +38,16 @@ fn valid_cost(value: Option<f64>) -> Option<f64> {
 }
 
 /// Apply a complete OpenRouter billed total while preserving catalog components.
+#[cfg(feature = "provider-openrouter-usage")]
 pub fn apply_openrouter_reported_cost(
     usage: &mut crate::types::usage::Usage,
+    reported: &OpenRouterUsageAccounting,
+) {
+    apply_openrouter_billed_total(&mut usage.cost, reported);
+}
+
+pub(crate) fn apply_openrouter_billed_total(
+    breakdown: &mut crate::types::usage::CostBreakdown,
     reported: &OpenRouterUsageAccounting,
 ) {
     let Some(cost) = valid_cost(reported.cost) else {
@@ -47,8 +55,8 @@ pub fn apply_openrouter_reported_cost(
     };
     match reported.is_byok {
         Some(false) => {
-            usage.cost.total = cost;
-            usage.cost.total_from_provider = true;
+            breakdown.total = cost;
+            breakdown.total_from_provider = true;
         }
         Some(true) => {
             let Some(details) = reported.cost_details.as_ref() else {
@@ -67,8 +75,8 @@ pub fn apply_openrouter_reported_cost(
             let Some(upstream) = upstream.filter(|value| value.is_finite()) else {
                 return;
             };
-            usage.cost.total = cost + upstream;
-            usage.cost.total_from_provider = true;
+            breakdown.total = cost + upstream;
+            breakdown.total_from_provider = true;
         }
         None => {}
     }

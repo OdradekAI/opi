@@ -450,12 +450,12 @@ impl SecretRedactor {
         }
     }
 
-    fn is_sensitive_field(&self, name: &str) -> bool {
+    pub(crate) fn is_sensitive_field(&self, name: &str) -> bool {
         let lower = name.to_lowercase();
         self.sensitive_fields.iter().any(|f| f == &lower)
     }
 
-    fn matches_value_pattern(&self, value: &str) -> bool {
+    pub(crate) fn matches_value_pattern(&self, value: &str) -> bool {
         self.value_regexes.iter().any(|regex| regex.is_match(value))
     }
 }

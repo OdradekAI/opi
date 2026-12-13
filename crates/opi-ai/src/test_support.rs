@@ -1,5 +1,7 @@
 //! Credential-free scripted providers for tests.
 //!
+//! Use [`faux::FauxProvider`] to generate streaming events and usage from
+//! assistant replies or response factories.
 //! Use [`MockProvider`] to script prepared chat attempts and inspect the call
 //! history. [`ScriptedDeferredBackend`] supplies explicit fetch and cancel for
 //! deferred replies. [`single_route_collection`] registers the chat route with
@@ -23,6 +25,8 @@ use crate::types::ApiId;
 use crate::types::deferred::DeferredHandle;
 use crate::{CompatMetadata, Models};
 use secrecy::SecretString;
+
+pub mod faux;
 
 /// Minimal native-helper environment rooted in an owned fixture directory.
 /// No credential or proxy environment is inherited. Windows reads only its
@@ -291,12 +295,20 @@ impl MockProvider {
 
 /// Helper: build a base `AssistantMessage` for fixture construction.
 pub fn base_assistant() -> AssistantMessage {
+    assistant_template(
+        crate::ApiKind::Anthropic,
+        "mock".into(),
+        "mock-model".into(),
+    )
+}
+
+fn assistant_template(api: crate::ApiKind, provider: String, model: String) -> AssistantMessage {
     AssistantMessage {
         projection: None,
         content: vec![],
-        api: crate::ApiKind::Anthropic,
-        provider: "mock".into(),
-        model: "mock-model".into(),
+        api,
+        provider,
+        model,
         response_model: None,
         // Mock histories carry no wire provenance: replay treats them as
         // legacy-unknown (fail-closed) exactly like hand-built records.
@@ -349,6 +361,7 @@ pub fn tool_call_response(
         id: tool_call_id.into(),
         name: tool_name.into(),
         arguments: arguments.into(),
+        namespace: None,
         arguments_error: None,
         signature: None,
     };

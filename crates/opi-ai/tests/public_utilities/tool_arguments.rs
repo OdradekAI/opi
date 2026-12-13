@@ -58,33 +58,62 @@ fn parse_streaming_json_prefers_full_parse_with_repair() {
 }
 
 #[test]
-fn parse_streaming_json_falls_through_partial_then_repaired_then_empty() {
+fn parse_streaming_json_prefers_a_usable_raw_prefix() {
     // Cascade step 2: partial completion of the raw text.
     assert_eq!(
         parse_streaming_json("{\"a\": \"hel"),
         serde_json::json!({"a": "hel"})
     );
-    // Cascade step 3: raw partial cannot parse (invalid escape), the
-    // repaired partial can.
+    // The raw prefix can still publish the text before an unfinished escape.
     assert_eq!(
         parse_streaming_json(r#"{"a": "x\q"#),
-        serde_json::json!({"a": "x\\q"})
+        serde_json::json!({"a": "x"})
     );
     // Cascade step 4: nothing works - display gets a valid empty object.
     assert_eq!(parse_streaming_json("{ ,"), serde_json::json!({}));
 }
 
 #[test]
-fn partial_completion_fills_dangling_structures() {
-    // Dangling key and dangling value complete to null.
-    assert_eq!(
-        parse_streaming_json("{\"a\""),
-        serde_json::json!({"a": null})
+fn pi_1_6_1_helper_and_incremental_preview_have_distinct_boundaries() {
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../data/pi-1.6.1-partial-json.json")).unwrap();
+    let mut differences = Vec::new();
+    let mut checkpoints = 0;
+    for (name, rows) in cases.as_object().unwrap() {
+        let mut stream = opi_ai::streaming_json::ToolCallArgumentsStream::new();
+        for (index, expected) in rows.as_array().unwrap().iter().enumerate() {
+            stream.append(expected["delta"].as_str().unwrap());
+            checkpoints += 1;
+            let legacy = parse_streaming_json(stream.text());
+            let typed = stream.snapshot();
+            let (final_text, error) = stream.finish();
+            let final_value = if error.is_some() {
+                assert_eq!(final_text, stream.text());
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(&final_text).unwrap()
+            };
+            let actual = serde_json::json!({
+                "delta": expected["delta"], "legacy": legacy, "typed": typed,
+                "final": final_value, "invalid": error.is_some(),
+            });
+            if !opi_ai::schema::equal(&actual, expected) {
+                differences.push(format!("{name}/{index}: expected {expected}, got {actual}"));
+            }
+        }
+    }
+    println!(
+        "PARTIAL_JSON {} cases, {checkpoints} checkpoints",
+        cases.as_object().unwrap().len()
     );
-    assert_eq!(
-        parse_streaming_json("{\"a\": "),
-        serde_json::json!({"a": null})
-    );
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
+fn partial_completion_omits_unfinished_members() {
+    // An unfinished member leaves a usable object.
+    assert_eq!(parse_streaming_json("{\"a\""), serde_json::json!({}));
+    assert_eq!(parse_streaming_json("{\"a\": "), serde_json::json!({}));
     // Trailing separators are dropped; containers close in order.
     assert_eq!(
         parse_streaming_json("{\"a\": 1,"),
@@ -95,11 +124,8 @@ fn partial_completion_fills_dangling_structures() {
         parse_streaming_json("{\"a\": {\"b\": \"v"),
         serde_json::json!({"a": {"b": "v"}})
     );
-    // Truncated numbers and literals complete conservatively.
-    assert_eq!(
-        parse_streaming_json("{\"a\": 1."),
-        serde_json::json!({"a": 1})
-    );
+    // An unfinished fraction is omitted. A recognized literal can be completed.
+    assert_eq!(parse_streaming_json("{\"a\": 1."), serde_json::json!({}));
     assert_eq!(
         parse_streaming_json("{\"a\": tru"),
         serde_json::json!({"a": true})

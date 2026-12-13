@@ -5,6 +5,8 @@ use crate::types::model::WireApi;
 mod redaction;
 mod service_fault;
 pub use redaction::safe_excerpt;
+#[cfg(feature = "provider-bedrock")]
+pub(crate) use service_fault::classify_smithy_error_name;
 pub use service_fault::{SmithyErrorClass, classify_service_failure};
 
 /// Redaction-safe public summary carried by free-form [`ProviderError`] classes.
@@ -109,7 +111,7 @@ impl ProviderErrorSummary {
     ///
     /// Callers must not read a provider-controlled response body solely to
     /// construct this summary.
-    #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
+    #[cfg(feature = "http-transport")]
     pub(crate) fn from_http_response(status: u16) -> Self {
         Self(
             format!("HTTP {status}: {}", Self::REDACTED).into_boxed_str(),
@@ -275,6 +277,7 @@ pub struct ProviderStreamFailure {
     message: crate::types::message::AssistantMessage,
     cause: ProviderError,
     response_received: bool,
+    acquisition_retry: Option<crate::retry::HttpRetryAdvice>,
     // Preserve preparation cancellation origin independently of the caller token.
     call_cancelled: bool,
 }
@@ -315,6 +318,23 @@ impl std::fmt::Debug for ProviderStreamFailure {
 }
 
 impl ProviderError {
+    /// Preserve a verified failure signal for the assistant message without
+    /// changing the typed cause or the adapter's partial state.
+    #[cfg(feature = "provider-protocol-common")]
+    pub(crate) fn with_assistant_error_detail(mut self, detail: Option<&'static str>) -> Self {
+        let Some(detail) = detail else {
+            return self;
+        };
+        if !matches!(self, Self::StreamFailure(_)) {
+            let message = crate::stream::setup_failure_message(&self);
+            self = self.with_partial(message);
+        }
+        if let Self::StreamFailure(failure) = &mut self {
+            failure.message.error_message = Some(detail.to_owned());
+        }
+        self
+    }
+
     pub(crate) fn with_partial(self, message: crate::types::message::AssistantMessage) -> Self {
         match self {
             Self::StreamFailure(_) => self,
@@ -322,6 +342,7 @@ impl ProviderError {
                 message,
                 cause,
                 response_received: false,
+                acquisition_retry: None,
                 call_cancelled: false,
             })),
         }
@@ -352,6 +373,43 @@ impl ProviderError {
 
     pub(crate) fn response_received(&self) -> bool {
         matches!(self, Self::StreamFailure(failure) if failure.response_received)
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-bedrock",
+        feature = "provider-gemini",
+        feature = "provider-openai-chat",
+        feature = "provider-openai-codex-responses",
+        feature = "provider-openai-responses"
+    ))]
+    pub(crate) fn with_http_retry(mut self, advice: crate::retry::HttpRetryAdvice) -> Self {
+        if !matches!(self, Self::StreamFailure(_)) {
+            let message = crate::stream::setup_failure_message(&self);
+            self = self.with_partial(message);
+        }
+        if let Self::StreamFailure(failure) = &mut self {
+            failure.acquisition_retry = Some(advice);
+        }
+        self
+    }
+
+    pub(crate) fn acquisition_retry(&self) -> Option<crate::retry::HttpRetryAdvice> {
+        match self {
+            Self::StreamFailure(failure) => failure.acquisition_retry,
+            _ => None,
+        }
+    }
+
+    #[cfg(any(feature = "provider-bedrock", feature = "provider-gemini"))]
+    pub(crate) fn map_partial(
+        mut self,
+        f: impl FnOnce(&mut crate::types::message::AssistantMessage),
+    ) -> Self {
+        if let Self::StreamFailure(failure) = &mut self {
+            f(&mut failure.message);
+        }
+        self
     }
 
     pub(crate) fn into_stream_parts(

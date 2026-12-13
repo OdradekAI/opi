@@ -246,12 +246,14 @@ impl ProductCompactionHooks {
                 .context_window
                 .saturating_sub(RESERVE_TOKENS)
         });
-        let tokens = opi_ai::context::estimate_context_tokens(
-            Some(&self.system),
-            &agent_messages_to_llm(&state.context),
-            &self.tools,
-        )
-        .tokens;
+        let messages = agent_messages_to_llm(&state.context);
+        let tools = if opi_ai::transcript::get_current_tools(&messages).is_empty() {
+            self.tools.as_slice()
+        } else {
+            &[]
+        };
+        let tokens =
+            opi_ai::context::estimate_context_tokens(Some(&self.system), &messages, tools).tokens;
         if tokens <= threshold && manual.is_none() {
             return Ok(Some(state));
         }
@@ -276,21 +278,27 @@ impl ProductCompactionHooks {
         else {
             if manual.is_some() {
                 let pending = evidence.begin_compaction(trigger).map_err(evidence_error)?;
-                evidence.emit_event(AgentEvent::CompactionStart { reason });
+                evidence
+                    .emit_event(AgentEvent::CompactionStart { reason })
+                    .await;
                 evidence
                     .finish_compaction(pending, opi_agent::evidence::CompactionOutcome::Aborted)
                     .map_err(evidence_error)?;
-                evidence.emit_event(AgentEvent::CompactionEnd {
-                    reason,
-                    result: None,
-                    aborted: true,
-                    error_message: Some("nothing to compact".into()),
-                });
+                evidence
+                    .emit_event(AgentEvent::CompactionEnd {
+                        reason,
+                        result: None,
+                        aborted: true,
+                        error_message: Some("nothing to compact".into()),
+                    })
+                    .await;
             }
             return Ok(Some(state));
         };
         let pending = evidence.begin_compaction(trigger).map_err(evidence_error)?;
-        evidence.emit_event(AgentEvent::CompactionStart { reason });
+        evidence
+            .emit_event(AgentEvent::CompactionStart { reason })
+            .await;
         let mut request = summary_request(&plan.compacted, &spec, cancel.clone());
         request.max_tokens =
             Some((RESERVE_TOKENS * 4 / 5).min(model.capabilities.max_output_tokens));
@@ -346,12 +354,14 @@ impl ProductCompactionHooks {
                     opi_agent::evidence::CompactionOutcome::Failed
                 };
                 let _ = evidence.finish_compaction(pending, outcome);
-                evidence.emit_event(AgentEvent::CompactionEnd {
-                    reason,
-                    result: None,
-                    aborted: true,
-                    error_message: Some(error.to_string()),
-                });
+                evidence
+                    .emit_event(AgentEvent::CompactionEnd {
+                        reason,
+                        result: None,
+                        aborted: true,
+                        error_message: Some(error.to_string()),
+                    })
+                    .await;
                 return Err(error);
             }
         };
@@ -484,7 +494,23 @@ impl AgentHooks for ProductCompactionHooks {
         true
     }
     fn convert_to_llm(&self, messages: &[AgentMessage]) -> Result<Vec<Message>, AgentError> {
-        self.inner.convert_to_llm(messages)
+        let mut messages = self.inner.convert_to_llm(messages)?;
+        // The product rebuilds its configured prompt independently of session
+        // history so old or compacted sessions keep the same request binding.
+        if let Some(prompt) =
+            opi_ai::transcript::create_initial_system_message(Some(&self.system), &[])
+        {
+            if let Some(Message::System(initial)) = messages.first_mut()
+                && initial.timestamp_ms == 0
+                && initial.content.is_empty()
+                && initial.sections.is_empty()
+            {
+                initial.content = prompt.content;
+            } else {
+                messages.insert(0, Message::System(prompt));
+            }
+        }
+        Ok(messages)
     }
     fn transform_context(
         &self,
@@ -493,12 +519,15 @@ impl AgentHooks for ProductCompactionHooks {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<AgentMessage>, AgentError>> + Send>> {
         self.inner.transform_context(messages, signal)
     }
-    fn should_stop_after_turn(
-        &self,
-        ctx: opi_agent::hooks::ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        self.inner.should_stop_after_turn(ctx)
+    fn finish_turn<'a>(
+        &'a self,
+        ctx: opi_agent::hooks::FinishTurnContext<'a>,
+        signal: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<opi_agent::hooks::TurnDecision, AgentError>> + Send + 'a>>
+    {
+        self.inner.finish_turn(ctx, signal)
     }
+
     fn before_tool_call(
         &self,
         ctx: opi_agent::hooks::BeforeToolCallContext,
@@ -587,12 +616,14 @@ impl AgentHooks for ProductCompactionHooks {
             if cancel.is_cancelled() {
                 let _ = evidence
                     .finish_compaction(pending, opi_agent::evidence::CompactionOutcome::Aborted);
-                evidence.emit_event(AgentEvent::CompactionEnd {
-                    reason,
-                    result: None,
-                    aborted: true,
-                    error_message: Some("compaction cancelled before commit".into()),
-                });
+                evidence
+                    .emit_event(AgentEvent::CompactionEnd {
+                        reason,
+                        result: None,
+                        aborted: true,
+                        error_message: Some("compaction cancelled before commit".into()),
+                    })
+                    .await;
                 return Err(AgentError::Cancelled);
             }
             let result = plan.candidate_context(&summary);
@@ -634,12 +665,14 @@ impl AgentHooks for ProductCompactionHooks {
                             opi_agent::diagnostic::code::CODE_SESSION_COMPACTED, opi_agent::diagnostic::SOURCE_SESSION,
                             "conversation compacted").details(serde_json::json!({"tokens_before":wire.tokens_before,"tokens_after":wire.tokens_after,"summary_source":"provider"})));
                     }
-                    evidence.emit_event(AgentEvent::CompactionEnd {
-                        reason,
-                        result: Some(wire),
-                        aborted: false,
-                        error_message: None,
-                    });
+                    evidence
+                        .emit_event(AgentEvent::CompactionEnd {
+                            reason,
+                            result: Some(wire),
+                            aborted: false,
+                            error_message: None,
+                        })
+                        .await;
                     Ok(PreparationCommit::ExternalStateCommitted)
                 }
                 Err(error) => {
@@ -652,12 +685,14 @@ impl AgentHooks for ProductCompactionHooks {
                         opi_agent::evidence::CompactionOutcome::Failed
                     };
                     let _ = evidence.finish_compaction(pending, outcome);
-                    evidence.emit_event(AgentEvent::CompactionEnd {
-                        reason,
-                        result: None,
-                        aborted: true,
-                        error_message: Some(error.to_string()),
-                    });
+                    evidence
+                        .emit_event(AgentEvent::CompactionEnd {
+                            reason,
+                            result: None,
+                            aborted: true,
+                            error_message: Some(error.to_string()),
+                        })
+                        .await;
                     Err(error)
                 }
             }
@@ -734,6 +769,7 @@ mod tests {
                     id: "invented".into(),
                     name: "read".into(),
                     arguments: "{}".into(),
+                    namespace: None,
                     arguments_error: None,
                     signature: None,
                 },

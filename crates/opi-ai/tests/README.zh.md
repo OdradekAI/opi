@@ -245,6 +245,10 @@ tests/support/oauth_radius.rs
 tests/support/oauth_store.rs
 ```
 
+`oauth_radius` 连续验证令牌交换失败和成功时的浏览器回调。Pi 差分使用同一回环网关，
+核对回调状态、交换顺序、脱敏和端口复用。
+`interaction::` 用例使用同一网关核对地址规范化、查询串替换、刷新门槛和写入后的有效期。
+
 crypto 的生产模块仅保留测试声明：
 
 ```rust,ignore
@@ -290,14 +294,15 @@ Bedrock fixture target 保留一个 executable，覆盖 AWS credential source �
 `lifecycle.rs` 保留 25 项 HTTP、callback、request-header 和 prepared-call 断言。
 `aws_credentials.rs` 现在是 credential-source 主题索引。其 `support.rs` 拥有共享 source
 fixture 与 helper contract，`chain.rs` 拥有 15 项 environment/profile/process 优先级断言，
-`role_sources.rs` 拥有 11 项 assume-role/MFA/web-identity 断言，`metadata.rs` 拥有 9 项
+`role_sources.rs` 拥有 11 项 assume-role/MFA/web-identity 断言，`metadata.rs` 拥有 10 项
 ECS/IMDS 断言，嵌套的 `lifecycle.rs` 拥有 11 项 Models、HTTP、取消和 frozen-process 断言。
 `aws_sso.rs` 现在是 SSO 主题索引。其 `support.rs` 拥有共享 SSO、login、refresh 和 DPoP
 fixture，`discovery.rs` 拥有 9 项 source discovery 与 federation 断言，`expiry.rs` 拥有
 11 项 expiry 与 passive-refresh 断言，`login.rs` 拥有 8 项 login 与 DPoP 断言，`chain.rs`
 拥有 3 项 precedence 与 throttling 断言。SSO 主题通过索引复用 credential helper。
 `fixtures.rs` 拥有根 target 与各主题共享的 request、event-stream bytes、auth 和
-response helper。`builtin_routes.rs` 拥有 8 项 builtin 注册与本地 endpoint 断言，
+response helper。`builtin_routes.rs` 拥有 13 项 builtin 注册与本地 endpoint 断言，
+涵盖 SSO 缓存发现、IMDS 端点配置、STS 代理、可重试模型响应的次数上限和模型证书拒绝的终态。
 `constrained_guard.rs` 拥有 2 项 strict sampling 断言，`converse_adapter.rs` 现在是
 adapter 主题索引。`projection.rs` 拥有 13 项 request 与 message projection 断言，
 `stream.rs` 拥有 6 项 stream、stop-reason、usage 与 strict-tool 断言，`replay.rs`
@@ -330,7 +335,9 @@ submit/fetch/cancel lifecycle contract。修改 `fixtures.rs` 或根索引时运
 
 Vertex fixture target 保留一个 executable。`fixtures.rs` 负责共享 request、stream、
 provider 和本地 response helper，本身不拥有断言。`builtin_routes.rs` 负责 builtin 注册与
-跨 provider route 用例。`wire.rs` 负责 endpoint、auth、catalog、model resolution、request
+跨 provider route 用例，涵盖默认 ADC 刷新、显式空 `NO_PROXY` 的优先级、CONNECT
+请求形式和代理鉴权头与凭据头隔离。`adc_owner_regressions`
+核对同源令牌重定向及跨源凭据请求零发送。`wire.rs` 负责 endpoint、auth、catalog、model resolution、request
 body、SSE、tool、error 与 usage projection。`lifecycle.rs` 负责本地 HTTP、timeout、
 cancellation、body limit 与 header routing。`adc_vertex.rs`、`adc_external.rs` 和
 `adc_impersonation.rs` 分别负责三类 ADC credential-source contract。`callbacks.rs`、
@@ -384,6 +391,16 @@ topic index，`node5/fixtures.rs` 负责 replay builder，`node5/replay.rs` 负�
 regression。package consumer 保持为 `provider-pi-messages`。修改共享 fixture 或主题索引时，
 运行完整 `chat_pi_messages` target。
 
+`classifier_contract` 覆盖 Pi Decision 的请求、类型化答案及结果元数据。
+具名测试 `pi_decision::paired_driver` 由共用 HTTP 对端的重放脚本运行。
+`radius_builtin_catalog` 覆盖内置 Radius 的刷新、持久化和分类请求。
+其中 `catalog_auth::` 用例通过公开的刷新入口检查 OAuth 门槛、凭据写入与发现请求顺序、
+取消和失败。
+`catalog_auth::lifecycle::` 还会暂缓令牌响应和旧目录响应，检查重叠刷新。
+旧目录通过 `Models::import_radius_catalog` 导入，再从重新打开的存储核对结果。
+Pi Decision 复跑命令
+· [Radius 目录复跑命令](../../../scripts/pi-sdk-conformance/differential/README.md#radius-catalog-credentials-in-pi-161)
+
 认证契约 target 保留一个 executable。`errors.rs` 负责 typed credential failure、object-safe
 auth contract 与 redaction 断言。`fixtures.rs` 负责共享 resolver/store context、OAuth
 替身、存储 API key 构造函数，以及 native 与 impersonated ADC 共同使用的合成 service-account key。
@@ -418,8 +435,8 @@ mutation、barrier、receipt 与 passive refresh handoff。`adc_native.rs`、`ad
 | 主题 | 筛选 | 负责验证 |
 | --- | --- | --- |
 | `ordinary.rs` | `ordinary::` | 普通调用和裸 `ChatStream::start` 的执行进度、初始化、事件顺序与类型化结果 |
-| `deferred.rs` | `deferred::` | Deferred fetch 的就绪及结果时序，以及该 fetch 的源释放与 poll 结算 |
-| `terminal_release.rs` | `terminal_release::` | started、普通和 prepared 调用的 EOF 与源释放，包括 abort 等待和 attempt 封存 |
+| `deferred.rs` | `deferred::` | 源 EOF 前交付 Deferred 终态、结果及公开 EOF，覆盖消费者丢弃、本地取消和显式等待清理 |
+| `terminal_release.rs` | `terminal_release::` | 普通调用在源 EOF 前交付终态与结果，显式清理等待、abort、prepared 调用及 attempt 封存 |
 
 `fixtures.rs` 负责目标内共用的受控 channel、尾部屏障和 chat 调用搭建。修改它或根索引会选中三个主题。
 可把主题路径交给 selector，也可在 `cargo test --locked --offline -p opi-ai --no-default-features --test execution_lifecycle` 后加 `--` 和对应筛选。
@@ -489,12 +506,12 @@ target。`catalog_restore.rs` 直接引用跨 target 的 `tests/support/catalog_
 | --- | --- | --- |
 | `response_parsing.rs` | `response_parsing::` | HTTP/1 响应头大小与数量、chunk framing、trailer 和 EOF 接受边界 |
 | `redirects_and_disconnects.rs` | `redirects_and_disconnects::` | 同源和跨源重定向、受保护请求头、发送预算及响应接收前后的失败 |
-| `https_proxy.rs` | `https_proxy::` | 外层 TLS、CONNECT、内层 TLS 和限定范围的 `NO_PROXY` 绕行 |
+| `https_proxy.rs` | `https_proxy::` | 外层 TLS、CONNECT、内层 TLS、模型请求绕行代理，以及独立的 AWS 和 ADC 凭据信任与路由 |
 
 `fixtures.rs` 持有共用的请求读取器、脚本 peer、请求记录和 Models Chat 调用驱动。
 根索引和这个 fixture 都选中完整 target。解析边界响应、重定向脚本及 TLS/CONNECT
 组装随各自主题维护。证书和密钥来自共享的 `tests/support/tls_fixtures.rs`，其路径
-选中全部六个消费者。[共享 fixture 清单](support/OWNERS.tsv)
+选中全部七个消费者。[共享 fixture 清单](support/OWNERS.tsv)
 
 外部 `consumer-http` 在 ordinary 和 caller-union 依赖图下验证公开 Models 和 HTTP
 transport 请求，包括 HTTP 代理和绕行。解包后的 `http_acceptance` 验证细粒度解析边界
@@ -513,7 +530,7 @@ transport 请求，包括 HTTP 代理和绕行。解包后的 `http_acceptance` 
 
 目标内的 `fixtures.rs` 负责本地 TLS peer 及 HttpClient 到 Models Chat 的调用驱动。
 它和根索引都选中完整 target。共享的 `tests/support/tls_fixtures.rs` 负责证书和密钥
-材料，其路径选中包括 `ws_upgrade` 在内的六个消费者。
+材料，其路径选中包括 `ws_upgrade` 在内的七个消费者。
 [共享 fixture 清单](support/OWNERS.tsv)
 
 外部 `crypto` 归档消费者使用自己的测试 peer 和信任材料，在 ordinary 和 caller-union
@@ -529,11 +546,21 @@ transport 请求，包括 HTTP 代理和绕行。解包后的 `http_acceptance` 
 | `chat_matrix.rs` | `chat_matrix::` | 单个 Models 实例的十条 Chat 路由，覆盖内置注册、注入认证和连接本地 peer 的协议适配器 |
 | `classifier_and_images.rs` | `classifier_and_images::` | System One、Workers AI、OpenAI Decisions 和 llama.cpp 分类的类型化分发，以及 OpenRouter 图像生成 |
 | `models_contract.rs` | `models_contract::` | 选项准入、回调、计时、工具续接、实例隔离、构造、零 I/O 查询、合法大集合及显式 Deferred fetch |
+| `provider_dependencies.rs` | `provider_dependencies::` | 七组供应商的受控 HTTP 验证，覆盖 Azure Chat 和 Responses 查询、响应与重试回调、取消尾事件及 Bedrock 请求 ID |
+| `provider_dependencies/anthropic_auth.rs` | `provider_dependencies::anthropic_auth::` | 订阅标头、身份联合交换、beta 优先级、用户资料与 workspace 标头，以及旧输出格式转换和发包前失败 |
+| `provider_dependencies/anthropic_federation_transport.rs` | `provider_dependencies::anthropic_federation_transport::` | 凭据交换重定向和实际请求次数、标头和断言传输、失败脱敏、回环证书校验和 ALPN 协商 |
+| `provider_dependencies/anthropic_threads.rs` | `provider_dependencies::anthropic_threads::` | 线程创建、文本与工具增量续接、输出格式与续接占用、回调时序、重试、清理和缓存停用 |
+| `provider_dependencies/lazy_bedrock_oauth.rs` | `provider_dependencies::lazy_bedrock_oauth::` | Bedrock 首次调用和单一尝试预算，Radius OAuth 取消、基于源地址的凭据路径及复用 |
+| `provider_dependencies/bedrock_hosts.rs` | `provider_dependencies::bedrock_hosts::` | Bedrock 原生流、Pi 静态模块、Bun、Node Worker 和 workerd，含 `nodejs_compat` 下的延迟注册 |
+| `provider_dependencies/lazy_responses.rs` | `provider_dependencies::lazy_responses::` | Responses 注册、发包前的失败与取消、首次使用和复用，以及 span 中记录的请求推理级别 |
+| `provider_dependencies/oauth_first_use.rs` | `provider_dependencies::oauth_first_use::` | Models 的八条 OAuth 流程、交互前取消、首次凭据交换和存储后复用 |
 
 `fixtures.rs` 负责 Chat 和 Models 共享的认证读取记录器、请求构造器和 SSE 应答。
 专用 peer、应答和断言就地维护。根索引和共享 fixture 路径均选中完整 target。生产路径
 仍可单独选中 `assembled_matrix_drives` 和
 `classifier_and_image_apis_answer_typed_through_one_instance` 两条具名用例。
+普通 Cargo 测试执行 Rust 断言。版本化重放用实际安装的 Pi 1.6.1 SDK
+访问同一组对端。[复跑命令](../../../scripts/pi-sdk-conformance/differential/README.md#pi-161-provider-dependencies)
 
 外部 `consumer-readme` 在两种调用方 feature 配置下执行 Cargo 归档附带的三个示例。
 解包后的 `external_sdk` target 验证上述完整矩阵和公共合同。
@@ -597,6 +624,23 @@ Codex 和 Anthropic 路径的实际请求投影。
 策略。`bedrock_retry` 负责 Bedrock Converse 专属重试及请求重建。`whole_call_retry`
 负责已经结束的调用的显式整次重试。
 [HTTP 归档 runner](../../../scripts/pi-sdk-conformance/package_slice.py)
+
+`bedrock_retry` 也核对手动注册的 direct、原生和简化调用的实际请求次数。
+简化入口的对端在两次 503 后准备成功响应，用于检测是否出现第三次请求。
+预算为一和取消的样本各要求只发送一次。
+严格工具用例核对重建命令的新 invocation ID，以及等待自适应发送令牌时的取消。
+`strict_sessions::` 核对会话记忆、重试载荷和具名清理，启用 `provider-anthropic`
+时也核对两个供应商之间的共享。
+RestJson 用例核对错误名优先级、已建模的重试分类、实际发包数及未知头部和正文值的脱敏。
+
+`builtin_native_scoped` 验证内置 Bedrock 如何从宿主和所选共享 profile 得出重试
+模式和上限。通过签名请求观察上限，并检查空值与无效值的模式选择。
+其 `lookup::` 用例在供应商及模型查询和实际聊天中核对 Bedrock 与 Vertex 调用级凭据，
+包括存储读取、bearer 和 SigV4 选择、ADC 交换、Vertex 集合路径、取消和请求数。
+双端用例使用 Pi 1.6.1 发布包，复用同一回环对端。
+[云凭据查询复跑](../../../scripts/pi-sdk-conformance/differential/README.md#builtin-cloud-credential-queries-and-dispatch)
+`bedrock_fixtures` 核对每次准备调用固定策略、显式策略跳过 profile 查找，以及
+内置瞬态错误采用发布锁中的 Smithy 退避常量。
 
 `whole_call_retry` 由 `retry` 持有，使用 `builtins` 验证整次调用重试的公共合同。
 可向选择器传入 `tests/whole_call_retry/` 下的主题路径，或使用下表的 libtest 筛选词。
@@ -692,18 +736,32 @@ header 和 env API。完整断言由实际解包后以 `builtins` 运行的 `pub
 | `container_keywords.rs` | `container_keywords::` | 数组与对象的数量边界、元素、属性及依赖 |
 | `applicators.rs` | `applicators::` | 分支选择及已校验属性与元素的传播 |
 | `reference_resolution.rs` | `reference_resolution::` | 指针、锚点、资源身份、枚举顺序和求值递归 |
-| `admission.rs` | `admission::` | 编译诊断与资源遍历，包括递归 frame |
+| `admission.rs` | `admission::` | 离线编译、命名资源索引和已退役工具递归声明 |
 | `stack_safety.rs` | `stack_safety::` | 在子进程的 2 MiB 线程栈上验证深层编译、校验、引用查找和释放 |
 
 根索引和 `fixtures.rs` 选中完整 target，共用 helper 使用公开 compile/check API。
 `corpus.rs` 持有 `tests/data/schema-cases.jsonl` 和 `tests/data/schema-expected.json`
-的断言。修改数据时可直接运行 `corpus::`，并查看选择器的扩检提示。深栈测试使用带模块
+的断言。长度和引用样本附有 Pi 1.6.1 的判定，原 TypeBox 观测仍可追溯。
+修改数据时可直接运行 `corpus::`，并查看选择器的扩检提示。深栈测试使用带模块
 前缀的名称选中子用例，验证执行完成后才通过。
 
 外部 `opi-sdk-conformance-consumer` 在两种 feature 配置下各运行 73 项具名 Schema
 检查。实际 SDK 归档还可运行完整的 `schema_engine` 集成测试。工具参数归一化和公开
 错误路径由 `schema_public` 持有。
 [Schema 归档 runner](../../../scripts/pi-sdk-conformance/run_early_package_proof.py)
+
+`schema_public::pi_1_6_1` 覆盖公开构造器、引用注册表、标准与自定义格式、
+参数副本和 JSON 相等性。用 `--show-output` 运行这四项测试，生成供固定 Pi
+基准比较的 Rust 轨迹。复跑命令
+
+`schema_public::alignment` 覆盖资源索引、Draft 7 引用同级关键字、动态作用域、
+有序错误报告及单值转数组。用 `--test-threads 1 --show-output` 运行 `alignment::`，
+可将六项 Rust 测试的轨迹与 Pi 1.6.1 发布包对照。复跑命令
+
+`schema_public::finish` 核对 URI 身份、诊断字面量、跨 Draft 转换、递归联合和工具脱敏。
+用 `finish::` 和 `--test-threads 1 --show-output` 定向复跑发布包对照。
+全语料复跑器使用 Cargo 报告的候选库，逐个读取固定 Pi 快照中 Draft 7 和 2020-12 的文件。
+复跑命令
 
 `custom_provider_registration` 由 `models` 持有，可关闭默认 feature 运行。
 可传入 `tests/custom_provider_registration/` 下的文件路径，或使用对应的 libtest

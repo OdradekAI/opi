@@ -49,10 +49,11 @@ pub use types::model as model_info;
 pub mod models;
 pub use auth::mutation;
 pub mod provider;
-#[cfg(feature = "provider-protocol-common")]
 pub mod providers;
 pub mod registry;
 pub mod replay;
+pub mod request_options;
+mod retained_sessions;
 pub mod retry;
 
 pub use retry::retry_assistant_call;
@@ -75,18 +76,18 @@ pub use api::contract::{
     NativeOptions, SimpleOptions, SimpleToolChoice,
 };
 pub use api::shared::headers::{
-    ProviderHeaders, ProviderHeadersError, merge_provider_header_sources,
+    ProviderHeaders, ProviderHeadersError, headers_to_record, merge_provider_header_sources,
 };
 pub use auth::{
     AmbientAuthContext, AuthContext, AuthContextError, AuthFallback, AuthInvalidPolicy,
     AuthProvenance, AuthProvenanceSource, AuthResolver, AuthScheme, AwsCredentialSource,
-    AwsSigV4Credentials, LoginPresenter, OAuthCredential, OAuthLoginMethod, OAuthProvider,
-    ResolvedAuth, StaticAuthResolver,
+    AwsSigV4Credentials, ChatAuthOptions, LoginPresenter, OAuthCredential, OAuthLoginMethod,
+    OAuthProvider, ResolvedAuth, StaticAuthResolver,
 };
 pub use callbacks::{CallbackError, ORDINARY_PAYLOAD_VARIANT, RequestCallbacks};
 #[cfg(feature = "provider-protocol-common")]
 pub use catalog::HttpCatalogSource;
-pub use catalog::{CatalogRefreshContext, DynamicCatalogSource, ModelsStore};
+pub use catalog::{CatalogRefreshContext, DynamicCatalogSource, InMemoryModelsStore, ModelsStore};
 pub use credential::{
     ApiKeyCredential, BoxAuthFuture, Credential, CredentialSource, CredentialStore,
     CredentialStoreError,

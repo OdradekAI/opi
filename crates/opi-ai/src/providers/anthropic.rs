@@ -100,6 +100,8 @@ impl AnthropicRouteContext {
     ) -> Self {
         let default_base_url =
             default_base_url.unwrap_or_else(|| "https://api.anthropic.com".into());
+        let beta_messages_query = matches!(provider_id.as_str(), "anthropic" | "vercel-ai-gateway");
+        let copilot_headers = provider_id == "github-copilot";
         Self {
             provider_id,
             default_base_url,
@@ -107,7 +109,8 @@ impl AnthropicRouteContext {
             headers,
             auth_invalid_policy: AuthInvalidPolicy::Static,
             direct_oauth_beta,
-            copilot_headers: false,
+            beta_messages_query,
+            copilot_headers,
             client,
             federation: Default::default(),
         }
@@ -116,6 +119,13 @@ impl AnthropicRouteContext {
     /// Override how this route classifies provider 401/403 responses.
     pub fn with_auth_invalid_policy(mut self, policy: AuthInvalidPolicy) -> Self {
         self.auth_invalid_policy = policy;
+        self
+    }
+
+    /// Use the beta Messages resource selected by the builtin SDK factory.
+    #[cfg(feature = "builtins")]
+    pub(crate) fn with_beta_messages_query(mut self) -> Self {
+        self.beta_messages_query = true;
         self
     }
 

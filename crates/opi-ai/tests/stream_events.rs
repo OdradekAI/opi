@@ -217,6 +217,7 @@ fn tool_call_end_event_carries_arguments_error_through_json() {
         id: "t1".into(),
         name: "read".into(),
         arguments: r#"{"path": "trunc"#.into(),
+        namespace: None,
         arguments_error: Some("final tool arguments were not a complete JSON object".into()),
         signature: None,
     };
@@ -267,6 +268,7 @@ fn tool_call_in_stream_event() {
         id: "call_abc".into(),
         name: "read_file".into(),
         arguments: "{\"path\":\"/tmp/x\"}".into(),
+        namespace: None,
         arguments_error: None,
         signature: None,
     };

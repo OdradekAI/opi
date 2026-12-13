@@ -265,6 +265,7 @@ async fn responses_request_tier_fallback_changes_actual_terminal_cost() {
         full_usage(),
     )
     .await;
+    assert_eq!(message.usage.cost.total_cost(), 0.5);
     assert_eq!(
         opi_ai::calculate_cost_tiered(
             &message.usage,

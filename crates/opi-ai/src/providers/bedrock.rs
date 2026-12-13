@@ -7,6 +7,8 @@
 
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "builtins")]
+use secrecy::ExposeSecret;
 use secrecy::SecretString;
 
 use crate::auth::aws::sigv4::AwsCredentials;
@@ -14,31 +16,141 @@ use crate::catalog::CatalogModel;
 use crate::http::HttpClient;
 use crate::model_info::WireApi;
 use crate::provider::routes::BedrockRouteContext;
+#[cfg(feature = "builtins")]
+use crate::provider::routes::BuiltinBedrockRetry;
 use crate::provider::{ModelInfo, ProviderError, ProviderErrorSummary};
 use crate::retry::smithy as retry;
 
+#[cfg(feature = "builtins")]
+impl BuiltinBedrockRetry {
+    fn host_settings(
+        &self,
+    ) -> Result<(Option<retry::SmithyRetryMode>, Option<u32>), ProviderError> {
+        let mode = self.host.env_raw("AWS_RETRY_MODE").map_err(|_| {
+            ProviderError::Config(ProviderErrorSummary::attested_static(
+                "could not read AWS_RETRY_MODE",
+            ))
+        })?;
+        let attempts = self.host.env_raw("AWS_MAX_ATTEMPTS").map_err(|_| {
+            ProviderError::Config(ProviderErrorSummary::attested_static(
+                "could not read AWS_MAX_ATTEMPTS",
+            ))
+        })?;
+        Ok((
+            mode.as_deref().map(bedrock_retry_mode),
+            attempts.as_deref().and_then(retry::parse_max_attempts),
+        ))
+    }
+
+    pub(crate) fn config_without_profile(
+        &self,
+        mut config: retry::SmithyRetryConfig,
+    ) -> Result<retry::SmithyRetryConfig, ProviderError> {
+        let (mode, attempts) = self.host_settings()?;
+        config.mode = mode.unwrap_or(config.mode);
+        config.max_attempts = attempts.unwrap_or(config.max_attempts);
+        Ok(config)
+    }
+
+    pub(crate) async fn config_for_call(
+        &self,
+        mut config: retry::SmithyRetryConfig,
+        auth: &crate::auth::ResolvedAuth,
+    ) -> Result<retry::SmithyRetryConfig, ProviderError> {
+        let (host_mode, host_attempts) = self.host_settings()?;
+        if let (Some(mode), Some(max_attempts)) = (host_mode, host_attempts) {
+            config.mode = mode;
+            config.max_attempts = max_attempts;
+            return Ok(config);
+        }
+
+        let scoped_profile = auth
+            .env
+            .get("AWS_PROFILE")
+            .map(ExposeSecret::expose_secret)
+            .filter(|profile| !profile.is_empty());
+        let host_profile;
+        let profile = match self.configured_profile.as_deref().or(scoped_profile) {
+            Some(profile) => profile,
+            None => {
+                host_profile = self.host.env_raw("AWS_PROFILE").map_err(|_| {
+                    ProviderError::Config(ProviderErrorSummary::attested_static(
+                        "could not read AWS_PROFILE",
+                    ))
+                })?;
+                host_profile
+                    .as_deref()
+                    .filter(|profile| !profile.is_empty())
+                    .unwrap_or("default")
+            }
+        };
+
+        // Smithy overlays config on credentials per key. Select the winning
+        // profile entry before interpreting it, so a malformed config value
+        // shadows the corresponding credentials value.
+        let (profile_mode, profile_attempts) = self
+            .shared_file("AWS_CONFIG_FILE", "config")
+            .await?
+            .as_deref()
+            .map(|text| retry::read_profile_retry_entries(text, Some(profile)))
+            .unwrap_or_default();
+        let (credentials_mode, credentials_attempts) = if (host_mode.is_none()
+            && profile_mode.is_none())
+            || (host_attempts.is_none() && profile_attempts.is_none())
+        {
+            self.shared_file("AWS_SHARED_CREDENTIALS_FILE", "credentials")
+                .await?
+                .as_deref()
+                .map(|text| retry::read_credentials_profile_retry_entries(text, profile))
+                .unwrap_or_default()
+        } else {
+            (None, None)
+        };
+        config.mode = host_mode.unwrap_or_else(|| {
+            profile_mode
+                .or(credentials_mode)
+                .as_deref()
+                .map_or(config.mode, bedrock_retry_mode)
+        });
+        config.max_attempts = match host_attempts {
+            Some(attempts) => attempts,
+            None => profile_attempts
+                .or(credentials_attempts)
+                .as_deref()
+                .and_then(retry::parse_max_attempts)
+                .unwrap_or(config.max_attempts),
+        };
+        Ok(config)
+    }
+
+    async fn shared_file(
+        &self,
+        variable: &str,
+        filename: &str,
+    ) -> Result<Option<String>, ProviderError> {
+        let path =
+            crate::auth::aws::local::shared_file_path(self.host.as_ref(), None, variable, filename)
+                .map_err(|error| ProviderError::Config(error.into_safe_provider_summary()))?;
+        match path {
+            Some(path) => Ok(tokio::fs::read_to_string(path).await.ok()),
+            None => Ok(None),
+        }
+    }
+}
+
+#[cfg(feature = "builtins")]
+fn bedrock_retry_mode(value: &str) -> retry::SmithyRetryMode {
+    // Smithy's Bedrock client enables adaptive mode only for this raw value.
+    if value == "adaptive" {
+        retry::SmithyRetryMode::Adaptive
+    } else {
+        retry::SmithyRetryMode::Standard
+    }
+}
+
 /// Whether `base_url` is a standard AWS Bedrock runtime endpoint.
 pub fn is_standard_bedrock_endpoint(base_url: &str) -> bool {
-    let Ok(url) = url::Url::parse(base_url) else {
-        return false;
-    };
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let host = host.to_ascii_lowercase();
-    let Some(rest) = host.strip_prefix("bedrock-runtime") else {
-        return false;
-    };
-    let rest = rest.strip_prefix("-fips").unwrap_or(rest);
-    let Some(rest) = rest.strip_prefix('.') else {
-        return false;
-    };
-    let Some((region, suffix)) = rest.split_once('.') else {
-        return false;
-    };
-    !region.is_empty()
-        && !region.contains('.')
-        && (suffix == "amazonaws.com" || suffix == "amazonaws.com.cn")
+    crate::auth::aws::local::bedrock_endpoint_region(base_url).is_some()
 }
 
 /// Reject the explicit placeholder-signing mode for standard AWS endpoints.
@@ -135,6 +247,10 @@ impl BedrockRouteContext {
             models,
             client,
             placeholder_client: None,
+            #[cfg(feature = "builtins")]
+            builtin_proxy: None,
+            #[cfg(feature = "builtins")]
+            builtin_retry: None,
             retry: retry::SmithyRetryConfig::default(),
         }
     }
@@ -152,10 +268,44 @@ impl BedrockRouteContext {
         self
     }
 
-    /// Freeze an explicit AWS retry configuration.
-    pub fn with_retry_config(mut self, retry: retry::SmithyRetryConfig) -> Self {
-        self.retry = retry;
+    #[cfg(feature = "builtins")]
+    pub(crate) fn with_builtin_host(
+        mut self,
+        context: Arc<dyn crate::auth::AuthContext>,
+        proxy: Arc<crate::auth::aws::proxy::BedrockProxy>,
+        auth: &crate::auth::builtin_aws::BuiltinAwsConfig,
+    ) -> Self {
+        self.builtin_proxy = Some(proxy);
+        // The Pi 1.6.1 release lock uses Smithy 3.41.1, where these constants
+        // are always active.
+        self.retry.smithy_2026 = true;
+        let profile = match &auth.selection {
+            Some(crate::auth::aws::local::AwsAuthSelection::Profile(profile))
+                if !profile.is_empty() =>
+            {
+                Some(profile.as_str())
+            }
+            _ => auth
+                .scoped
+                .profile
+                .as_deref()
+                .filter(|profile| !profile.is_empty()),
+        };
+        self.builtin_retry = Some(BuiltinBedrockRetry {
+            host: context,
+            configured_profile: profile.map(str::to_owned),
+        });
         self
+    }
+
+    /// Freeze an explicit AWS retry configuration.
+    pub fn with_retry_config(self, retry: retry::SmithyRetryConfig) -> Self {
+        Self {
+            retry,
+            #[cfg(feature = "builtins")]
+            builtin_retry: None,
+            ..self
+        }
     }
 
     /// Attach the dedicated HTTP/1.1 client used only by the explicit
@@ -167,7 +317,12 @@ impl BedrockRouteContext {
 
     /// Replace the HTTP client with a shared one.
     pub fn with_client(self, client: Arc<HttpClient>) -> Self {
-        Self { client, ..self }
+        Self {
+            client,
+            #[cfg(feature = "builtins")]
+            builtin_proxy: None,
+            ..self
+        }
     }
 
     /// Access the shared HTTP client.
@@ -180,15 +335,27 @@ impl BedrockRouteContext {
         SUPPORTED_FAMILIES.to_vec()
     }
 
-    /// Validate a registered Converse model ID or an unlisted ID in a supported family.
+    /// Validate a registered Converse model ID or ARN, or an unlisted ID
+    /// in a supported family.
     pub fn validate_model_id(&self, model_id: &str) -> Result<(), ProviderError> {
         let family = model_id.split('.').next().unwrap_or("");
+        let mut arn = model_id.splitn(6, ':');
+        let bedrock_arn = matches!(
+            (arn.next(), arn.next(), arn.next(), arn.next(), arn.next(), arn.next()),
+            (Some("arn"), Some("aws" | "aws-cn" | "aws-us-gov"), Some("bedrock"),
+             Some(region), Some(_), Some(resource))
+                if !region.is_empty() && resource.split_once('/').is_some_and(
+                    |(kind, name)| !kind.is_empty() && !name.is_empty()
+                )
+        );
         // A registered ID can name a regional inference profile or a family
         // outside the unlisted-model set. It still occupies one URL segment.
         if SUPPORTED_FAMILIES.contains(&family)
             || (model_id.starts_with(|ch: char| ch.is_ascii_alphanumeric())
                 && model_id.bytes().all(|ch| {
-                    ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'-' | b'_' | b':')
+                    ch.is_ascii_alphanumeric()
+                        || matches!(ch, b'.' | b'-' | b'_' | b':')
+                        || (bedrock_arn && ch == b'/')
                 })
                 && self.models.iter().any(|model| {
                     model.id == model_id && model.wire_api == WireApi::BedrockConverseStream

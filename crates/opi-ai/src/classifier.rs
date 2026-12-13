@@ -21,13 +21,18 @@ use crate::provider::ProviderError;
 use crate::stream::Usage;
 use crate::telemetry::TelemetryContext;
 
+#[cfg(feature = "http-transport")]
+pub(crate) const PI_DECISION_ID: &str = "pi-decision";
+
 /// Per-call classifier values: timeout, cancellation, headers, callbacks and
 /// telemetry.
 ///
 /// Mirrors the per-request fields of the chat seam's `Request` that a
-/// classifier call consumes. `timeout` covers the whole response body read
-/// and parse and is **fresh for every retry attempt**; there is no default
-/// timeout (the pinned source leaves `timeoutMs` undefined by default).
+/// classifier call consumes. Each retry gets a fresh timeout for HTTP
+/// acquisition, including the body. The response observer runs at the
+/// headers of each observed attempt. An entered observer can settle before
+/// the adapter reports that the attempt timed out. No timeout is set by
+/// default.
 #[derive(Clone, Default)]
 pub struct ClassifierCall {
     /// Per-attempt body-inclusive timeout. `None` applies no timeout.
@@ -78,9 +83,8 @@ pub(crate) fn validate_classifier_request(
         .map(|_| ())
 }
 
-/// Classifier protocols report input/output parent counts without cache
-/// buckets. Preserve usable counts while marking a partial report unknown;
-/// a malformed or absent bucket must not become a reliable reported zero.
+/// Split cache buckets included in a classifier's reported input count.
+/// Preserve usable counts while marking a partial parent report unknown.
 #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
 pub(crate) fn parse_classifier_usage(value: Option<&serde_json::Value>) -> Option<Usage> {
     let value = value?.as_object()?;
@@ -96,9 +100,21 @@ pub(crate) fn parse_classifier_usage(value: Option<&serde_json::Value>) -> Optio
         return None;
     }
     let reported = input.is_some() && output.is_some();
+    let total_input = input.unwrap_or_default();
+    let details = value.get("input_tokens_details");
+    let cache_count = |name: &str, limit: u32| {
+        details
+            .and_then(|value| value[name].as_u64())
+            .unwrap_or_default()
+            .min(u64::from(limit)) as u32
+    };
+    let cache_read = cache_count("cached_tokens", total_input);
+    let cache_write = cache_count("cache_write_tokens", total_input - cache_read);
     Some(Usage {
-        input_tokens: input.unwrap_or_default(),
+        input_tokens: total_input - cache_read - cache_write,
         output_tokens: output.unwrap_or_default(),
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
         total_tokens: input
             .zip(output)
             .map(|(input, output)| u64::from(input) + u64::from(output)),
@@ -107,6 +123,6 @@ pub(crate) fn parse_classifier_usage(value: Option<&serde_json::Value>) -> Optio
     })
 }
 
-#[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
+#[cfg(feature = "http-transport")]
 pub(crate) use crate::types::classifier::cost_for_usage;
 pub use crate::types::classifier::*;

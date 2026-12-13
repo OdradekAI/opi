@@ -23,10 +23,10 @@ def runtime_environment() -> dict[str, str]:
     return {**{name: os.environ[name] for name in names if name in os.environ}, "TZ": "UTC"}
 
 
-def run_json(command: list[str], repo: Path, timeout: int = 30) -> dict:
+def run_json(command: list[str], repo: Path, timeout: int = 30, extra_env: dict[str, str] | None = None) -> dict:
     completed = subprocess.run(
         command, cwd=repo, check=True, capture_output=True,
-        env=runtime_environment(), timeout=timeout,
+        env=runtime_environment() | (extra_env or {}), timeout=timeout,
     )
     # Reject noise/multiple records rather than silently taking the last line.
     trace = json.loads(completed.stdout)

@@ -1,0 +1,20 @@
+{
+  "reference_sha256": "290e741ffe302f683d1456c042f67db2092aae0638a0a033eba49f0f76b02699",
+  "node": "v24.13.0",
+  "prompt": "q05",
+  "text_pattern": "0123456789",
+  "text_repetitions": 100,
+  "token_size": 4,
+  "modes": ["complete", "stream"],
+  "concurrencies": [1, 8, 32],
+  "preflight_rounds": 3,
+  "warmup_batches": 5,
+  "paired_batches": 40,
+  "requests_per_batch": 1024,
+  "clock_units_minimum": 100,
+  "bootstrap_resamples": 20000,
+  "bootstrap_seed": 16105,
+  "confidence": 0.95,
+  "max_rust_pi": 1.10,
+  "min_rust_pi_throughput": 0.90
+}

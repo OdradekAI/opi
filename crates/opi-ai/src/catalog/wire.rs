@@ -192,6 +192,9 @@ fn compat_to_extension(compat: &WireCompat) -> Value {
             if let Some(enabled) = inner.send_session_affinity_headers {
                 value["sendSessionAffinityHeaders"] = json!(enabled);
             }
+            if let Some(enabled) = inner.supports_message_threads {
+                value["supportsMessageThreads"] = json!(enabled);
+            }
             if let Some(format) = inner.session_affinity_format {
                 value["sessionAffinityFormat"] = json!(format);
             }
@@ -253,6 +256,7 @@ fn compat_to_extension(compat: &WireCompat) -> Value {
             "supportsMidConvoToolAdditions": inner.supports_mid_convo_tool_additions,
             "maxTokensField": inner.max_tokens_field,
             "toolResultNameField": inner.tool_result_name_field,
+            "requiresToolsWithToolHistory": inner.requires_tools_with_tool_history,
             "usageInStream": inner.usage_in_stream,
             "supportsFinishReason": inner.supports_finish_reason,
             "supportsOpenAIGrammarTools": inner.supports_grammar_tools,
@@ -265,6 +269,7 @@ fn compat_to_extension(compat: &WireCompat) -> Value {
             "cacheKey": inner.cache_key,
             "sendSessionAffinityHeaders": inner.send_session_affinity_headers,
             "requireAssistantAfterToolResult": inner.require_assistant_after_tool_result,
+            "requiresNonNullAssistantContent": inner.requires_non_null_assistant_content,
             "requiresThinkingAsText": inner.requires_thinking_as_text,
             "requiresReasoningContentOnAssistantMessages":
                 inner.requires_reasoning_content_on_assistant_messages,
@@ -290,6 +295,7 @@ fn compat_to_extension(compat: &WireCompat) -> Value {
             "sessionAffinityFormat": inner.source.session_affinity_format,
             "supportsLongCacheRetention": inner.source.supports_long_cache_retention,
             "supportsExplicitPromptCacheMode": inner.source.supports_explicit_prompt_cache_mode,
+            "promptCacheKeyMode": inner.source.prompt_cache_key_mode,
             "supportsMaxOutputTokens": inner.source.supports_max_output_tokens,
             "strictTools": inner.source.supports_strict_mode,
             "responsesPath": inner.responses_path,
@@ -308,6 +314,7 @@ fn compat_to_extension(compat: &WireCompat) -> Value {
             "sessionAffinityFormat": inner.source.session_affinity_format,
             "supportsLongCacheRetention": inner.source.supports_long_cache_retention,
             "supportsExplicitPromptCacheMode": inner.source.supports_explicit_prompt_cache_mode,
+            "promptCacheKeyMode": inner.source.prompt_cache_key_mode,
             "supportsMaxOutputTokens": inner.source.supports_max_output_tokens,
             "strictTools": inner.source.supports_strict_mode,
             "responsesPath": inner.responses_path,
@@ -329,10 +336,20 @@ fn compat_to_extension(compat: &WireCompat) -> Value {
             "sessionAffinityFormat": inner.source.session_affinity_format,
             "supportsLongCacheRetention": inner.source.supports_long_cache_retention,
             "supportsExplicitPromptCacheMode": inner.source.supports_explicit_prompt_cache_mode,
+            "promptCacheKeyMode": inner.source.prompt_cache_key_mode,
             "supportsMaxOutputTokens": inner.source.supports_max_output_tokens,
         }),
         WireCompat::GoogleGenerativeAi => json!({ "api": WireApi::GoogleGenerativeAi.as_str() }),
         WireCompat::GoogleVertex => json!({ "api": WireApi::GoogleVertex.as_str() }),
+        WireCompat::GoogleGenerativeAiConfigured {
+            supports_strict_mode,
+        }
+        | WireCompat::GoogleVertexConfigured {
+            supports_strict_mode,
+        } => json!({
+            "api": compat.wire_api().as_str(),
+            "supportsStrictMode": supports_strict_mode,
+        }),
         WireCompat::BedrockConverseStream(inner) => json!({
             "api": WireApi::BedrockConverseStream.as_str(),
             "supportsStrictTools": inner.supports_strict_tools,
@@ -346,6 +363,11 @@ fn compat_to_extension(compat: &WireCompat) -> Value {
         WireCompat::MistralConversations => {
             json!({ "api": WireApi::MistralConversations.as_str() })
         }
+        WireCompat::MistralConversationsConfigured(inner) => json!({
+            "api": WireApi::MistralConversations.as_str(),
+            "supportsStrictMode": inner.supports_strict_mode,
+            "supportsMidConvoSystemMessages": inner.supports_mid_convo_system_messages,
+        }),
     }
 }
 
@@ -654,6 +676,7 @@ fn compat_from_extension(value: &Value) -> Result<Option<WireCompat>, String> {
                     )?,
                 },
                 supports_mid_convo_effort: anthropic_flag(value, "supportsMidConvoEffort", false)?,
+                supports_message_threads: opt_flag(value, "supportsMessageThreads")?,
                 send_session_affinity_headers: opt_flag(value, "sendSessionAffinityHeaders")?,
                 session_affinity_format: opt_typed(value, "sessionAffinityFormat")?,
                 allowed_fallback_models: anthropic_fallback_models(value)?,
@@ -710,10 +733,15 @@ fn compat_from_extension(value: &Value) -> Result<Option<WireCompat>, String> {
                     supports_long_cache_retention: opt_flag(value, "supportsLongCacheRetention")?,
                     max_tokens_field: opt_string(value, "maxTokensField")?,
                     tool_result_name_field: flag("toolResultNameField")?,
+                    requires_tools_with_tool_history: opt_flag(
+                        value,
+                        "requiresToolsWithToolHistory",
+                    )?,
                     strict_tool_schema: flag("strictToolSchema")?,
                     cache_key: opt_string(value, "cacheKey")?,
                     send_session_affinity_headers: opt_flag(value, "sendSessionAffinityHeaders")?,
                     require_assistant_after_tool_result: flag("requireAssistantAfterToolResult")?,
+                    requires_non_null_assistant_content: flag("requiresNonNullAssistantContent")?,
                     requires_thinking_as_text: flag("requiresThinkingAsText")?,
                     requires_reasoning_content_on_assistant_messages: opt_flag(
                         value,
@@ -754,8 +782,9 @@ fn compat_from_extension(value: &Value) -> Result<Option<WireCompat>, String> {
                 derive_account_id: flag("deriveAccountId")?,
             },
         ))),
-        WireApi::GoogleGenerativeAi => Ok(Some(WireCompat::GoogleGenerativeAi)),
-        WireApi::GoogleVertex => Ok(Some(WireCompat::GoogleVertex)),
+        WireApi::GoogleGenerativeAi | WireApi::GoogleVertex => {
+            Ok(Some(parse_google_compat(wire, value)?))
+        }
         WireApi::BedrockConverseStream => Ok(Some(WireCompat::BedrockConverseStream(
             crate::types::model::BedrockConverseStreamCompat {
                 supports_strict_tools: match value.get("supportsStrictTools") {
@@ -767,9 +796,40 @@ fn compat_from_extension(value: &Value) -> Result<Option<WireCompat>, String> {
             },
         ))),
         WireApi::AzureOpenAiCompletions => Ok(Some(WireCompat::AzureOpenAiCompletions)),
-        WireApi::MistralConversations => Ok(Some(WireCompat::MistralConversations)),
+        WireApi::MistralConversations => Ok(Some(parse_mistral_compat(value)?)),
         WireApi::PiMessages => Ok(Some(WireCompat::PiMessages)),
     }
+}
+
+fn parse_google_compat(wire: WireApi, value: &Value) -> Result<WireCompat, String> {
+    let strict = opt_flag(value, "supportsStrictMode")?;
+    Ok(match (wire, strict) {
+        (WireApi::GoogleGenerativeAi, None) => WireCompat::GoogleGenerativeAi,
+        (WireApi::GoogleVertex, None) => WireCompat::GoogleVertex,
+        (WireApi::GoogleGenerativeAi, Some(supports_strict_mode)) => {
+            WireCompat::GoogleGenerativeAiConfigured {
+                supports_strict_mode,
+            }
+        }
+        (WireApi::GoogleVertex, Some(supports_strict_mode)) => WireCompat::GoogleVertexConfigured {
+            supports_strict_mode,
+        },
+        _ => unreachable!("Google wire selected"),
+    })
+}
+
+fn parse_mistral_compat(value: &Value) -> Result<WireCompat, String> {
+    let strict = "supportsStrictMode";
+    let mid_system = "supportsMidConvoSystemMessages";
+    if value.get(strict).is_none() && value.get(mid_system).is_none() {
+        return Ok(WireCompat::MistralConversations);
+    }
+    Ok(WireCompat::MistralConversationsConfigured(
+        crate::model_info::MistralConversationsCompat {
+            supports_strict_mode: opt_flag(value, strict)?,
+            supports_mid_convo_system_messages: opt_flag(value, mid_system)?,
+        },
+    ))
 }
 
 /// Encode one model entry in distribution-schema-v1 shape with the `x-opi`
@@ -834,6 +894,9 @@ pub(crate) fn encode_model_entry(model: &ModelInfo) -> Value {
         thinking_map_to_extension(&model.thinking_level_map),
     );
     extension.insert("compat".to_owned(), compat_to_extension(&model.compat));
+    if let Some(api_id) = model.api_id() {
+        extension.insert("chatApiId".to_owned(), json!(api_id));
+    }
     // A JSON object cannot retain repeated header operations. The fidelity
     // extension keeps their order, including case-insensitive set/remove pairs.
     if !model.headers.is_empty() {
@@ -950,9 +1013,12 @@ fn apply_source_metadata(model: &mut ModelInfo, entry: &Value) -> Result<(), Str
             c.strict_tool_schema = flag("supportsStrictMode")?.unwrap_or(c.strict_tool_schema);
             c.tool_result_name_field =
                 flag("requiresToolResultName")?.unwrap_or(c.tool_result_name_field);
+            c.requires_tools_with_tool_history = flag("requiresToolsWithToolHistory")?;
             c.send_session_affinity_headers = flag("sendSessionAffinityHeaders")?;
             c.require_assistant_after_tool_result = flag("requiresAssistantAfterToolResult")?
                 .unwrap_or(c.require_assistant_after_tool_result);
+            c.requires_non_null_assistant_content =
+                flag("requiresNonNullAssistantContent")?.unwrap_or(false);
             c.requires_thinking_as_text =
                 flag("requiresThinkingAsText")?.unwrap_or(c.requires_thinking_as_text);
             c.requires_reasoning_content_on_assistant_messages =
@@ -1015,10 +1081,17 @@ fn apply_source_metadata(model: &mut ModelInfo, entry: &Value) -> Result<(), Str
             )?;
             c.send_session_affinity_headers = opt_flag(compat, "sendSessionAffinityHeaders")?;
             c.session_affinity_format = opt_typed(compat, "sessionAffinityFormat")?;
+            c.supports_message_threads = opt_flag(compat, "supportsMessageThreads")?;
             c.allowed_fallback_models = anthropic_fallback_models(compat)?;
         }
         WireCompat::BedrockConverseStream(c) => {
             c.supports_strict_tools = flag("supportsStrictMode")?.unwrap_or(c.supports_strict_tools)
+        }
+        WireCompat::GoogleGenerativeAi | WireCompat::GoogleVertex => {
+            model.compat = parse_google_compat(model.compat.wire_api(), compat)?;
+        }
+        WireCompat::MistralConversations | WireCompat::MistralConversationsConfigured(_) => {
+            model.compat = parse_mistral_compat(compat)?;
         }
         _ => {}
     }
@@ -1096,6 +1169,11 @@ pub(crate) fn decode_model_entry(entry: &Value) -> Result<ModelInfo, String> {
 
     if let Some(base_url) = opt_string(entry, "baseUrl")? {
         model = model.with_base_url(base_url);
+    }
+    if let Some(extension) = extension
+        && let Some(api_id) = opt_string(extension, "chatApiId")?
+    {
+        model = model.with_api_id(crate::types::ApiId::new(api_id));
     }
 
     apply_source_metadata(&mut model, entry)?;
@@ -1403,7 +1481,10 @@ pub(crate) fn decode_classifier_compat(entry: &Value) -> Result<Option<Classifie
     Ok(Some(compat))
 }
 
-fn decode_catalog_record(provider: &str, entry: &Value) -> Result<CatalogRecord, String> {
+pub(crate) fn decode_catalog_record(
+    provider: &str,
+    entry: &Value,
+) -> Result<CatalogRecord, String> {
     let kind = match entry.get("type") {
         None => "chat",
         Some(Value::String(kind)) => kind.as_str(),
@@ -1773,6 +1854,7 @@ fn parse_responses_source(
         session_affinity_format: opt_typed(value, "sessionAffinityFormat")?,
         supports_long_cache_retention: opt_flag(value, "supportsLongCacheRetention")?,
         supports_explicit_prompt_cache_mode: opt_flag(value, "supportsExplicitPromptCacheMode")?,
+        prompt_cache_key_mode: opt_typed(value, "promptCacheKeyMode")?,
         supports_max_output_tokens: opt_flag(value, "supportsMaxOutputTokens")?,
     })
 }
@@ -1799,6 +1881,28 @@ mod projection_compat_tests {
     }
 
     #[test]
+    fn chat_api_id_round_trips_independently_of_wire() {
+        let model = source_model(WireApi::OpenAiCompletions, json!({}));
+        let unbound = encode_model_entry(&model);
+        assert!(unbound.pointer("/x-opi/chatApiId").is_none());
+        assert!(decode_model_entry(&unbound).unwrap().api_id().is_none());
+
+        for id in ["", " \t", " Fixture/Caféβ "] {
+            let bound = model.clone().with_api_id(crate::types::ApiId::new(id));
+            let mut encoded = encode_model_entry(&bound);
+            assert_eq!(encoded["api"], "openai-completions");
+            assert_eq!(encoded["x-opi"]["chatApiId"], id);
+            assert_eq!(decode_model_entry(&encoded).unwrap(), bound);
+            encoded["x-opi"]["chatApiId"] = json!(7);
+            assert!(
+                decode_model_entry(&encoded)
+                    .unwrap_err()
+                    .contains("chatApiId")
+            );
+        }
+    }
+
+    #[test]
     fn source_qualified_chat_fields_keep_nested_presence_and_numbers() {
         let routing = json!({
             "allow_fallbacks":false, "require_parameters":false, "data_collection":"deny",
@@ -1813,6 +1917,7 @@ mod projection_compat_tests {
             "supportsReasoningEffort":false, "supportsUsageInStreaming":false,
             "supportsFinishReason":false, "maxTokensField":"max_tokens",
             "requiresToolResultName":true, "requiresAssistantAfterToolResult":true,
+            "requiresNonNullAssistantContent":true,
             "requiresThinkingAsText":true, "requiresReasoningContentOnAssistantMessages":false,
             "thinkingFormat":"chat-template", "zaiToolStream":true,
             "thinkingTokenBudgetField":"thinking_budget_tokens", "supportsThinkingTokenBudget":true,
@@ -1826,7 +1931,7 @@ mod projection_compat_tests {
         });
         let model = source_model(WireApi::OpenAiCompletions, source.clone());
         let encoded = encode_model_entry(&model);
-        assert_eq!(source.as_object().unwrap().len(), 27);
+        assert_eq!(source.as_object().unwrap().len(), 28);
         for (key, value) in source.as_object().unwrap() {
             let stored_key = match key.as_str() {
                 "supportsStore" => "storeField",
@@ -2007,10 +2112,55 @@ mod projection_compat_tests {
                     "wire={wire}, snapshot field={key}"
                 );
             }
-            let mut invalid_affinity = encoded;
+            let mut invalid_affinity = encoded.clone();
             invalid_affinity["x-opi"]["compat"]["sessionAffinityFormat"] = json!("unknown");
             assert!(decode_model_entry(&invalid_affinity).is_err());
+
+            for mode in [
+                Value::Null,
+                json!("auto"),
+                json!("enabled"),
+                json!("disabled"),
+            ] {
+                let model = source_model(wire, json!({"promptCacheKeyMode": mode}));
+                let encoded = encode_model_entry(&model);
+                assert_eq!(encoded["x-opi"]["compat"]["promptCacheKeyMode"], mode);
+                assert_eq!(decode_model_entry(&encoded).unwrap(), model);
+            }
+            let mut invalid_mode = encoded;
+            invalid_mode["x-opi"]["compat"]["promptCacheKeyMode"] = json!("unknown");
+            assert!(decode_model_entry(&invalid_mode).is_err());
         }
+    }
+
+    #[test]
+    fn mistral_compat_preserves_presence_in_source_and_stored_model() {
+        for flag in [Value::Null, json!(false), json!(true)] {
+            let source = json!({
+                "id": "mistral", "api": "mistral-conversations",
+                "contextWindow": 4096, "maxTokens": 1024,
+                "compat": {
+                    "supportsStrictMode": flag,
+                    "supportsMidConvoSystemMessages": flag,
+                },
+            });
+            let model = decode_model_entry(&source).unwrap();
+            let stored = encode_model_entry(&model);
+            assert_eq!(stored["x-opi"]["compat"]["supportsStrictMode"], flag);
+            assert_eq!(
+                stored["x-opi"]["compat"]["supportsMidConvoSystemMessages"],
+                flag
+            );
+            assert_eq!(decode_model_entry(&stored).unwrap(), model);
+        }
+        let old = json!({"id":"mistral","api":"mistral-conversations","contextWindow":4096,"maxTokens":1024,
+            "compat":{}, "x-opi":{"compat":{"api":"mistral-conversations"}}});
+        let model = decode_model_entry(&old).unwrap();
+        assert_eq!(model.compat, WireCompat::MistralConversations);
+        assert_eq!(
+            decode_model_entry(&encode_model_entry(&model)).unwrap(),
+            model
+        );
     }
 
     #[test]
@@ -2135,6 +2285,28 @@ mod projection_compat_tests {
             crate::providers::openai_responses::ResponsesConfig::default().source,
             crate::types::model::OpenAiResponsesSourceCompat::default()
         );
+    }
+
+    #[test]
+    fn google_strict_tool_override_round_trips_without_changing_the_default_variant() {
+        for wire in [WireApi::GoogleGenerativeAi, WireApi::GoogleVertex] {
+            let baseline =
+                ModelInfo::new("model", "Model", wire, ModelCapabilities::new(4096, 1024));
+            let legacy = encode_model_entry(&baseline);
+            assert_eq!(decode_model_entry(&legacy).unwrap().compat, baseline.compat);
+            for strict in [true, false] {
+                let mut source = legacy.clone();
+                source.as_object_mut().unwrap().remove("x-opi");
+                source["compat"] = json!({"supportsStrictMode": strict});
+                let configured = decode_model_entry(&source).unwrap();
+                let snapshot = encode_model_entry(&configured);
+                assert_eq!(snapshot["x-opi"]["compat"]["supportsStrictMode"], strict);
+                assert_eq!(
+                    decode_model_entry(&snapshot).unwrap().compat,
+                    configured.compat
+                );
+            }
+        }
     }
 
     #[test]

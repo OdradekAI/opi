@@ -12,7 +12,7 @@
 //! that arrived as precise JSON integers keep their exact decimal digits
 //! (RDF-09: Rust does not replicate JavaScript's parse-time precision loss).
 
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 /// JS `StrWhiteSpaceChar` (White_Space + Line_Terminator, the
 /// `String.prototype.trim` set).
@@ -228,14 +228,18 @@ pub(crate) fn js_value_to_string(value: &Value) -> Option<String> {
     match value {
         Value::Bool(true) => Some("true".to_owned()),
         Value::Bool(false) => Some("false".to_owned()),
-        Value::Number(n) => Some(match n.as_u64() {
-            Some(int) => int.to_string(),
-            None => match n.as_i64() {
-                Some(int) => int.to_string(),
-                None => js_number_to_string(n.as_f64().unwrap_or(f64::NAN)),
-            },
-        }),
+        Value::Number(n) => Some(json_number_to_string(n)),
         _ => None,
+    }
+}
+
+pub(super) fn json_number_to_string(number: &Number) -> String {
+    if let Some(integer) = number.as_u64() {
+        integer.to_string()
+    } else if let Some(integer) = number.as_i64() {
+        integer.to_string()
+    } else {
+        js_number_to_string(number.as_f64().expect("finite JSON number"))
     }
 }
 

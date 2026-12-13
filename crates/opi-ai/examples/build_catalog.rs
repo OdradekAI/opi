@@ -1,14 +1,11 @@
 //! Maintainer command for preparing and checking the opi catalog bundle.
 
-use opi_ai::auth;
+use opi_ai::providers as profiles;
 #[path = "build_catalog/authoring.rs"]
 mod authoring;
 #[cfg(test)]
 #[path = "build_catalog/authoring_tests.rs"]
 mod authoring_tests;
-#[path = "../src/providers/profiles.rs"]
-mod profiles;
-
 use std::{
     collections::BTreeMap, env, error::Error, ffi::OsStr, fs, io, path::Path, process::ExitCode,
 };
@@ -216,7 +213,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opi_ai::catalog::{CatalogOperation, CatalogOrigin};
+    use opi_ai::catalog::CatalogOperation;
 
     fn chat(id: &str) -> Value {
         json!({
@@ -267,7 +264,6 @@ mod tests {
             &fs::read(output.join("manifest.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(catalog.provenance().origin, CatalogOrigin::Opi);
         let entry = |id| catalog.model("groq", CatalogOperation::Chat, id).unwrap();
         assert_eq!(entry("opi-local-model").raw, new);
         assert_eq!(entry("shared-model").raw, edited);

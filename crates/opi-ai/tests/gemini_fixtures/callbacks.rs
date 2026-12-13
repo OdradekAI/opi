@@ -2,8 +2,7 @@
 
 use super::*;
 
-// Task 20.51: callbacks at the Google wire — payload flows, observers typed
-// unsupported (P20-S51)
+// Payload, raw chunks and failed HTTP statuses are observable on Google.
 // ---------------------------------------------------------------------------
 
 use opi_ai::callbacks::RequestCallbacks;
@@ -45,29 +44,37 @@ async fn gemini_payload_callback_applies_to_wire_body() {
 }
 
 #[tokio::test]
-async fn gemini_response_callback_is_typed_unsupported_before_http() {
+async fn gemini_response_callback_observes_failed_status_without_headers() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(0)
+        .respond_with(ResponseTemplate::new(403).insert_header("x-test-peer", "gemini"))
+        .expect(1)
         .mount(&server)
         .await;
 
     let provider = GeminiProvider::new(Some(server.uri()));
     let mut request = gemini_http_request();
-    let callbacks = RequestCallbacks::new();
-    request.callbacks = callbacks.with_on_response(std::sync::Arc::new(|_status, _headers| Ok(())));
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = seen.clone();
+    request.callbacks =
+        RequestCallbacks::new().with_on_response(std::sync::Arc::new(move |status, headers| {
+            assert_eq!(status, 403);
+            assert!(headers.is_empty());
+            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }));
 
     let expected_prefix = request.context.messages().len();
     let mut stream = provider.stream_prepared(request, opi_ai::test_support::resolved_auth());
-    let error = stream.next().await.expect("typed refusal").unwrap_err();
+    let error = stream
+        .next()
+        .await
+        .expect("typed HTTP failure")
+        .unwrap_err();
     let ProviderError::StreamFailure(failure) = error else {
         panic!("accepted projection retains failure facts")
     };
-    assert!(matches!(
-        failure.cause(),
-        ProviderError::UnsupportedCapability(_)
-    ));
+    assert!(matches!(failure.cause(), ProviderError::AuthFailed(_)));
     assert_eq!(
         failure
             .message()
@@ -79,6 +86,7 @@ async fn gemini_response_callback_is_typed_unsupported_before_http() {
         expected_prefix
     );
     assert!(stream.next().await.is_none());
+    assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
     server.verify().await;
 }
 
@@ -183,6 +191,10 @@ async fn async_google_raw_observation_blocks_normalized_delivery_until_ready() {
     tokio::time::timeout(std::time::Duration::from_secs(1), entered.notified())
         .await
         .unwrap();
+    assert!(matches!(
+        stream.next().await,
+        Some(Ok(AssistantStreamEvent::Start { .. }))
+    ));
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(10), stream.next())
             .await

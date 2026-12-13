@@ -21,7 +21,7 @@ use opi_ai::models::Models;
 use opi_ai::provider::ProviderError;
 use opi_ai::types::ApiId;
 use secrecy::SecretString;
-use wiremock::matchers::method;
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::failure_fixture::assert_syntax_failure;
@@ -815,6 +815,78 @@ async fn llama_caches_label_tokens_per_server_and_model() {
 }
 
 #[tokio::test]
+async fn llama_shares_in_flight_labels_without_sharing_cancellation() {
+    use wiremock::Respond as _;
+    for cancel_first in [false, true] {
+        let server = MockServer::start().await;
+        let mut llama = LlamaServer::new();
+        llama.tokenize = Box::new(llama_char_tokens);
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(move |request: &wiremock::Request| {
+                // Keep the first batch pending until the cancellation gate
+                // observes the follower's template.
+                let delay = if cancel_first { 1200 } else { 350 };
+                llama
+                    .respond(request)
+                    .set_delay(Duration::from_millis(delay))
+            })
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        mount_llama(&server, LlamaServer::new()).await;
+        let record = llama_record(&server.uri());
+        let (models, _) = llama_models(&record);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let first = models.classify(
+            record.clone(),
+            llama_pick_context(),
+            ClassifierCall {
+                cancel: cancel.clone(),
+                ..Default::default()
+            },
+        );
+        let follow = models.classify(record, llama_pick_context(), ClassifierCall::default());
+        let (first, follow, ()) = tokio::join!(biased; first, follow, async {
+            if cancel_first {
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    loop {
+                        let requests = llama_requests(&server).await;
+                        if requests.iter().filter(|(path, _)| path == "/tokenize").count() >= 4
+                            && requests.iter().filter(|(path, _)| path == "/apply-template").count() == 2
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }).await.unwrap();
+                cancel.cancel();
+            }
+        });
+        assert_eq!(follow.stop_reason, ClassifierStopReason::Stop);
+        if cancel_first {
+            assert_eq!(first.stop_reason, ClassifierStopReason::Aborted);
+            assert!(matches!(first.error, Some(ProviderError::Cancelled)));
+        } else {
+            assert_eq!(first.stop_reason, ClassifierStopReason::Stop);
+        }
+        let requests = llama_requests(&server).await;
+        for (path, count) in [
+            ("/tokenize", if cancel_first { 8 } else { 4 }),
+            ("/completion", if cancel_first { 1 } else { 2 }),
+        ] {
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|(request, _)| request == path)
+                    .count(),
+                count
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn llama_validates_option_counts_before_requests() {
     let server = MockServer::start().await;
     mount_llama(&server, LlamaServer::new()).await;
@@ -1047,33 +1119,41 @@ async fn llama_callbacks_keep_each_question_and_readout_depth() {
 }
 
 #[tokio::test]
-async fn llama_response_callback_cannot_timeout_or_repeat_completion() {
+async fn llama_response_callback_settles_before_attempt_timeout_is_reported() {
     let server = MockServer::start().await;
     mount_llama(&server, LlamaServer::new()).await;
     let record = llama_record(&server.uri());
-    let (models, _) = llama_models(&record);
+    let (models, handle) = llama_models(&record);
+    let settled = Arc::new(AtomicU32::new(0));
+    let callback_settled = settled.clone();
     let result = models
-        .classify(
+        .classify_native(
             record,
             llama_pick_context(),
             ClassifierCall {
                 timeout: Some(Duration::from_millis(300)),
                 callbacks: opi_ai::callbacks::RequestCallbacks::new().with_async_on_response(
-                    |_, _| async {
-                        tokio::time::sleep(Duration::from_millis(600)).await;
-                        Ok(())
+                    move |_, _| {
+                        let settled = callback_settled.clone();
+                        async move {
+                            tokio::time::sleep(Duration::from_millis(600)).await;
+                            settled.fetch_add(1, AtomicOrdering::SeqCst);
+                            Ok(())
+                        }
                     },
                 ),
                 ..Default::default()
             },
+            handle.options(LlamaCppClassifyOptions {
+                max_retries: 0,
+                temperature: None,
+                max_retry_delay_ms: None,
+            }),
         )
         .await;
-    assert_eq!(
-        result.stop_reason,
-        ClassifierStopReason::Stop,
-        "{:?}",
-        result.error
-    );
+    assert_eq!(settled.load(AtomicOrdering::SeqCst), 1);
+    assert_eq!(result.stop_reason, ClassifierStopReason::Error);
+    assert!(matches!(result.error, Some(ProviderError::Timeout)));
     let completions = llama_requests(&server)
         .await
         .into_iter()

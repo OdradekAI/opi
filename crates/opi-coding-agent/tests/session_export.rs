@@ -150,6 +150,7 @@ fn assistant_with_tool_call(
                     id: call_id.into(),
                     name: tool.into(),
                     arguments: args.into(),
+                    namespace: None,
                     arguments_error: None,
                     signature: None,
                 },

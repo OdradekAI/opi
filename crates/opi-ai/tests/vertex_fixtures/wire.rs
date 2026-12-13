@@ -82,6 +82,35 @@ fn vertex_url_with_custom_base() {
     );
 }
 
+#[test]
+fn vertex_full_model_name_supplies_resource_scope_on_the_selected_host() {
+    let model = "projects/model-project/locations/global/publishers/google/models/gemini-2.5-flash";
+    let providers = [
+        (
+            VertexProvider::express(None),
+            "https://aiplatform.googleapis.com",
+        ),
+        (
+            VertexProvider::new("host-project".into(), "us-central1".into(), None),
+            "https://us-central1-aiplatform.googleapis.com",
+        ),
+        (
+            VertexProvider::new(
+                "host-project".into(),
+                "us-central1".into(),
+                Some("https://custom.vertex.proxy/gateway/".into()),
+            ),
+            "https://custom.vertex.proxy/gateway",
+        ),
+    ];
+    for (provider, base) in providers {
+        assert_eq!(
+            provider.build_vertex_url(model),
+            format!("{base}/v1/{model}:streamGenerateContent?alt=sse")
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Secret redaction
 // ---------------------------------------------------------------------------
@@ -223,7 +252,10 @@ async fn vertex_text_streaming_produces_start_delta_done() {
         .count();
 
     assert_eq!(starts, 1, "should have exactly one Start");
-    assert_eq!(deltas, 1, "should have exactly one TextDelta");
+    assert_eq!(
+        deltas, 2,
+        "includes the empty text part from the terminal frame"
+    );
     assert_eq!(dones, 1, "should have exactly one Done");
 }
 

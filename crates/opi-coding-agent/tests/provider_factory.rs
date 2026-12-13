@@ -364,7 +364,7 @@ async fn openai_builtin_catalog_dispatches_released_models_and_tool_capabilities
                 .with_base_url(api_base.clone())
         })
         .collect();
-    assert_eq!(published.len(), 44);
+    assert_eq!(published.len(), 37);
     let routes = [
         (&sdk, "openai", "Bearer sk-sdk-fixture"),
         (runtime.as_ref(), "openai", "Bearer sk-cli-fixture"),
@@ -561,14 +561,14 @@ fn google_catalog_is_shared_by_sdk_standalone_and_cli_factory() {
     use opi_ai::providers::gemini::{GeminiProvider, model_catalog};
 
     let standalone = GeminiProvider::new(None);
-    assert_eq!(standalone.models().len(), 23);
+    assert_eq!(standalone.models().len(), 24);
     let expected: Vec<_> = Catalog::builtin()
         .unwrap()
         .models("google", CatalogOperation::Chat)
         .unwrap()
         .map(|row| row.to_chat_model_info().unwrap())
         .collect();
-    assert_eq!(expected.len(), 23);
+    assert_eq!(expected.len(), 24);
     assert_eq!(standalone.models(), expected);
     assert_eq!(model_catalog(), expected);
 
@@ -806,14 +806,14 @@ fn vertex_catalog_is_shared_by_sdk_standalone_and_cli_factory() {
 
     let express = VertexProvider::express(None);
     let regional = VertexProvider::new("test-project".into(), "us-central1".into(), None);
-    assert_eq!(express.models().len(), 13);
+    assert_eq!(express.models().len(), 17);
     let expected: Vec<_> = Catalog::builtin()
         .unwrap()
         .models("google-vertex", CatalogOperation::Chat)
         .unwrap()
         .map(|row| row.to_chat_model_info().unwrap())
         .collect();
-    assert_eq!(expected.len(), 13);
+    assert_eq!(expected.len(), 17);
     assert_eq!(express.models(), expected);
     assert_eq!(regional.models(), expected);
     assert_eq!(model_catalog(), expected);
@@ -1084,7 +1084,7 @@ async fn github_copilot_factory_builds_one_three_wire_provider() {
     .expect("static GitHub Copilot factory");
 
     assert_eq!(provider.id(), "github-copilot");
-    assert_eq!(provider.models().len(), 27);
+    assert_eq!(provider.models().len(), 33);
     assert_eq!(
         provider
             .models()
@@ -1126,7 +1126,7 @@ async fn openai_codex_factory_uses_dedicated_provider() {
     .expect("dedicated OpenAI Codex factory");
 
     assert_eq!(provider.id(), "openai-codex");
-    assert_eq!(provider.models().len(), 8);
+    assert_eq!(provider.models().len(), 10);
     assert!(
         provider
             .models()
@@ -2182,7 +2182,10 @@ async fn builtin_single_wire_models_route_by_declared_wire() {
             Route::Vertex => format!(
                 "/v1/projects/test-project/locations/us-central1/publishers/google/models/{model_id}:streamGenerateContent"
             ),
-            Route::Bedrock => format!("/model/{model_id}/converse-stream"),
+            Route::Bedrock => {
+                let model_label = model_id.replace(':', "%3A");
+                format!("/model/{model_label}/converse-stream")
+            }
         };
         assert_eq!(
             request.url.path(),
@@ -2191,6 +2194,14 @@ async fn builtin_single_wire_models_route_by_declared_wire() {
             case.provider_id
         );
         match case.route {
+            Route::Anthropic => {
+                assert_eq!(
+                    request.url.query(),
+                    Some("beta=true"),
+                    "{}",
+                    case.provider_id
+                );
+            }
             Route::Gemini | Route::Vertex => {
                 assert_eq!(request.url.query(), Some("alt=sse"), "{}", case.provider_id);
             }
@@ -2285,7 +2296,7 @@ fn azure_default_factory_uses_the_catalog_even_for_an_unknown_default() {
         .unwrap()
         .map(|record| record.to_chat_model_info().unwrap())
         .collect();
-    assert_eq!(provider.models().len(), 45);
+    assert_eq!(provider.models().len(), 38);
     assert_eq!(provider.models(), published);
     assert!(
         !provider
@@ -2372,7 +2383,7 @@ async fn azure_published_models_dispatch_through_sdk_and_cli() {
     let direct = build_provider(&config).unwrap();
 
     let published = sdk.get_models(Some("azure"));
-    assert_eq!(published.len(), 45);
+    assert_eq!(published.len(), 38);
     assert_eq!(runtime.get_models(Some("azure")), published);
     assert_eq!(direct.models(), published);
     let entries = [
@@ -3068,8 +3079,8 @@ fn strip_rust_comments(src: &str) -> String {
     out
 }
 
-/// Phase 10.2 centralization contract: every provider/model/auth
-/// construction-policy symbol in `src/` lives only in `provider_factory.rs`.
+/// Phase 10.2 centralization contract: production provider/model/auth
+/// construction-policy symbols in `src/` live only in `provider_factory.rs`.
 /// Includes a vacuous-allowlist guard so the test cannot pass with an empty or
 /// stale token set.
 #[test]
@@ -3120,6 +3131,30 @@ fn provider_policy_is_centralized() {
         "BUILT_IN_PROVIDER_IDS",
     ];
 
+    // These test-only observers exercise the public SDK constructor separately
+    // from product assembly. The exemption depends on their cfg(test) boundary.
+    let sdk_replays = [
+        (
+            "harness/image_replay.rs",
+            "harness.rs",
+            "#[cfg(test)]\nmod image_replay;",
+        ),
+        (
+            "openai_codex/profile_replay.rs",
+            "provider_factory.rs",
+            "#[cfg(test)]\n#[path = \"openai_codex/profile_replay.rs\"]\nmod pi_codex_replay;",
+        ),
+    ];
+    for (replay, owner, declaration) in sdk_replays {
+        let module = fs::read_to_string(src_dir.join(owner)).expect("read SDK replay module owner");
+        assert!(
+            strip_rust_comments(&module)
+                .replace("\r\n", "\n")
+                .contains(declaration),
+            "SDK replay `{replay}` must stay behind cfg(test)"
+        );
+    }
+
     let mut files = Vec::new();
     collect_rs(&src_dir, &mut files);
 
@@ -3132,7 +3167,9 @@ fn provider_policy_is_centralized() {
             .replace('\\', "/");
         let text = strip_rust_comments(&fs::read_to_string(file).unwrap_or_default());
         for token in tokens {
-            if text.contains(token) && rel != allow {
+            let sdk_constructor =
+                token == "Models::new" && sdk_replays.iter().any(|(file, ..)| rel == *file);
+            if text.contains(token) && rel != allow && !sdk_constructor {
                 violations.push(format!("token `{token}` appears in `{rel}`"));
             }
         }

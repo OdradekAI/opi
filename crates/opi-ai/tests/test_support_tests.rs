@@ -10,6 +10,13 @@ use opi_ai::stream::{AssistantStreamEvent, StopReason, Usage};
 use opi_ai::test_support::{self, MockProvider};
 use tokio_util::sync::CancellationToken;
 
+#[path = "test_support/faux_cache.rs"]
+mod faux_cache;
+#[path = "test_support/faux_q05.rs"]
+mod faux_q05;
+#[path = "test_support/paired_faux.rs"]
+mod paired_faux;
+
 // ---------------------------------------------------------------------------
 // Construction and basic trait methods
 // ---------------------------------------------------------------------------
@@ -434,6 +441,7 @@ async fn tool_fixture_collects_successful_tool_use() {
             id: "tc-1".into(),
             name: "read".into(),
             arguments: r#"{"path":"/tmp/f"}"#.into(),
+            namespace: None,
             arguments_error: None,
             signature: None,
         },
@@ -453,6 +461,7 @@ async fn mixed_blocks_fixture_collects_successful_tool_use() {
                 id: "tc-1".into(),
                 name: "read".into(),
                 arguments: "{}".into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },
@@ -610,6 +619,7 @@ fn blocks_response_text_tool_text_prefix_snapshots() {
                     id: "t1".into(),
                     name: "lookup".into(),
                     arguments: "{}".into(),
+                    namespace: None,
                     arguments_error: None,
                     signature: None,
                 },
@@ -691,6 +701,7 @@ fn blocks_response_orders_blocks_and_uses_tool_use_stop() {
                 id: "t1".into(),
                 name: "lookup".into(),
                 arguments: "{}".into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },
@@ -700,6 +711,7 @@ fn blocks_response_orders_blocks_and_uses_tool_use_stop() {
                 id: "t2".into(),
                 name: "store".into(),
                 arguments: "[]".into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },

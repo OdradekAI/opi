@@ -1,18 +1,15 @@
-//! The dialect evaluator: an explicit work-stack machine porting the pinned
-//! TypeBox 1.3.27 `Compile`/`Build` evaluation semantics (tree SHA
-//! `ebf39b14…`).
+//! Boolean evaluation of an admitted JSON Schema on an explicit work stack.
 //!
 //! Two modes, selected at admission by whether any `unevaluatedItems` /
-//! `unevaluatedProperties` keyword is structurally present (upstream
-//! `HasUnevaluated`):
+//! `unevaluatedProperties` keyword is structurally present:
 //!
 //! * fast mode — pure boolean evaluation; `allOf`/`anyOf` short-circuit like
 //!   the emitted `&&`/`||` chains, `oneOf` counts all arms, and no evaluated
 //!   facts are recorded.
-//! * reducer mode — every container-child node pushes an evaluated-facts
-//!   frame; `allOf`/`anyOf`/`oneOf`/`not` evaluate every arm in a fresh
-//!   context and merge the successful arms' facts (upstream `_reducer.mjs` /
-//!   `_context.mjs`); `contains`/`minContains` record matched indices.
+//! * reducer mode — child locations have separate facts, and an in-place
+//!   subschema with `unevaluated*` starts with its own facts. Successful
+//!   applicator branches can contribute facts at the same instance location.
+//!   `contains` records the matching indices of its own array.
 //!
 //! Traversal uses heap frames so schema depth cannot exhaust the Rust call
 //! stack. References follow bindings frozen during compilation. Re-entering
@@ -22,17 +19,19 @@
 //! There are no depth, node, arm or error-count limits and no I/O.
 
 use std::borrow::Cow;
+mod explain;
+
+pub(super) use explain::{LiteralDetail, errors};
+
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use super::SchemaError;
-use super::formats;
-use super::grapheme;
 use super::guards;
 use super::hashing;
-use super::ir::{Compiled, NodeRegexes, PlanId, RefBinding, RegexSlot};
+use super::ir::{Compiled, DynamicAnchors, PlanId, PlanNode, RefBinding, RegexSlot};
 use super::js::{integer_value, js_deep_equal, js_keys, number_cmp, type_matches};
+use super::{Draft, FormatChecks, SchemaError};
 
 #[derive(Default, Clone)]
 struct CtxFrame {
@@ -61,19 +60,6 @@ enum Step<'a> {
     Child(Frame<'a>),
 }
 
-/// First failing leaf observed during evaluation (public failure reports).
-///
-/// Recorded for observation only: the verdict logic is untouched, so the
-/// acceptance set of the engine is unchanged. `path` is the JSON pointer of
-/// the failing instance location ("" is the root); `reason` is redacted —
-/// schema-derived bounds only, never instance content.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FailureSite {
-    pub(crate) path: String,
-    pub(crate) keyword: &'static str,
-    pub(crate) reason: String,
-}
-
 /// JSON-pointer token escaping (RFC 6901 `~0`/`~1`).
 fn pointer_escape(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
@@ -96,17 +82,14 @@ struct NodeFrame<'a> {
     plan: PlanId,
     schema: &'a Value,
     value: ValueRef<'a>,
-    /// JSON pointer of this node's instance location ("" is the root);
-    /// used only for failure reporting.
-    path: String,
     stages: Vec<Stage<'a>>,
     stage_idx: usize,
     visit_key: Option<VisitKey>,
     ctx_pushed: bool,
-    /// Container-child nodes push an evaluated-facts frame (upstream
-    /// `BuildSchemaPushStack` sites: properties, items, prefixItems,
-    /// additionalProperties, additionalItems, patternProperties).
-    ctx_push: bool,
+    scope_pushed: bool,
+    /// A check at a child location or through a non-annotating applicator
+    /// drops the facts it collected when it returns to its parent.
+    discard_facts: bool,
 }
 
 #[derive(Clone)]
@@ -143,7 +126,7 @@ enum Stage<'a> {
     },
     PatternProperties {
         node: &'a Value,
-        patterns: &'a Vec<(String, regress::Regex)>,
+        patterns: &'a [(String, regress::Regex)],
     },
     Properties {
         entries: Vec<(&'a str, &'a Value)>,
@@ -178,7 +161,6 @@ enum Stage<'a> {
         schema: &'a Value,
     },
     ResolveRef,
-    ResolveRecursiveRef,
     ResolveDynamicRef,
     Not,
     Arms {
@@ -206,8 +188,6 @@ enum ArmKind {
 struct ArmsFrame<'a> {
     plan: PlanId,
     keyword: &'static str,
-    /// Instance pointer of the arms' location (failure reporting only).
-    base_path: String,
     kind: ArmKind,
     arms: &'a [Value],
     value: ValueRef<'a>,
@@ -221,17 +201,15 @@ struct ArmsFrame<'a> {
 
 struct RefFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the reference's location (failure reporting only).
-    base_path: String,
     target: &'a Value,
     value: ValueRef<'a>,
-    saved_ctx: Vec<CtxFrame>,
+    scope: Option<&'a str>,
+    scope_pushed: bool,
+    saved_ctx: Option<Vec<CtxFrame>>,
 }
 
 struct ContainsFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the containing array (failure reporting only).
-    base_path: String,
     schema: &'a Value,
     array: &'a [Value],
     idx: usize,
@@ -241,8 +219,6 @@ struct ContainsFrame<'a> {
 
 struct MinContainsFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the containing array (failure reporting only).
-    base_path: String,
     schema: &'a Value,
     array: &'a [Value],
     idx: usize,
@@ -253,8 +229,6 @@ struct MinContainsFrame<'a> {
 
 struct MaxContainsFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the containing array (failure reporting only).
-    base_path: String,
     schema: &'a Value,
     array: &'a [Value],
     idx: usize,
@@ -264,8 +238,6 @@ struct MaxContainsFrame<'a> {
 
 struct ItemsSizedFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the array (failure reporting only).
-    base_path: String,
     items: &'a [Value],
     array: &'a [Value],
     idx: usize,
@@ -273,8 +245,6 @@ struct ItemsSizedFrame<'a> {
 
 struct ItemsUnsizedFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the array (failure reporting only).
-    base_path: String,
     schema: &'a Value,
     array: &'a [Value],
     idx: usize,
@@ -282,8 +252,6 @@ struct ItemsUnsizedFrame<'a> {
 
 struct AdditionalItemsFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the array (failure reporting only).
-    base_path: String,
     schema: &'a Value,
     array: &'a [Value],
     items_len: usize,
@@ -292,8 +260,6 @@ struct AdditionalItemsFrame<'a> {
 
 struct PrefixItemsFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the array (failure reporting only).
-    base_path: String,
     items: &'a [Value],
     array: &'a [Value],
     idx: usize,
@@ -301,8 +267,6 @@ struct PrefixItemsFrame<'a> {
 
 struct PropertiesFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the object (failure reporting only).
-    base_path: String,
     entries: Vec<(&'a str, &'a Value)>,
     map: &'a serde_json::Map<String, Value>,
     idx: usize,
@@ -310,9 +274,7 @@ struct PropertiesFrame<'a> {
 
 struct PatternPropertiesFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the object (failure reporting only).
-    base_path: String,
-    patterns: &'a Vec<(String, regress::Regex)>,
+    patterns: &'a [(String, regress::Regex)],
     pattern_map: &'a serde_json::Map<String, Value>,
     value_map: &'a serde_json::Map<String, Value>,
     pattern_idx: usize,
@@ -322,8 +284,6 @@ struct PatternPropertiesFrame<'a> {
 
 struct AdditionalPropsFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the object (failure reporting only).
-    base_path: String,
     node: &'a Value,
     schema: &'a Value,
     value_map: &'a serde_json::Map<String, Value>,
@@ -334,8 +294,6 @@ struct AdditionalPropsFrame<'a> {
 struct PropertyNamesFrame<'a> {
     plan: PlanId,
     /// Instance pointer of the object (failure reporting only; name-string
-    /// children report at the object location, matching the upstream).
-    base_path: String,
     schema: &'a Value,
     keys: Vec<String>,
     idx: usize,
@@ -344,8 +302,6 @@ struct PropertyNamesFrame<'a> {
 struct DepsFrame<'a> {
     plan: PlanId,
     keyword: &'static str,
-    /// Instance pointer of the object (failure reporting only).
-    base_path: String,
     entries: Vec<(&'a str, &'a Value)>,
     value: ValueRef<'a>,
     idx: usize,
@@ -353,11 +309,10 @@ struct DepsFrame<'a> {
 
 struct IfThenElseFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the condition's location (failure reporting only).
-    base_path: String,
     schema: &'a Value,
     value: ValueRef<'a>,
     phase: IfPhase,
+    saved_ctx: Option<Vec<CtxFrame>>,
 }
 
 enum IfPhase {
@@ -367,8 +322,6 @@ enum IfPhase {
 
 struct UnevaluatedItemsFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the array (failure reporting only).
-    base_path: String,
     schema: &'a Value,
     array: &'a [Value],
     idx: usize,
@@ -376,8 +329,6 @@ struct UnevaluatedItemsFrame<'a> {
 
 struct UnevaluatedPropsFrame<'a> {
     plan: PlanId,
-    /// Instance pointer of the object (failure reporting only).
-    base_path: String,
     schema: &'a Value,
     value_map: &'a serde_json::Map<String, Value>,
     keys: Vec<String>,
@@ -410,45 +361,96 @@ enum Frame<'a> {
 // ------------------------------------------------------------------
 
 pub(crate) struct Evaluator<'a> {
-    /// First observed failure (observation only; verdicts are unchanged).
-    pub(crate) first_failure: Option<FailureSite>,
     compiled: &'a Compiled,
+    plans: &'a [PlanNode],
+    dynamic_anchors: &'a DynamicAnchors,
     reducer: bool,
+    formats: &'a FormatChecks,
     regexes: &'a HashMap<*const Value, RegexSlot>,
     ctx: Vec<CtxFrame>,
     active: HashSet<VisitKey>,
+    scope: Vec<&'a str>,
     work: Vec<Frame<'a>>,
+    skip_root_unevaluated: bool,
 }
 
 impl<'a> Evaluator<'a> {
-    pub(crate) fn new(compiled: &'a Compiled) -> Self {
+    pub(crate) fn new(compiled: &'a Compiled, formats: &'a FormatChecks) -> Self {
+        Self::with_plans(
+            compiled,
+            formats,
+            &compiled.plan_nodes,
+            &compiled.dynamic_anchors,
+        )
+    }
+
+    pub(super) fn with_plans(
+        compiled: &'a Compiled,
+        formats: &'a FormatChecks,
+        plans: &'a [PlanNode],
+        dynamic_anchors: &'a DynamicAnchors,
+    ) -> Self {
         let mut ctx = Vec::new();
         if compiled.reducer {
             ctx.push(CtxFrame::default());
         }
         Self {
-            first_failure: None,
             compiled,
+            plans,
+            dynamic_anchors,
             reducer: compiled.reducer,
+            formats,
             regexes: &compiled.regexes,
             ctx,
             active: HashSet::new(),
+            scope: Vec::new(),
             work: Vec::new(),
+            skip_root_unevaluated: false,
         }
     }
 
+    fn schema_for_plan(&self, plan: PlanId) -> Result<&'a Value, SchemaError> {
+        self.compiled.schema_at(
+            self.plans
+                .get(plan)
+                .ok_or(SchemaError::Internal("schema plan does not exist"))?
+                .schema_location,
+        )
+    }
+
+    fn child_plan(
+        &self,
+        parent: PlanId,
+        keyword: &str,
+        schema: &Value,
+    ) -> Result<PlanId, SchemaError> {
+        self.plans
+            .get(parent)
+            .ok_or(SchemaError::Internal("parent schema plan does not exist"))?
+            .children
+            .iter()
+            .find(|child| child.keyword == keyword && std::ptr::eq(child.schema, schema))
+            .map(|child| child.plan)
+            .ok_or(SchemaError::Internal(
+                "structural child plan does not exist",
+            ))
+    }
+
     pub(crate) fn run(&mut self, value: &'a Value) -> Result<bool, SchemaError> {
-        let plan = self.compiled.root_plan;
+        self.run_plan(self.compiled.root_plan, value)
+    }
+
+    pub(crate) fn run_plan(&mut self, plan: PlanId, value: &'a Value) -> Result<bool, SchemaError> {
         self.work.push(Frame::Node(NodeFrame {
             plan,
-            schema: self.compiled.schema_for_plan(plan)?,
+            schema: self.schema_for_plan(plan)?,
             value: Cow::Borrowed(value),
-            path: String::new(),
             stages: Vec::new(),
             stage_idx: 0,
             visit_key: None,
             ctx_pushed: false,
-            ctx_push: false,
+            scope_pushed: false,
+            discard_facts: false,
         }));
         let mut input = Input::Start;
         loop {
@@ -498,18 +500,6 @@ impl<'a> Evaluator<'a> {
 
     // -- ancestry ----------------------------------------------------------
 
-    /// Record the first observed failure site (later sites keep the first,
-    /// which is the deterministic failure the verdict traversal produced).
-    pub(crate) fn note_failure(&mut self, path: &str, keyword: &'static str, reason: String) {
-        if self.first_failure.is_none() {
-            self.first_failure = Some(FailureSite {
-                path: path.to_owned(),
-                keyword,
-                reason,
-            });
-        }
-    }
-
     fn visit_key(&self, plan: PlanId, value: &ValueRef<'_>) -> VisitKey {
         let value = match value {
             Cow::Borrowed(value) => ValueIdentity::Borrowed(*value as *const Value as usize),
@@ -531,10 +521,21 @@ impl<'a> Evaluator<'a> {
         self.active.remove(key);
     }
 
-    fn node_regexes(&self, node: &Value) -> Option<&'a NodeRegexes> {
-        self.regexes
-            .get(&(node as *const Value))
-            .and_then(RegexSlot::get)
+    fn push_scope(&mut self, scope: Option<&'a str>) -> bool {
+        if let Some(scope) = scope
+            && !self.dynamic_anchors.is_empty()
+            && self.scope.last() != Some(&scope)
+        {
+            self.scope.push(scope);
+            return true;
+        }
+        false
+    }
+
+    fn dynamic_target(&self, name: &str) -> Option<PlanId> {
+        self.scope
+            .iter()
+            .find_map(|scope| self.dynamic_anchors.get(*scope)?.get(name).copied())
     }
 }
 
@@ -601,20 +602,19 @@ fn covered_key(ev: &Evaluator<'_>, node: &Value, key: &str) -> bool {
     {
         return true;
     }
-    ev.node_regexes(node)
-        .map(|regexes| {
-            regexes
-                .pattern_properties
-                .iter()
-                .any(|(_, regex)| regex.find(key).is_some())
-        })
-        .unwrap_or(false)
+    pattern_list(ev, node)
+        .iter()
+        .any(|(_, regex)| regex.find(key).is_some())
 }
 
 fn build_stages<'a>(ev: &Evaluator<'a>, schema: &'a Value, value: &Value) -> Vec<Stage<'a>> {
     fn owned_keys(map: &serde_json::Map<String, Value>) -> Vec<String> {
         js_keys(map).into_iter().map(str::to_string).collect()
     }
+    if ev.compiled.draft.ref_only(schema) {
+        return vec![Stage::ResolveRef];
+    }
+    let modern = ev.compiled.draft != Draft::Draft7;
     let mut stages: Vec<Stage<'a>> = Vec::new();
     if guards::is_type(schema) {
         stages.push(Stage::TypeLeaf);
@@ -636,10 +636,10 @@ fn build_stages<'a>(ev: &Evaluator<'a>, schema: &'a Value, value: &Value) -> Vec
                 empty_shortcut: true,
             });
         }
-        if guards::is_dependent_required(schema) {
+        if modern && guards::is_dependent_required(schema) {
             stages.push(Stage::DependentRequiredLeaf);
         }
-        if guards::is_dependent_schemas(schema) {
+        if modern && guards::is_dependent_schemas(schema) {
             stages.push(Stage::Dependencies {
                 keyword: "dependentSchemas",
                 entries: dep_entries(guards::get(schema, "dependentSchemas").unwrap()),
@@ -685,7 +685,8 @@ fn build_stages<'a>(ev: &Evaluator<'a>, schema: &'a Value, value: &Value) -> Vec
             });
         }
         if guards::is_contains(schema) {
-            let min_zero = guards::is_min_contains(schema)
+            let min_zero = modern
+                && guards::is_min_contains(schema)
                 && guards::get_f64(schema, "minContains") == Some(0.0);
             stages.push(Stage::Contains {
                 schema: guards::get(schema, "contains").unwrap(),
@@ -695,7 +696,7 @@ fn build_stages<'a>(ev: &Evaluator<'a>, schema: &'a Value, value: &Value) -> Vec
         if guards::is_items(schema) {
             stages.push(Stage::Items { node: schema });
         }
-        if guards::is_max_contains(schema) && guards::is_contains(schema) {
+        if modern && guards::is_max_contains(schema) && guards::is_contains(schema) {
             stages.push(Stage::MaxContains {
                 schema: guards::get(schema, "contains").unwrap(),
                 limit: guards::get_f64(schema, "maxContains").unwrap(),
@@ -704,7 +705,7 @@ fn build_stages<'a>(ev: &Evaluator<'a>, schema: &'a Value, value: &Value) -> Vec
         if guards::is_max_items(schema) {
             stages.push(Stage::MaxItemsLeaf);
         }
-        if guards::is_min_contains(schema) && guards::is_contains(schema) {
+        if modern && guards::is_min_contains(schema) && guards::is_contains(schema) {
             stages.push(Stage::MinContains {
                 schema: guards::get(schema, "contains").unwrap(),
                 limit: guards::get_f64(schema, "minContains").unwrap(),
@@ -713,7 +714,7 @@ fn build_stages<'a>(ev: &Evaluator<'a>, schema: &'a Value, value: &Value) -> Vec
         if guards::is_min_items(schema) {
             stages.push(Stage::MinItemsLeaf);
         }
-        if guards::is_prefix_items(schema) {
+        if modern && guards::is_prefix_items(schema) {
             stages.push(Stage::PrefixItems {
                 items: guards::get(schema, "prefixItems")
                     .and_then(Value::as_array)
@@ -758,10 +759,7 @@ fn build_stages<'a>(ev: &Evaluator<'a>, schema: &'a Value, value: &Value) -> Vec
     if guards::is_ref(schema) {
         stages.push(Stage::ResolveRef);
     }
-    if guards::is_recursive_ref(schema) {
-        stages.push(Stage::ResolveRecursiveRef);
-    }
-    if guards::is_dynamic_ref(schema) {
+    if modern && guards::is_dynamic_ref(schema) {
         stages.push(Stage::ResolveDynamicRef);
     }
     if guards::is_const(schema) {
@@ -800,12 +798,13 @@ fn build_stages<'a>(ev: &Evaluator<'a>, schema: &'a Value, value: &Value) -> Vec
                 .unwrap(),
         });
     }
-    if guards::is_unevaluated_items(schema) && value.is_array() {
+    if modern && guards::is_unevaluated_items(schema) && value.is_array() {
         stages.push(Stage::UnevaluatedItems {
             schema: guards::get(schema, "unevaluatedItems").unwrap(),
         });
     }
-    if guards::is_unevaluated_properties(schema)
+    if modern
+        && guards::is_unevaluated_properties(schema)
         && let Some(map) = value.as_object()
     {
         stages.push(Stage::UnevaluatedProperties {
@@ -836,11 +835,10 @@ fn prop_entries(props: &Value) -> Vec<(&str, &Value)> {
         .collect()
 }
 
-fn pattern_list<'a>(ev: &Evaluator<'a>, node: &'a Value) -> &'a Vec<(String, regress::Regex)> {
-    const EMPTY: &Vec<(String, regress::Regex)> = &Vec::new();
-    ev.node_regexes(node)
-        .map(|r| &r.pattern_properties)
-        .unwrap_or(EMPTY)
+fn pattern_list<'a>(ev: &Evaluator<'a>, node: &Value) -> &'a [(String, regress::Regex)] {
+    ev.regexes
+        .get(&(node as *const Value))
+        .map_or(&[], RegexSlot::property_patterns)
 }
 
 // ------------------------------------------------------------------
@@ -851,23 +849,28 @@ fn node_child<'a>(
     plan: PlanId,
     schema: &'a Value,
     value: ValueRef<'a>,
-    ctx_push: bool,
-    path: String,
+    discard_facts: bool,
 ) -> Frame<'a> {
     Frame::Node(NodeFrame {
         plan,
         schema,
         value,
-        path,
         stages: Vec::new(),
         stage_idx: 0,
         visit_key: None,
         ctx_pushed: false,
-        ctx_push,
+        scope_pushed: false,
+        discard_facts,
     })
 }
 
-fn eval_leaf(ev: &Evaluator<'_>, stage: &Stage<'_>, schema: &Value, value: &Value) -> bool {
+fn eval_leaf(
+    compiled: &Compiled,
+    formats: &FormatChecks,
+    stage: &Stage<'_>,
+    schema: &Value,
+    value: &Value,
+) -> bool {
     match stage {
         Stage::TypeLeaf => match guards::get(schema, "type") {
             Some(Value::String(name)) => type_matches(name, value),
@@ -936,27 +939,27 @@ fn eval_leaf(ev: &Evaluator<'_>, stage: &Stage<'_>, schema: &Value, value: &Valu
                 return true;
             };
             let limit = guards::get_f64(schema, "maxLength").unwrap_or(f64::INFINITY);
-            grapheme::is_max_length(text, limit)
+            (text.chars().count() as f64) <= limit
         }
         Stage::MinLengthLeaf => {
             let Some(text) = value.as_str() else {
                 return true;
             };
             let limit = guards::get_f64(schema, "minLength").unwrap_or(f64::NEG_INFINITY);
-            grapheme::is_min_length(text, limit)
+            (text.chars().count() as f64) >= limit
         }
-        Stage::FormatLeaf => {
-            let Some(name) = guards::get_str(schema, "format") else {
-                return true;
-            };
-            formats::format_test(name, value)
-        }
+        Stage::FormatLeaf => guards::get_str(schema, "format")
+            .and_then(|name| formats.get(name))
+            .zip(value.as_str())
+            .is_none_or(|(check, text)| check(text)),
         Stage::PatternLeaf => {
             let Some(text) = value.as_str() else {
                 return true;
             };
-            ev.node_regexes(schema)
-                .and_then(|regexes| regexes.pattern.as_ref())
+            compiled
+                .regexes
+                .get(&(schema as *const Value))
+                .and_then(RegexSlot::pattern)
                 .map(|regex| regex.find(text).is_some())
                 .unwrap_or(true)
         }
@@ -1002,60 +1005,6 @@ fn eval_leaf(ev: &Evaluator<'_>, stage: &Stage<'_>, schema: &Value, value: &Valu
 
 /// Redacted `(keyword, reason)` for a failing leaf stage. Reasons carry
 /// schema-derived bounds only — never instance content.
-fn leaf_failure(stage: &Stage<'_>, schema: &Value) -> (&'static str, String) {
-    match stage {
-        Stage::TypeLeaf => {
-            let expected = match guards::get(schema, "type") {
-                Some(Value::String(name)) => name.clone(),
-                Some(Value::Array(names)) => names
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(" | "),
-                _ => String::new(),
-            };
-            ("type", format!("instance is not of type {expected}"))
-        }
-        Stage::RequiredLeaf => ("required", "required property is missing".to_owned()),
-        Stage::DependentRequiredLeaf => (
-            "dependentRequired",
-            "required dependent property is missing".to_owned(),
-        ),
-        Stage::MinPropertiesLeaf => ("minProperties", "object has too few properties".to_owned()),
-        Stage::MaxPropertiesLeaf => ("maxProperties", "object has too many properties".to_owned()),
-        Stage::MinItemsLeaf => ("minItems", "array has too few items".to_owned()),
-        Stage::MaxItemsLeaf => ("maxItems", "array has too many items".to_owned()),
-        Stage::UniqueItemsLeaf => ("uniqueItems", "array items are not unique".to_owned()),
-        Stage::MaxLengthLeaf => ("maxLength", "string is too long".to_owned()),
-        Stage::MinLengthLeaf => ("minLength", "string is too short".to_owned()),
-        Stage::FormatLeaf => {
-            let name = guards::get_str(schema, "format").unwrap_or_default();
-            ("format", format!("string does not match format `{name}`"))
-        }
-        Stage::PatternLeaf => (
-            "pattern",
-            "string does not match the schema pattern".to_owned(),
-        ),
-        Stage::ExclusiveMaximumLeaf => (
-            "exclusiveMaximum",
-            "number is not below the bound".to_owned(),
-        ),
-        Stage::ExclusiveMinimumLeaf => (
-            "exclusiveMinimum",
-            "number is not above the bound".to_owned(),
-        ),
-        Stage::MaximumLeaf => ("maximum", "number exceeds the bound".to_owned()),
-        Stage::MinimumLeaf => ("minimum", "number is below the bound".to_owned()),
-        Stage::MultipleOfLeaf => (
-            "multipleOf",
-            "number is not a multiple of the divisor".to_owned(),
-        ),
-        Stage::ConstLeaf => ("const", "value does not equal the schema const".to_owned()),
-        Stage::EnumLeaf => ("enum", "value does not equal any enum option".to_owned()),
-        _ => ("schema", "value failed the schema".to_owned()),
-    }
-}
-
 impl<'a> NodeFrame<'a> {
     /// The node's instance value when it is a borrowed reference. Container
     /// stages (arrays/objects) only exist for borrowed values; synthesized
@@ -1070,7 +1019,9 @@ impl<'a> NodeFrame<'a> {
     }
 
     fn enter(&mut self, ev: &mut Evaluator<'a>) -> Result<Step<'a>, SchemaError> {
-        if let Some(slot) = ev.regexes.get(&(self.schema as *const Value)) {
+        if !ev.compiled.draft.ref_only(self.schema)
+            && let Some(slot) = ev.regexes.get(&(self.schema as *const Value))
+        {
             slot.admit(self.schema)?;
         }
         if let Value::Bool(result) = self.schema {
@@ -1079,17 +1030,41 @@ impl<'a> NodeFrame<'a> {
         let key = ev.visit_key(self.plan, &self.value);
         ev.enter_visit(&key)?;
         self.visit_key = Some(key);
-        if self.ctx_push && ev.reducer {
+        self.scope_pushed = ev.push_scope(ev.plans[self.plan].scope.as_deref());
+        if ev.reducer
+            && !ev.work.is_empty()
+            && (self.discard_facts
+                || guards::is_unevaluated_properties(self.schema)
+                || guards::is_unevaluated_items(self.schema))
+        {
             ev.ctx.push(CtxFrame::default());
             self.ctx_pushed = true;
         }
         self.stages = build_stages(ev, self.schema, as_value(&self.value));
+        if ev.skip_root_unevaluated && ev.work.is_empty() {
+            self.stages.retain(|stage| {
+                !matches!(
+                    stage,
+                    Stage::UnevaluatedItems { .. } | Stage::UnevaluatedProperties { .. }
+                )
+            });
+        }
         self.advance(ev)
     }
 
     fn finish(&mut self, ev: &mut Evaluator<'a>, valid: bool) -> Step<'a> {
+        if self.scope_pushed {
+            ev.scope.pop();
+        }
         if self.ctx_pushed {
-            ev.ctx.pop();
+            let facts = ev.ctx.pop().expect("node owns an annotation frame");
+            if valid
+                && !self.discard_facts
+                && let Some(parent) = ev.ctx.last_mut()
+            {
+                parent.keys.extend(facts.keys);
+                parent.indices.extend(facts.indices);
+            }
         }
         if let Some(key) = self.visit_key.take() {
             ev.exit_visit(&key);
@@ -1102,47 +1077,27 @@ impl<'a> NodeFrame<'a> {
             let stage = self.stages[self.stage_idx].clone();
             match &stage {
                 Stage::AdditionalProperties { node, schema } => {
-                    // Upstream Compile-path optimizations:
-                    // 1. fast exact-shape check when additionalProperties is
-                    //    false, properties/required lengths agree and no
-                    //    patternProperties (BuildAdditionalPropertiesFast:
-                    //    key count must equal required length).
-                    // 2. true-like additionalProperties ignored outside
-                    //    reducer mode.
-                    if can_additional_properties_fast(node) {
-                        let required_len = guards::required_list(node).map_or(0, Vec::len);
-                        let count = self
-                            .value
-                            .as_ref()
-                            .as_object()
-                            .map(|map| js_keys(map).len())
-                            .unwrap_or(0);
-                        if count != required_len {
-                            ev.note_failure(
-                                &self.path,
-                                "additionalProperties",
-                                "object has properties not allowed by the schema".to_owned(),
-                            );
-                            return Ok(self.finish(ev, false));
-                        }
-                    } else if !ev.reducer && additional_properties_ignored(schema) {
-                        // ignored
-                    } else {
+                    if ev.reducer || !additional_properties_ignored(schema) {
                         let value = self.borrowed_value()?;
                         let Some(map) = value.as_object() else {
                             return Err(SchemaError::Internal(
                                 "additionalProperties stage without object",
                             ));
                         };
-                        return Ok(Step::Child(Frame::AdditionalProps(AdditionalPropsFrame {
-                            plan: self.plan,
-                            base_path: self.path.clone(),
-                            node,
-                            schema,
-                            value_map: map,
-                            keys: js_keys(map).into_iter().map(str::to_string).collect(),
-                            idx: 0,
-                        })));
+                        if *schema == &Value::Bool(false) {
+                            if map.keys().any(|key| !covered_key(ev, node, key)) {
+                                return Ok(self.finish(ev, false));
+                            }
+                        } else {
+                            return Ok(Step::Child(Frame::AdditionalProps(AdditionalPropsFrame {
+                                plan: self.plan,
+                                node,
+                                schema,
+                                value_map: map,
+                                keys: js_keys(map).into_iter().map(str::to_string).collect(),
+                                idx: 0,
+                            })));
+                        }
                     }
                 }
                 Stage::Dependencies {
@@ -1158,7 +1113,6 @@ impl<'a> NodeFrame<'a> {
                         return Ok(Step::Child(Frame::Deps(DepsFrame {
                             plan: self.plan,
                             keyword,
-                            base_path: self.path.clone(),
                             entries: entries.clone(),
                             value: self.value.clone(),
                             idx: 0,
@@ -1180,7 +1134,6 @@ impl<'a> NodeFrame<'a> {
                     return Ok(Step::Child(Frame::PatternProperties(
                         PatternPropertiesFrame {
                             plan: self.plan,
-                            base_path: self.path.clone(),
                             patterns,
                             pattern_map,
                             value_map,
@@ -1197,7 +1150,6 @@ impl<'a> NodeFrame<'a> {
                     };
                     return Ok(Step::Child(Frame::Properties(PropertiesFrame {
                         plan: self.plan,
-                        base_path: self.path.clone(),
                         entries: entries.clone(),
                         map,
                         idx: 0,
@@ -1206,7 +1158,6 @@ impl<'a> NodeFrame<'a> {
                 Stage::PropertyNames { schema, keys } => {
                     return Ok(Step::Child(Frame::PropertyNames(PropertyNamesFrame {
                         plan: self.plan,
-                        base_path: self.path.clone(),
                         schema,
                         keys: keys.clone(),
                         idx: 0,
@@ -1219,7 +1170,6 @@ impl<'a> NodeFrame<'a> {
                     };
                     return Ok(Step::Child(Frame::AdditionalItems(AdditionalItemsFrame {
                         plan: self.plan,
-                        base_path: self.path.clone(),
                         schema,
                         array,
                         items_len: *items_len,
@@ -1239,7 +1189,6 @@ impl<'a> NodeFrame<'a> {
                     } else {
                         return Ok(Step::Child(Frame::Contains(ContainsFrame {
                             plan: self.plan,
-                            base_path: self.path.clone(),
                             schema,
                             array,
                             idx: 0,
@@ -1259,23 +1208,22 @@ impl<'a> NodeFrame<'a> {
                             .unwrap();
                         return Ok(Step::Child(Frame::ItemsSized(ItemsSizedFrame {
                             plan: self.plan,
-                            base_path: self.path.clone(),
                             items,
                             array,
                             idx: 0,
                         })));
                     }
-                    let offset = if guards::is_prefix_items(node) {
-                        guards::get(node, "prefixItems")
-                            .and_then(Value::as_array)
-                            .map_or(0, Vec::len)
-                    } else {
-                        0
-                    };
+                    let offset =
+                        if ev.compiled.draft != Draft::Draft7 && guards::is_prefix_items(node) {
+                            guards::get(node, "prefixItems")
+                                .and_then(Value::as_array)
+                                .map_or(0, Vec::len)
+                        } else {
+                            0
+                        };
                     let schema = guards::get(node, "items").unwrap();
                     return Ok(Step::Child(Frame::ItemsUnsized(ItemsUnsizedFrame {
                         plan: self.plan,
-                        base_path: self.path.clone(),
                         schema,
                         array,
                         idx: offset,
@@ -1288,7 +1236,6 @@ impl<'a> NodeFrame<'a> {
                     };
                     return Ok(Step::Child(Frame::MinContains(MinContainsFrame {
                         plan: self.plan,
-                        base_path: self.path.clone(),
                         schema,
                         array,
                         idx: 0,
@@ -1304,7 +1251,6 @@ impl<'a> NodeFrame<'a> {
                     };
                     return Ok(Step::Child(Frame::MaxContains(MaxContainsFrame {
                         plan: self.plan,
-                        base_path: self.path.clone(),
                         schema,
                         array,
                         idx: 0,
@@ -1320,7 +1266,6 @@ impl<'a> NodeFrame<'a> {
                     if !array.is_empty() {
                         return Ok(Step::Child(Frame::PrefixItems(PrefixItemsFrame {
                             plan: self.plan,
-                            base_path: self.path.clone(),
                             items,
                             array,
                             idx: 0,
@@ -1330,35 +1275,39 @@ impl<'a> NodeFrame<'a> {
                 Stage::IfThenElse { schema } => {
                     return Ok(Step::Child(Frame::IfThenElse(IfThenElseFrame {
                         plan: self.plan,
-                        base_path: self.path.clone(),
                         schema,
                         value: self.value.clone(),
                         phase: IfPhase::Condition,
+                        saved_ctx: None,
                     })));
                 }
-                Stage::ResolveRef | Stage::ResolveRecursiveRef | Stage::ResolveDynamicRef => {
-                    let (index, keyword) = match &stage {
-                        Stage::ResolveRef => (0, "$ref"),
-                        Stage::ResolveRecursiveRef => (1, "$recursiveRef"),
-                        Stage::ResolveDynamicRef => (2, "$dynamicRef"),
-                        _ => unreachable!("only reference stages reach reference dispatch"),
-                    };
-                    let plan = match &ev.compiled.plan_nodes[self.plan].refs[index] {
+                Stage::ResolveRef | Stage::ResolveDynamicRef => {
+                    let index = usize::from(matches!(stage, Stage::ResolveDynamicRef));
+                    let (plan, scope) = match &ev.plans[self.plan].refs[index] {
                         RefBinding::Unresolved => {
-                            ev.note_failure(&self.path, keyword, "unresolved reference".to_owned());
                             return Ok(self.finish(ev, false));
                         }
-                        RefBinding::Error(error) => return Err(error.clone()),
-                        RefBinding::Target(plan) => *plan,
+                        RefBinding::Target {
+                            plan,
+                            scope,
+                            anchor,
+                        } => (
+                            anchor
+                                .as_deref()
+                                .and_then(|name| ev.dynamic_target(name))
+                                .unwrap_or(*plan),
+                            scope.as_deref(),
+                        ),
                     };
-                    let target = ev.compiled.schema_for_plan(plan)?;
-                    if index == 0 && ev.reducer {
+                    let target = ev.schema_for_plan(plan)?;
+                    if ev.reducer || (scope.is_some() && !ev.dynamic_anchors.is_empty()) {
                         return Ok(Step::Child(Frame::Ref(RefFrame {
                             plan,
-                            base_path: self.path.clone(),
                             target,
                             value: self.value.clone(),
-                            saved_ctx: Vec::new(),
+                            scope,
+                            scope_pushed: false,
+                            saved_ctx: None,
                         })));
                     }
                     return Ok(Step::Child(node_child(
@@ -1366,14 +1315,12 @@ impl<'a> NodeFrame<'a> {
                         target,
                         self.value.clone(),
                         false,
-                        self.path.clone(),
                     )));
                 }
                 Stage::Not => {
                     let inner = guards::get(self.schema, "not").unwrap();
                     return Ok(Step::Child(Frame::Arms(ArmsFrame {
                         plan: self.plan,
-                        base_path: self.path.clone(),
                         kind: ArmKind::AllOf,
                         arms: std::slice::from_ref(inner),
                         value: self.value.clone(),
@@ -1388,7 +1335,6 @@ impl<'a> NodeFrame<'a> {
                 Stage::Arms { kind, arms } => {
                     return Ok(Step::Child(Frame::Arms(ArmsFrame {
                         plan: self.plan,
-                        base_path: self.path.clone(),
                         kind: *kind,
                         arms,
                         value: self.value.clone(),
@@ -1414,7 +1360,6 @@ impl<'a> NodeFrame<'a> {
                     return Ok(Step::Child(Frame::UnevaluatedItems(
                         UnevaluatedItemsFrame {
                             plan: self.plan,
-                            base_path: self.path.clone(),
                             schema,
                             array,
                             idx: 0,
@@ -1431,7 +1376,6 @@ impl<'a> NodeFrame<'a> {
                     return Ok(Step::Child(Frame::UnevaluatedProps(
                         UnevaluatedPropsFrame {
                             plan: self.plan,
-                            base_path: self.path.clone(),
                             schema,
                             value_map: map,
                             keys: keys.clone(),
@@ -1440,9 +1384,8 @@ impl<'a> NodeFrame<'a> {
                     )));
                 }
                 leaf => {
-                    if !eval_leaf(ev, leaf, self.schema, as_value(&self.value)) {
-                        let (keyword, reason) = leaf_failure(leaf, self.schema);
-                        ev.note_failure(&self.path, keyword, reason);
+                    let value = as_value(&self.value);
+                    if !eval_leaf(ev.compiled, ev.formats, leaf, self.schema, value) {
                         return Ok(self.finish(ev, false));
                     }
                 }
@@ -1451,17 +1394,6 @@ impl<'a> NodeFrame<'a> {
         }
         Ok(self.finish(ev, true))
     }
-}
-
-fn can_additional_properties_fast(node: &Value) -> bool {
-    guards::is_required(node)
-        && guards::is_properties(node)
-        && !guards::is_pattern_properties(node)
-        && guards::get(node, "additionalProperties") == Some(&Value::Bool(false))
-        && guards::get(node, "properties")
-            .and_then(Value::as_object)
-            .map_or(0, serde_json::Map::len)
-            == guards::required_list(node).map_or(0, Vec::len)
 }
 
 fn additional_properties_ignored(schema: &Value) -> bool {
@@ -1517,11 +1449,10 @@ impl<'a> ArmsFrame<'a> {
                 ev.ctx = vec![CtxFrame::default()];
             }
             return Ok(Step::Child(node_child(
-                ev.compiled.child_plan(self.plan, self.keyword, arm)?,
+                ev.child_plan(self.plan, self.keyword, arm)?,
                 arm,
                 self.value.clone(),
                 false,
-                self.base_path.clone(),
             )));
         }
         self.finish(ev)
@@ -1541,24 +1472,6 @@ impl<'a> ArmsFrame<'a> {
             ArmKind::AnyOf => self.passed > 0,
             ArmKind::OneOf => self.passed == 1,
         };
-        if !check {
-            let (keyword, reason) = if self.not_mode {
-                ("not", "instance matches the negated schema".to_owned())
-            } else {
-                match self.kind {
-                    ArmKind::AllOf => (
-                        "allOf",
-                        "instance failed at least one allOf branch".to_owned(),
-                    ),
-                    ArmKind::AnyOf => ("anyOf", "instance matched no anyOf branch".to_owned()),
-                    ArmKind::OneOf => (
-                        "oneOf",
-                        "instance did not match exactly one oneOf branch".to_owned(),
-                    ),
-                }
-            };
-            ev.note_failure(&self.base_path, keyword, reason);
-        }
         if ev.reducer {
             let Some(mut saved) = self.saved_ctx.take() else {
                 return Ok(Step::Done(check));
@@ -1611,22 +1524,29 @@ impl<'a> RefFrame<'a> {
     fn step(&mut self, ev: &mut Evaluator<'a>, input: Input) -> Result<Step<'a>, SchemaError> {
         match input {
             Input::Start => {
-                self.saved_ctx = std::mem::take(&mut ev.ctx);
-                ev.ctx = vec![CtxFrame::default()];
+                self.scope_pushed = ev.push_scope(self.scope);
+                if ev.reducer {
+                    self.saved_ctx =
+                        Some(std::mem::replace(&mut ev.ctx, vec![CtxFrame::default()]));
+                }
                 Ok(Step::Child(node_child(
                     self.plan,
                     self.target,
                     self.value.clone(),
                     false,
-                    self.base_path.clone(),
                 )))
             }
             Input::Child(result) => {
-                let ref_ctx = std::mem::take(&mut ev.ctx);
-                ev.ctx = std::mem::take(&mut self.saved_ctx);
-                if result && let (Some(top), Some(facts)) = (ev.ctx.last_mut(), ref_ctx.last()) {
-                    top.indices.extend(facts.indices.iter().copied());
-                    top.keys.extend(facts.keys.iter().cloned());
+                if self.scope_pushed {
+                    ev.scope.pop();
+                }
+                if let Some(saved) = self.saved_ctx.take() {
+                    let ref_ctx = std::mem::replace(&mut ev.ctx, saved);
+                    if result && let (Some(top), Some(facts)) = (ev.ctx.last_mut(), ref_ctx.last())
+                    {
+                        top.indices.extend(facts.indices.iter().copied());
+                        top.keys.extend(facts.keys.iter().cloned());
+                    }
                 }
                 Ok(Step::Done(result))
             }
@@ -1639,19 +1559,13 @@ impl<'a> ContainsFrame<'a> {
         match input {
             Input::Start => {
                 if self.array.is_empty() {
-                    ev.note_failure(
-                        &self.base_path,
-                        "contains",
-                        "array has no element matching the contains schema".to_owned(),
-                    );
                     return Ok(Step::Done(false));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled.child_plan(self.plan, "contains", self.schema)?,
+                    ev.child_plan(self.plan, "contains", self.schema)?,
                     self.schema,
                     Cow::Borrowed(&self.array[self.idx]),
-                    false,
-                    index_pointer(&self.base_path, self.idx),
+                    true,
                 )))
             }
             Input::Child(result) => {
@@ -1667,21 +1581,13 @@ impl<'a> ContainsFrame<'a> {
                 }
                 self.idx += 1;
                 if self.idx >= self.array.len() {
-                    if !self.matched {
-                        ev.note_failure(
-                            &self.base_path,
-                            "contains",
-                            "array has no element matching the contains schema".to_owned(),
-                        );
-                    }
                     return Ok(Step::Done(self.matched));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled.child_plan(self.plan, "contains", self.schema)?,
+                    ev.child_plan(self.plan, "contains", self.schema)?,
                     self.schema,
                     Cow::Borrowed(&self.array[self.idx]),
-                    false,
-                    index_pointer(&self.base_path, self.idx),
+                    true,
                 )))
             }
         }
@@ -1694,22 +1600,13 @@ impl<'a> MinContainsFrame<'a> {
             Input::Start => {
                 if self.array.is_empty() {
                     let ok = (self.count as f64) >= self.limit;
-                    if !ok {
-                        ev.note_failure(
-                            &self.base_path,
-                            "minContains",
-                            format!("fewer matching elements than minContains {}", self.limit),
-                        );
-                    }
                     return Ok(Step::Done(ok));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled
-                        .child_plan(self.plan, "minContains", self.schema)?,
+                    ev.child_plan(self.plan, "minContains", self.schema)?,
                     self.schema,
                     Cow::Borrowed(&self.array[self.idx]),
-                    false,
-                    index_pointer(&self.base_path, self.idx),
+                    true,
                 )))
             }
             Input::Child(result) => {
@@ -1722,22 +1619,13 @@ impl<'a> MinContainsFrame<'a> {
                 self.idx += 1;
                 if self.idx >= self.array.len() {
                     let ok = (self.count as f64) >= self.limit;
-                    if !ok {
-                        ev.note_failure(
-                            &self.base_path,
-                            "minContains",
-                            format!("fewer matching elements than minContains {}", self.limit),
-                        );
-                    }
                     return Ok(Step::Done(ok));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled
-                        .child_plan(self.plan, "minContains", self.schema)?,
+                    ev.child_plan(self.plan, "minContains", self.schema)?,
                     self.schema,
                     Cow::Borrowed(&self.array[self.idx]),
-                    false,
-                    index_pointer(&self.base_path, self.idx),
+                    true,
                 )))
             }
         }
@@ -1752,12 +1640,10 @@ impl<'a> MaxContainsFrame<'a> {
                     return Ok(Step::Done((self.count as f64) <= self.limit));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled
-                        .child_plan(self.plan, "maxContains", self.schema)?,
+                    ev.child_plan(self.plan, "maxContains", self.schema)?,
                     self.schema,
                     Cow::Borrowed(&self.array[self.idx]),
-                    false,
-                    index_pointer(&self.base_path, self.idx),
+                    true,
                 )))
             }
             Input::Child(result) => {
@@ -1767,22 +1653,13 @@ impl<'a> MaxContainsFrame<'a> {
                 self.idx += 1;
                 if self.idx >= self.array.len() {
                     let ok = (self.count as f64) <= self.limit;
-                    if !ok {
-                        ev.note_failure(
-                            &self.base_path,
-                            "maxContains",
-                            format!("more matching elements than maxContains {}", self.limit),
-                        );
-                    }
                     return Ok(Step::Done(ok));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled
-                        .child_plan(self.plan, "maxContains", self.schema)?,
+                    ev.child_plan(self.plan, "maxContains", self.schema)?,
                     self.schema,
                     Cow::Borrowed(&self.array[self.idx]),
-                    false,
-                    index_pointer(&self.base_path, self.idx),
+                    true,
                 )))
             }
         }
@@ -1797,12 +1674,10 @@ impl<'a> ItemsSizedFrame<'a> {
                     return Ok(Step::Done(true));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled
-                        .child_plan(self.plan, "items", &self.items[self.idx])?,
+                    ev.child_plan(self.plan, "items", &self.items[self.idx])?,
                     &self.items[self.idx],
                     Cow::Borrowed(&self.array[self.idx]),
                     true,
-                    index_pointer(&self.base_path, self.idx),
                 )))
             }
             Input::Child(result) => {
@@ -1815,12 +1690,10 @@ impl<'a> ItemsSizedFrame<'a> {
                     return Ok(Step::Done(true));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled
-                        .child_plan(self.plan, "items", &self.items[self.idx])?,
+                    ev.child_plan(self.plan, "items", &self.items[self.idx])?,
                     &self.items[self.idx],
                     Cow::Borrowed(&self.array[self.idx]),
                     true,
-                    index_pointer(&self.base_path, self.idx),
                 )))
             }
         }
@@ -1835,11 +1708,10 @@ impl<'a> ItemsUnsizedFrame<'a> {
                     return Ok(Step::Done(true));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled.child_plan(self.plan, "items", self.schema)?,
+                    ev.child_plan(self.plan, "items", self.schema)?,
                     self.schema,
                     Cow::Borrowed(&self.array[self.idx]),
                     true,
-                    index_pointer(&self.base_path, self.idx),
                 )))
             }
             Input::Child(result) => {
@@ -1852,11 +1724,10 @@ impl<'a> ItemsUnsizedFrame<'a> {
                     return Ok(Step::Done(true));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled.child_plan(self.plan, "items", self.schema)?,
+                    ev.child_plan(self.plan, "items", self.schema)?,
                     self.schema,
                     Cow::Borrowed(&self.array[self.idx]),
                     true,
-                    index_pointer(&self.base_path, self.idx),
                 )))
             }
         }
@@ -1885,12 +1756,10 @@ impl<'a> AdditionalItemsFrame<'a> {
             return Ok(Step::Done(true));
         }
         Ok(Step::Child(node_child(
-            ev.compiled
-                .child_plan(self.plan, "additionalItems", self.schema)?,
+            ev.child_plan(self.plan, "additionalItems", self.schema)?,
             self.schema,
             Cow::Borrowed(&self.array[self.idx]),
             true,
-            index_pointer(&self.base_path, self.idx),
         )))
     }
 }
@@ -1903,12 +1772,10 @@ impl<'a> PrefixItemsFrame<'a> {
                     return Ok(Step::Done(true));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled
-                        .child_plan(self.plan, "prefixItems", &self.items[self.idx])?,
+                    ev.child_plan(self.plan, "prefixItems", &self.items[self.idx])?,
                     &self.items[self.idx],
                     Cow::Borrowed(&self.array[self.idx]),
                     true,
-                    index_pointer(&self.base_path, self.idx),
                 )))
             }
             Input::Child(result) => {
@@ -1921,12 +1788,10 @@ impl<'a> PrefixItemsFrame<'a> {
                     return Ok(Step::Done(true));
                 }
                 Ok(Step::Child(node_child(
-                    ev.compiled
-                        .child_plan(self.plan, "prefixItems", &self.items[self.idx])?,
+                    ev.child_plan(self.plan, "prefixItems", &self.items[self.idx])?,
                     &self.items[self.idx],
                     Cow::Borrowed(&self.array[self.idx]),
                     true,
-                    index_pointer(&self.base_path, self.idx),
                 )))
             }
         }
@@ -1957,13 +1822,11 @@ impl<'a> PropertiesFrame<'a> {
                 continue;
             }
             let value = &self.map[key];
-            let path = child_pointer(&self.base_path, key);
             return Ok(Step::Child(node_child(
-                ev.compiled.child_plan(self.plan, "properties", child)?,
+                ev.child_plan(self.plan, "properties", child)?,
                 child,
                 Cow::Borrowed(value),
                 true,
-                path,
             )));
         }
         Ok(Step::Done(true))
@@ -2000,14 +1863,11 @@ impl<'a> PatternPropertiesFrame<'a> {
                     .get(pattern.as_str())
                     .expect("pattern key present in patternProperties");
                 let value = &self.value_map[key];
-                let path = child_pointer(&self.base_path, key);
                 return Ok(Step::Child(node_child(
-                    ev.compiled
-                        .child_plan(self.plan, "patternProperties", child)?,
+                    ev.child_plan(self.plan, "patternProperties", child)?,
                     child,
                     Cow::Borrowed(value),
                     true,
-                    path,
                 )));
             }
             self.pattern_idx += 1;
@@ -2041,14 +1901,11 @@ impl<'a> AdditionalPropsFrame<'a> {
                 continue;
             }
             let value = &self.value_map[key];
-            let path = child_pointer(&self.base_path, key);
             return Ok(Step::Child(node_child(
-                ev.compiled
-                    .child_plan(self.plan, "additionalProperties", self.schema)?,
+                ev.child_plan(self.plan, "additionalProperties", self.schema)?,
                 self.schema,
                 Cow::Borrowed(value),
                 true,
-                path,
             )));
         }
         Ok(Step::Done(true))
@@ -2073,12 +1930,10 @@ impl<'a> PropertyNamesFrame<'a> {
         if self.idx < self.keys.len() {
             let key = self.keys[self.idx].clone();
             return Ok(Step::Child(node_child(
-                ev.compiled
-                    .child_plan(self.plan, "propertyNames", self.schema)?,
+                ev.child_plan(self.plan, "propertyNames", self.schema)?,
                 self.schema,
                 Cow::Owned(Value::String(key)),
-                false,
-                self.base_path.clone(),
+                true,
             )));
         }
         Ok(Step::Done(true))
@@ -2116,23 +1971,17 @@ impl<'a> DepsFrame<'a> {
                     .filter_map(Value::as_str)
                     .all(|needed| map.contains_key(needed));
                 if !ok {
-                    ev.note_failure(
-                        &self.base_path,
-                        "dependencies",
-                        "required dependency property is missing".to_owned(),
-                    );
                     return Ok(Step::Done(false));
                 }
                 self.idx += 1;
                 continue;
             }
-            // Schema form validates the whole instance object.
+            // Legacy dependencies assert the schema without exporting facts.
             return Ok(Step::Child(node_child(
-                ev.compiled.child_plan(self.plan, self.keyword, dep)?,
+                ev.child_plan(self.plan, self.keyword, dep)?,
                 dep,
                 self.value.clone(),
-                false,
-                self.base_path.clone(),
+                self.keyword == "dependencies",
             )));
         }
         Ok(Step::Done(true))
@@ -2143,16 +1992,28 @@ impl<'a> IfThenElseFrame<'a> {
     fn step(&mut self, ev: &mut Evaluator<'a>, input: Input) -> Result<Step<'a>, SchemaError> {
         match (&self.phase, input) {
             (IfPhase::Condition, Input::Start) => {
+                if ev.reducer {
+                    self.saved_ctx =
+                        Some(std::mem::replace(&mut ev.ctx, vec![CtxFrame::default()]));
+                }
                 let condition = guards::get(self.schema, "if").unwrap();
                 Ok(Step::Child(node_child(
-                    ev.compiled.child_plan(self.plan, "if", condition)?,
+                    ev.child_plan(self.plan, "if", condition)?,
                     condition,
                     self.value.clone(),
                     false,
-                    self.base_path.clone(),
                 )))
             }
             (IfPhase::Condition, Input::Child(result)) => {
+                if let Some(saved) = self.saved_ctx.take() {
+                    let condition = std::mem::replace(&mut ev.ctx, saved);
+                    if result
+                        && let (Some(top), Some(facts)) = (ev.ctx.last_mut(), condition.last())
+                    {
+                        top.keys.extend(facts.keys.iter().cloned());
+                        top.indices.extend(facts.indices.iter().copied());
+                    }
+                }
                 let keyword = if result { "then" } else { "else" };
                 let has_branch = if result {
                     guards::is_then(self.schema)
@@ -2165,11 +2026,10 @@ impl<'a> IfThenElseFrame<'a> {
                 let branch = guards::get(self.schema, keyword).unwrap();
                 self.phase = IfPhase::Branch;
                 Ok(Step::Child(node_child(
-                    ev.compiled.child_plan(self.plan, keyword, branch)?,
+                    ev.child_plan(self.plan, keyword, branch)?,
                     branch,
                     self.value.clone(),
                     false,
-                    self.base_path.clone(),
                 )))
             }
             (IfPhase::Branch, Input::Child(result)) => Ok(Step::Done(result)),
@@ -2206,12 +2066,10 @@ impl<'a> UnevaluatedItemsFrame<'a> {
                 continue;
             }
             return Ok(Step::Child(node_child(
-                ev.compiled
-                    .child_plan(self.plan, "unevaluatedItems", self.schema)?,
+                ev.child_plan(self.plan, "unevaluatedItems", self.schema)?,
                 self.schema,
                 Cow::Borrowed(&self.array[self.idx]),
-                false,
-                index_pointer(&self.base_path, self.idx),
+                true,
             )));
         }
         Ok(Step::Done(true))
@@ -2243,14 +2101,11 @@ impl<'a> UnevaluatedPropsFrame<'a> {
                 continue;
             }
             let value = &self.value_map[key];
-            let path = child_pointer(&self.base_path, key);
             return Ok(Step::Child(node_child(
-                ev.compiled
-                    .child_plan(self.plan, "unevaluatedProperties", self.schema)?,
+                ev.child_plan(self.plan, "unevaluatedProperties", self.schema)?,
                 self.schema,
                 Cow::Borrowed(value),
-                false,
-                path,
+                true,
             )));
         }
         Ok(Step::Done(true))

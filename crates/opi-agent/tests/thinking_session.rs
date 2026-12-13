@@ -146,6 +146,7 @@ fn public_events_preserve_signed_and_opaque_thinking_content() {
         (
             AgentEvent::AgentEnd {
                 messages: vec![message.clone()],
+                new_messages: vec![message.clone()],
             },
             "/messages/0/content",
         ),

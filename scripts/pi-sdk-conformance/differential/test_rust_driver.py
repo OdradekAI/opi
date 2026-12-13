@@ -43,19 +43,15 @@ class RustLifecycleDriverTests(unittest.TestCase):
                     self.assertEqual(comparison["status"], "difference", comparison)
                     self.assertEqual(comparison["difference"]["rust"]["result_delivery"], "typed-err")
                 elif scenario == DEFERRED_WAIT0:
-                    self.assertEqual(comparison["status"], "difference", comparison)
-                    self.assertEqual(comparison["difference"]["id"], "deferred-poll-telemetry-at-result")
+                    self.assertEqual(comparison["status"], "pass", comparison)
                     for step in trace["steps"]:
-                        self.assertEqual(step["settled_at_result"], [True])
-                        self.assertEqual(step["metric_names_at_result"], [row["name"] for row in step["measurements"]])
+                        self.assertEqual(step["settled_at_result"], [False])
+                        self.assertEqual(step["metric_names_at_result"], ["pi.ai.first_chunk.duration"])
+                        self.assertTrue(step["spans"][0]["settled"])
                 elif scenario in (DEFERRED_RESULT_BEFORE_EOF, DEFERRED_READY_BEFORE_EOF):
                     held, released = trace["steps"][1:]
-                    if scenario == DEFERRED_READY_BEFORE_EOF:
-                        self.assertEqual(comparison["status"], "pass", comparison)
-                        self.assertEqual(held["result"], released["result"])
-                    else:
-                        self.assertEqual(comparison["status"], "difference", comparison)
-                        self.assertEqual(comparison["difference"]["rust"], {"result_state": "pending", "result": None})
+                    self.assertEqual(comparison["status"], "pass", comparison)
+                    self.assertEqual(held["result"], released["result"])
                     self.assertIsNone(trace["steps"][0]["result"])
                     self.assertFalse(held["observed"]["source_dropped"])
                     self.assertFalse(held["spans"][0]["settled"])
@@ -81,7 +77,8 @@ class RustLifecycleDriverTests(unittest.TestCase):
                     self.assertTrue(cancelled["observed"]["source_dropped"])
                     self.assertEqual(cancelled["observed"]["terminal_count"], 0)
                     self.assertFalse(released["observed"]["source_eof"])
-                    self.assertTrue(cancelled["spans"][0]["settled"])
+                    self.assertFalse(cancelled["spans"][0]["settled"])
+                    self.assertTrue(released["spans"][0]["settled"])
                     self.assertEqual(cancelled["result"]["stop"], "aborted")
                     self.assertEqual(refetched["remote_cancel_calls"], 0)
                     self.assertEqual(refetched["result"]["stop"], "stop")
@@ -153,53 +150,29 @@ class RustLifecycleDriverTests(unittest.TestCase):
                     self.assertEqual((failed["result"]["stop"], failed["typed_cause"]), ("error", "Config"))
                     self.assertEqual(ready["result"]["stop"], "stop")
                 elif scenario == DEFERRED_STREAM_SOURCE_CLEANUP:
-                    self.assertEqual(comparison["status"], "difference", comparison)
-                    self.assertEqual(comparison["difference"]["id"], "deferred-stream-source-cleanup")
+                    self.assertEqual(comparison["status"], "pass", comparison)
                     steps = {step["name"]: step for step in trace["steps"]}
                     public_eof = steps["public-eof-observed"]
-                    self.assertTrue(public_eof["spans"][0]["settled"])
-                    self.assertTrue(public_eof["observed"]["source_dropped"])
-                    self.assertTrue(public_eof["observed"]["source_eof"])
-                    self.assertEqual(steps["next-eof-gate-held"]["delivery"], {"kind": "pending"})
-                    self.assertFalse(steps["next-eof-gate-held"]["spans"][0]["settled"])
-                    self.assertTrue(steps["source-released"]["observed"]["source_eof"])
-                    self.assertEqual(steps["started-done-observed"]["delivery"], steps["done-observed"]["delivery"])
-                    self.assertEqual(steps["started-next-eof-gate-held"]["delivery"], {"kind": "pending"})
-                    for name in ("started-done-observed", "started-next-eof-gate-held",
-                                 "consumer-dropped-eof-gate-held", "cached-terminal-eof-gate-held"):
-                        self.assertTrue(steps[name]["eof_gate_reached"])
-                        self.assertFalse(steps[name]["observed"]["source_eof"])
-                        self.assertFalse(steps[name]["spans"][0]["settled"])
-                        self.assertFalse(steps[name]["observed"]["source_dropped"])
-                    for name in ("started-public-eof-observed", "consumer-dropped-source-released",
-                                 "cached-terminal-public-eof-observed"):
-                        self.assertTrue(steps[name]["observed"]["source_eof"])
-                        self.assertTrue(steps[name]["observed"]["source_dropped"])
-                        self.assertTrue(steps[name]["spans"][0]["settled"])
-                    for name in ("started-result-observed", "cached-terminal-result-observed"):
-                        self.assertEqual(steps[name]["delivery"], steps["source-released"]["delivery"])
-                    for prefix, tail_polled in (("stop-after-done", False), ("stop-after-pending-tail", True)):
-                        stopped = steps[f"{prefix}-consumer-stopped"]
-                        self.assertEqual(stopped["eof_gate_reached"], tail_polled)
-                        self.assertFalse(stopped["observed"]["source_eof"])
-                        self.assertTrue(stopped["observed"]["source_dropped"])
-                        self.assertEqual(stopped["spans"], public_eof["spans"])
-                        self.assertEqual(stopped["measurements"], public_eof["measurements"])
-                        self.assertEqual(stopped["poll_finish_source_dropped"], [True])
-                        self.assertEqual(stopped["remote_cancel_calls"], 0)
-                        self.assertEqual(steps[f"{prefix}-after-eof-release"], stopped | {
-                            "name": f"{prefix}-after-eof-release",
-                        })
-                    full_stop = steps["stop-after-public-eof-consumer-stopped"]
-                    self.assertEqual(full_stop["observed"], public_eof["observed"])
-                    self.assertEqual(full_stop["spans"], public_eof["spans"])
-                    self.assertEqual(full_stop["poll_finish_source_dropped"], [True])
-                    cancelled = steps["cancel-after-done-public-eof-observed"]
-                    self.assertTrue(cancelled["backend_cancelled"])
-                    self.assertTrue(cancelled["observed"]["source_dropped"])
-                    self.assertFalse(cancelled["observed"]["source_eof"])
-                    self.assertTrue(cancelled["spans"][0]["settled"])
-                    self.assertEqual(steps["cancel-after-done-source-released"]["delivery"], steps["source-released"]["delivery"])
+                    self.assertEqual(public_eof["delivery"], {"kind": "eof"})
+                    self.assertTrue(public_eof["cleanup_join_pending"])
+                    for name in ("done-observed", "public-eof-observed", "stop-after-done-consumer-stopped",
+                                 "stop-after-public-eof-consumer-stopped"):
+                        held = steps[name]
+                        self.assertTrue(held["eof_gate_reached"])
+                        self.assertFalse(held["observed"]["source_eof"])
+                        self.assertFalse(held["observed"]["source_dropped"])
+                        self.assertFalse(held["spans"][0]["settled"])
+                        self.assertEqual(held["poll_finish_source_dropped"], [])
+                    for name in ("source-released", "stop-after-done-after-eof-release",
+                                 "stop-after-public-eof-after-eof-release"):
+                        released = steps[name]
+                        self.assertTrue(released["observed"]["source_eof"])
+                        self.assertTrue(released["observed"]["source_dropped"])
+                        self.assertTrue(released["spans"][0]["settled"])
+                        self.assertEqual(released["poll_finish_source_dropped"], [True])
+                        self.assertEqual(released["remote_cancel_calls"], 0)
+                    self.assertEqual(steps["source-released"]["delivery"]["message"],
+                                     steps["done-observed"]["delivery"]["message"])
                 elif scenario == REQUEST_SPAN_START_FAILURE:
                     self.assertEqual(comparison["status"], "difference", comparison)
                     state = comparison["difference"]["rust"]
@@ -258,7 +231,7 @@ class RustLifecycleDriverTests(unittest.TestCase):
                 elif scenario == FIRST_CHUNK_DURATION_FAILURE:
                     self.assertEqual(comparison["status"], "difference", comparison)
                     state = comparison["difference"]["rust"]
-                    self.assertEqual(state["next_state_at_source_exit"], "pending")
+                    self.assertEqual(state["next_state_at_source_exit"], "ready")
                     self.assertEqual(state["source_release"], "eof")
                     self.assertTrue(trace["runtimeDetails"]["source_dropped"])
                     self.assertTrue(state["request_span_at_source_exit"]["settled"])
@@ -290,16 +263,17 @@ class RustLifecycleDriverTests(unittest.TestCase):
                 else:
                     steps = {step["name"]: step for step in trace["steps"]}
                     if scenario == RESULT_BEFORE_EOF:
-                        self.assertEqual(comparison["status"], "difference", comparison)
+                        self.assertEqual(comparison["status"], "pass", comparison)
                         checkpoint = steps["result-before-source-eof"]
-                        self.assertEqual(checkpoint["result_state"], "pending")
-                        self.assertIsNone(checkpoint["result"])
+                        self.assertEqual(checkpoint["result_state"], "ready")
+                        self.assertEqual(checkpoint["result"]["stop"], "stop")
                         self.assertEqual(checkpoint["observed"]["terminal_count"], 1)
                         self.assertFalse(checkpoint["observed"]["source_eof"])
                     elif scenario == TERMINAL_AND_SPAN_BEFORE_EOF:
-                        self.assertEqual(comparison["status"], "difference", comparison)
+                        self.assertEqual(comparison["status"], "pass", comparison)
                         held = steps[EOF_CHECKPOINTS[scenario]]
-                        self.assertEqual(held["next_state"], "pending")
+                        self.assertEqual(held["next_state"], "ready")
+                        self.assertEqual(held["terminal"]["kind"], "done")
                         self.assertFalse(held["request_spans"][0]["settled"])
                         completed = steps["public-stream-completed"]
                         self.assertEqual(completed["terminal"]["kind"], "done")

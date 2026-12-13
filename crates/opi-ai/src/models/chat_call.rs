@@ -4,22 +4,23 @@ use super::*;
 
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 
 use futures_util::Stream;
 use futures_util::future::BoxFuture;
-use tokio_util::sync::CancellationToken;
 
+use super::auth_owner::resolve_route_auth;
 use super::registration::ChatApiEntry;
 use super::{
-    Models, compile_prepared_request, drive_resolved_call_registered, models_error_cause,
-    resolve_route_auth, setup_config_error,
+    Models, PreparedSelection, compile_prepared_request, drive_resolved_call_registered,
+    models_error_cause, setup_config_error,
 };
 use crate::api::contract::CallOptions;
 use crate::auth::{AuthProvenanceSource, AuthResolver, ResolvedAuth};
+use crate::execution::TerminalDelivery;
 use crate::message::AssistantMessage;
-use crate::provider::{EventStream, Provider, ProviderError, ProviderErrorSummary, Request};
-use crate::stream::{AssistantStreamEvent, CallFailure, ChatStream};
+use crate::provider::{EventStream, Provider, ProviderError, Request};
+use crate::stream::{AssistantStreamEvent, CallFailure, ChatStream, ProducerSnapshot};
 use crate::types::{ApiId, ChatModelRecord};
 
 // ChatCall — independently executing ordinary Models entry
@@ -39,10 +40,7 @@ pub(super) enum FrozenRoute {
         api_id: ApiId,
         entry: Option<ChatApiEntry>,
     },
-    Provider {
-        provider_id: String,
-        provider: Option<Arc<dyn Provider>>,
-    },
+    Provider(Result<Arc<dyn Provider>, ProviderError>),
 }
 
 pub(super) enum AuthPlan {
@@ -65,7 +63,7 @@ impl AuthPlan {
     }
 }
 
-/// The consumer of one ordinary [`Models`] chat call: native, simple, or direct.
+/// The consumer of one ordinary [`Models`] chat call or deferred fetch.
 ///
 /// Construction freezes the owned input, registration and auth plan, then
 /// schedules setup and source execution on the current Tokio runtime. No
@@ -79,11 +77,11 @@ impl AuthPlan {
 /// promise setup has already run when construction returns; the runtime must
 /// keep running until completion. An unfinished call retains an unbounded event
 /// queue until it is consumed, discarded by `result`, or dropped.
-/// After a business terminal, execution drains the source to EOF before forwarding
-/// that terminal, settling telemetry and completing `result`. Tail events cannot
-/// replace the first outcome or trigger another attempt. An unending source tail
-/// therefore keeps the call pending; cooperative request cancellation or explicit
-/// [`abort`](Self::abort) retains its existing interruption contract.
+/// The first terminal is available to iteration and [`result`](Self::result)
+/// while execution drains the source and settles request telemetry. Public
+/// EOF for ordinary calls waits for that work. Deferred fetches finish public
+/// iteration at the terminal. [`result_after_cleanup`](Self::result_after_cleanup)
+/// joins cleanup in either case. Tail events cannot replace the first outcome.
 pub struct ChatCall {
     execution: crate::stream::StartedChatStream,
 }
@@ -94,7 +92,12 @@ fn chat_binding_telemetry_attributes(
 ) -> crate::telemetry::AiRequestAttributes {
     let api = match &binding.route {
         FrozenRoute::ChatApi { api_id, .. } => api_id.as_str().to_owned(),
-        FrozenRoute::Provider { .. } => binding.record.wire_api().as_str().to_owned(),
+        FrozenRoute::Provider(_) => binding
+            .record
+            .info()
+            .api_id()
+            .map_or(binding.record.wire_api().as_str(), ApiId::as_str)
+            .to_owned(),
     };
     let mut attributes = crate::telemetry::AiRequestAttributes::new(
         binding.record.provider_id(),
@@ -114,21 +117,43 @@ fn chat_binding_telemetry_attributes(
 
 impl ChatCall {
     pub(super) fn new(binding: FrozenChatBinding, request: Request, options: CallOptions) -> Self {
-        // Pi installs the request observer when `stream()` is constructed, before
-        // lazy setup/authentication begins. Keep the same boundary here so an
-        // unpolled call and an early setup failure still have a request span.
+        // Capture caller intent before provider setup can normalize it. The
+        // same span covers an unpolled call and early setup failures.
         let observer = crate::telemetry::SharedAiRequestObserver::start(
             request.telemetry_context.as_ref(),
-            chat_binding_telemetry_attributes(&binding, &request),
+            || chat_binding_telemetry_attributes(&binding, &request),
         );
-        let driver = ChatCallDriver::new(binding, request, options, observer.clone());
+        let progress = ProducerSnapshot::default();
+        let driver = ChatCallDriver::new(
+            binding,
+            request,
+            options,
+            observer.clone(),
+            progress.clone(),
+        );
         Self {
-            execution: crate::stream::StartedChatStream::spawn(
+            execution: crate::stream::StartedChatStream::spawn_with_delivery(
                 driver,
                 ChatCallDriver::result,
-                crate::stream::ProducerSnapshot::default(),
+                progress,
                 Some(observer),
-                None,
+                TerminalDelivery::ResultAtTerminal,
+            ),
+        }
+    }
+
+    pub(super) fn from_deferred(
+        source: ChatStream,
+        observer: crate::telemetry::SharedAiRequestObserver,
+    ) -> Self {
+        let progress = ProducerSnapshot::default();
+        Self {
+            execution: crate::stream::StartedChatStream::spawn_with_delivery(
+                source.with_interrupted_progress(progress.clone()),
+                ChatStream::result,
+                progress,
+                Some(observer),
+                TerminalDelivery::EofAtTerminal,
             ),
         }
     }
@@ -141,7 +166,7 @@ impl ChatCall {
         self.execution
     }
 
-    /// Discard queued events and await the same execution's final outcome.
+    /// Discard queued events and await the first terminal outcome.
     ///
     /// Dropping this future does not cancel the request. No second request is
     /// made, including after partial or complete iteration.
@@ -149,13 +174,19 @@ impl ChatCall {
         self.execution.result().await
     }
 
+    /// Discard queued events and await the outcome after this execution has
+    /// released its source and settled request telemetry.
+    pub async fn result_after_cleanup(self) -> Result<AssistantMessage, CallFailure> {
+        self.execution.result_after_cleanup().await
+    }
+
     /// Explicitly stop and join the execution task, preserving its observed
     /// partial or already-completed outcome. See
     /// [`StartedChatStream::abort`](crate::stream::StartedChatStream::abort)
     /// for provider-task cleanup limits and cancellation of this wait. When
-    /// the request carries an explicit telemetry context, the ordinary
-    /// `pi.ai.request` observer is settled with the returned `aborted` outcome
-    /// after Tokio confirms that this execution task was cancelled.
+    /// the request carries an explicit telemetry context, its observer
+    /// is settled after Tokio confirms task
+    /// cancellation, using the outcome returned by this method.
     pub async fn abort(&mut self) -> Result<AssistantMessage, CallFailure> {
         self.execution.abort().await
     }
@@ -173,15 +204,7 @@ impl Stream for ChatCall {
 // driver private prevents consumers from accidentally taking over execution.
 struct ChatCallDriver {
     state: ChatCallState,
-    terminal: Option<Result<AssistantMessage, CallFailure>>,
     observer: crate::telemetry::SharedAiRequestObserver,
-}
-
-/// The owned setup payload captured at construction.
-struct ChatCallSetup {
-    binding: FrozenChatBinding,
-    request: Request,
-    options: CallOptions,
 }
 
 struct ResourceApiStream {
@@ -199,61 +222,41 @@ impl Stream for ResourceApiStream {
 }
 
 enum ChatCallState {
-    NotStarted(Box<ChatCallSetup>),
     Starting(BoxFuture<'static, Result<ChatStream, CallFailure>>),
     Active(Box<ChatStream>),
-    Done,
+    Failed(CallFailure),
 }
 
 impl ChatCallDriver {
     fn new(
         binding: FrozenChatBinding,
-        mut request: Request,
+        request: Request,
         options: CallOptions,
         observer: crate::telemetry::SharedAiRequestObserver,
+        progress: ProducerSnapshot,
     ) -> Self {
-        request.callbacks = request.callbacks.for_call();
         Self {
-            state: ChatCallState::NotStarted(Box::new(ChatCallSetup {
+            state: ChatCallState::Starting(Box::pin(materialize_chat_call(
                 binding,
                 request,
                 options,
-            })),
-            terminal: None,
+                observer.clone(),
+                progress,
+            ))),
             observer,
         }
     }
 
-    /// Consume the handle and actively drive the call to the single final
-    /// outcome (the first poll, and therefore auth, starts here if it had not
-    /// happened yet).
+    /// Join the collector's terminal and source cleanup.
     pub async fn result(mut self) -> Result<AssistantMessage, CallFailure> {
         use futures_util::StreamExt as _;
-        while self.terminal.is_none() {
-            if self.next().await.is_none() {
-                break;
-            }
+        if matches!(self.state, ChatCallState::Starting(_)) {
+            let _ = self.next().await;
         }
-        if let ChatCallState::Active(stream) =
-            std::mem::replace(&mut self.state, ChatCallState::Done)
-        {
-            let outcome = stream.result().await;
-            if self.terminal.is_none() {
-                self.terminal = Some(outcome);
-            }
-        }
-        match self.terminal.take() {
-            Some(outcome) => outcome,
-            None => {
-                let failure = CallFailure::from_partial(
-                    None,
-                    ProviderError::StreamError(ProviderErrorSummary::attested_static(
-                        "chat call ended without a terminal event",
-                    )),
-                );
-                self.observer.finish(Some(failure.message()));
-                Err(failure)
-            }
+        match self.state {
+            ChatCallState::Active(stream) => stream.result().await,
+            ChatCallState::Failed(failure) => Err(failure),
+            ChatCallState::Starting(_) => unreachable!("polled setup has resolved"),
         }
     }
 }
@@ -261,67 +264,22 @@ impl ChatCallDriver {
 impl Stream for ChatCallDriver {
     type Item = Result<AssistantStreamEvent, CallFailure>;
 
+    #[inline]
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
         loop {
-            if let ChatCallState::Active(stream) = &mut this.state {
-                return match Stream::poll_next(Pin::new(stream), cx) {
-                    Poll::Pending => Poll::Pending,
-                    Poll::Ready(Some(Ok(event))) => {
-                        if let AssistantStreamEvent::Done { message, .. } = &event {
-                            this.terminal = Some(Ok(message.clone()));
-                        }
-                        Poll::Ready(Some(Ok(event)))
+            match &mut this.state {
+                ChatCallState::Active(stream) => return Pin::new(stream.as_mut()).poll_next(cx),
+                ChatCallState::Failed(_) => return Poll::Ready(None),
+                ChatCallState::Starting(future) => match ready!(future.as_mut().poll(cx)) {
+                    Ok(stream) => this.state = ChatCallState::Active(Box::new(stream)),
+                    Err(failure) => {
+                        this.observer.on_delivery(Err(&failure));
+                        this.observer.finish(Some(failure.message()));
+                        this.state = ChatCallState::Failed(failure.clone());
+                        return Poll::Ready(Some(Err(failure)));
                     }
-                    Poll::Ready(Some(Err(failure))) => {
-                        this.terminal = Some(Err(failure.clone()));
-                        Poll::Ready(Some(Err(failure)))
-                    }
-                    Poll::Ready(None) => {
-                        this.state = ChatCallState::Done;
-                        Poll::Ready(None)
-                    }
-                };
-            }
-            if matches!(this.state, ChatCallState::Done) {
-                return Poll::Ready(None);
-            }
-            match std::mem::replace(&mut this.state, ChatCallState::Done) {
-                ChatCallState::NotStarted(setup) => {
-                    // First poll: setup (and therefore auth) starts here.
-                    let ChatCallSetup {
-                        binding,
-                        request,
-                        options,
-                    } = *setup;
-                    this.state = ChatCallState::Starting(Box::pin(materialize_chat_call(
-                        binding,
-                        request,
-                        options,
-                        this.observer.clone(),
-                    )));
-                }
-                ChatCallState::Starting(mut future) => {
-                    match std::future::Future::poll(future.as_mut(), cx) {
-                        Poll::Pending => {
-                            this.state = ChatCallState::Starting(future);
-                            return Poll::Pending;
-                        }
-                        Poll::Ready(Ok(stream)) => {
-                            this.state = ChatCallState::Active(Box::new(stream));
-                        }
-                        Poll::Ready(Err(failure)) => {
-                            this.observer.on_delivery(Err(&failure));
-                            this.observer.finish(Some(failure.message()));
-                            this.terminal = Some(Err(failure.clone()));
-                            this.state = ChatCallState::Done;
-                            return Poll::Ready(Some(Err(failure)));
-                        }
-                    }
-                }
-                ChatCallState::Active(_) | ChatCallState::Done => {
-                    unreachable!("active and done states are handled above")
-                }
+                },
             }
         }
     }
@@ -336,11 +294,43 @@ async fn materialize_chat_call(
     mut request: Request,
     options: CallOptions,
     observer: crate::telemetry::SharedAiRequestObserver,
+    progress: ProducerSnapshot,
 ) -> Result<ChatStream, CallFailure> {
-    // Canonical model identity comes from the frozen complete record.
-    request.model = binding.record.spec();
     let setup_failure = |cause| CallFailure::from_setup(&binding.record, cause);
     let setup_config_failure = |message| setup_failure(setup_config_error(message));
+    if request.cancel.is_cancelled() {
+        return Err(setup_failure(ProviderError::Cancelled));
+    }
+    if let FrozenRoute::ChatApi { api_id, .. } = &binding.route
+        && let Some(expected) = binding.record.info().api_id()
+        && expected != api_id
+    {
+        return Err(setup_config_failure(format!(
+            "native options for chat api '{}' do not match the record's api '{}'",
+            api_id.as_str(),
+            expected.as_str(),
+        )));
+    }
+    if let (FrozenRoute::Provider(Ok(provider)), CallOptions::Simple(options)) =
+        (&binding.route, &options)
+    {
+        super::normalize_simple_request(
+            provider.as_ref(),
+            binding.record.info(),
+            &mut request,
+            options,
+        )
+        .map_err(setup_failure)?;
+    }
+
+    // Freeze call-owned state after the provider's mutable request hook.
+    request.model = binding.record.spec();
+    request.callbacks = request.callbacks.for_call();
+    if matches!(binding.auth_plan, AuthPlan::Route { .. }) {
+        request
+            .callbacks
+            .mark_resolver_backed_chat(binding.record.provider_id());
+    }
     let resources = {
         let _registration = binding.registration_gate.lock().unwrap();
         binding
@@ -359,17 +349,11 @@ async fn materialize_chat_call(
         FrozenRoute::ChatApi { api_id, entry } => {
             let Some(entry) = entry else {
                 return Err(setup_config_failure(format!(
-                    "chat api '{}' is not registered",
-                    api_id.as_str()
+                    "chat api '{}' is not registered for provider '{}'",
+                    api_id.as_str(),
+                    binding.record.provider_id()
                 )));
             };
-            if entry.provider_id != binding.record.provider_id() {
-                return Err(setup_config_failure(format!(
-                    "record provider '{}' does not match the registered chat api provider '{}'",
-                    binding.record.provider_id(),
-                    entry.provider_id
-                )));
-            }
             let CallOptions::Native { type_id, value } = options else {
                 unreachable!("simple entries dispatch through provider routes")
             };
@@ -377,6 +361,13 @@ async fn materialize_chat_call(
                 return Err(setup_config_failure(format!(
                     "native options type does not match the registered chat api '{}'",
                     api_id.as_str()
+                )));
+            }
+            if binding.record.info().api_id().is_some() && entry.wire != binding.record.wire_api() {
+                return Err(setup_config_failure(format!(
+                    "chat api '{}' does not support the record's wire '{}'",
+                    api_id.as_str(),
+                    binding.record.wire_api(),
                 )));
             }
             crate::provider::validate_request_structure_for_model(
@@ -397,9 +388,10 @@ async fn materialize_chat_call(
             )
             .map_err(setup_failure)?
             .facts;
-            let auth = resolve_binding_auth(&binding.auth_plan, &request.cancel)
-                .await
-                .map_err(|cause| setup_failure(cause).with_projection(&projection))?;
+            let auth =
+                resolve_binding_auth(&binding.auth_plan, binding.record.info(), &mut request)
+                    .await
+                    .map_err(|cause| setup_failure(cause).with_projection(&projection))?;
             let retained_resources = resources.clone();
             let stream = entry.dispatch.stream_prepared_erased(
                 binding.record.info().clone(),
@@ -417,21 +409,11 @@ async fn materialize_chat_call(
                 projection,
             )
         }
-        FrozenRoute::Provider {
-            provider_id,
-            provider,
-        } => {
-            let Some(provider) = provider else {
-                return Err(setup_config_failure(format!(
-                    "unknown provider: {provider_id}"
-                )));
-            };
+        FrozenRoute::Provider(provider) => {
+            let provider = provider.map_err(setup_failure)?;
             let CallOptions::Simple(simple_options) = options else {
                 unreachable!("native entries dispatch through chat APIs")
             };
-            provider
-                .validate_simple_options(binding.record.info(), &simple_options)
-                .map_err(setup_failure)?;
             compile_prepared_request(provider.as_ref(), binding.record.info(), &mut request)
                 .map_err(setup_failure)?;
             let projection = crate::transcript::compile_request_projection(
@@ -442,14 +424,19 @@ async fn materialize_chat_call(
             )
             .map_err(setup_failure)?
             .facts;
-            let mut auth = resolve_binding_auth(&binding.auth_plan, &request.cancel)
-                .await
-                .map_err(|cause| setup_failure(cause).with_projection(&projection))?;
+            let mut auth =
+                resolve_binding_auth(&binding.auth_plan, binding.record.info(), &mut request)
+                    .await
+                    .map_err(|cause| setup_failure(cause).with_projection(&projection))?;
             let mut selected_model = binding.record.info().clone();
             let provider = provider
                 .prepare_model_call(&mut selected_model, &mut auth)
                 .map_err(|cause| setup_failure(cause).with_projection(&projection))?
                 .unwrap_or(provider);
+            // Auth may select a different model or a different provider. Keep
+            // the preparation check on that route when its inputs changed.
+            let unmodified = provider.id() == binding.record.provider_id()
+                && selected_model == *binding.record.info();
             (
                 drive_resolved_call_registered(
                     provider,
@@ -457,22 +444,27 @@ async fn materialize_chat_call(
                     auth,
                     resources,
                     binding.resource_owner,
-                    Some(selected_model),
-                    simple_options,
-                ),
+                    Some(PreparedSelection {
+                        model: selected_model,
+                        options: simple_options,
+                        projection: unmodified.then(|| projection.clone()),
+                    }),
+                )
+                .await,
                 projection,
             )
         }
     };
-    Ok(ChatStream::with_shared_telemetry(
-        crate::stream::with_projection(event_stream, projection),
-        observer,
-    ))
+    Ok(ChatStream::with_shared_telemetry(event_stream, observer)
+        .with_call_projection(projection)
+        .with_interrupted_progress(progress)
+        .with_requested_record(&binding.record))
 }
 
 async fn resolve_binding_auth(
     plan: &AuthPlan,
-    cancel: &CancellationToken,
+    model: &ModelInfo,
+    request: &mut Request,
 ) -> Result<ResolvedAuth, ProviderError> {
     match plan {
         AuthPlan::Injected(auth) => Ok((**auth).clone()),
@@ -487,7 +479,7 @@ async fn resolve_binding_auth(
             resolver: Some(resolver),
             source,
             ..
-        } => resolve_route_auth(resolver, source.clone(), cancel)
+        } => resolve_route_auth(resolver, source.clone(), model, request)
             .await
             .map_err(models_error_cause),
     }
@@ -495,22 +487,15 @@ async fn resolve_binding_auth(
 
 impl Models {
     fn provider_binding(&self, record: &ChatModelRecord) -> FrozenChatBinding {
-        let provider = self
-            .registry
-            .registry
-            .get_provider_arc(record.provider_id());
+        let route = self.chat_provider_route(record.provider_id(), record.info());
         FrozenChatBinding {
             record: record.clone(),
             registration_gate: self.registry.registration_gate.clone(),
-            resource_owner: self
-                .registry
-                .resource_owners
-                .get(record.provider_id())
-                .cloned(),
-            route: FrozenRoute::Provider {
-                provider_id: record.provider_id().to_owned(),
-                provider,
-            },
+            resource_owner: route
+                .as_ref()
+                .ok()
+                .and_then(|route| route.resource_owner.clone()),
+            route: FrozenRoute::Provider(route.map(|route| route.provider)),
             auth_plan: AuthPlan::default_for(self, record.provider_id()),
         }
     }
@@ -518,9 +503,12 @@ impl Models {
     /// Native entry: start one chat call with the adapter's typed options.
     ///
     /// Construction captures the owned input, the caller's complete record,
-    /// and the registered adapter behind the options' exact [`ApiId`], then
+    /// and the adapter registered for the record's provider and the options'
+    /// exact [`ApiId`], then
     /// schedules setup and execution independently of consumption. Type/provider/
     /// registration problems surface as one typed [`CallFailure`] before auth.
+    /// A record with an explicit API ID must match the options' ID and the
+    /// registered adapter's wire.
     ///
     /// # Panics
     ///
@@ -528,9 +516,10 @@ impl Models {
     pub fn stream<O: Send + 'static>(
         &self,
         record: ChatModelRecord,
-        request: Request,
+        mut request: Request,
         options: NativeOptions<O>,
     ) -> ChatCall {
+        self.apply_chat_identity(&mut request);
         let auth_plan = AuthPlan::default_for(self, record.provider_id());
         let binding = self.chat_api_binding(&record, &options, auth_plan);
         ChatCall::new(binding, request, options.into_call_options())
@@ -553,11 +542,13 @@ impl Models {
 
     /// Neutral entry: start one chat call with common options only.
     ///
-    /// Dispatches through the record's provider route (a registered
-    /// [`crate::ChatApi`] serves the route through its `simple_options` mapping).
+    /// Dispatches through the record's provider route. An explicit
+    /// [`ApiId`] selects the matching typed adapter before authentication.
+    /// The adapter maps common options through its `simple_options` mapping.
     /// `Some` fields in `options` override the corresponding request fields
-    /// before the shared compiler runs; everything else matches the native
-    /// entry's frozen-binding and independent-execution contract.
+    /// before the shared compiler runs. The request span captures the
+    /// caller's requested reasoning level. Provider normalization runs in
+    /// scheduled setup after the initial cancellation and option checks.
     ///
     /// # Panics
     ///
@@ -568,14 +559,8 @@ impl Models {
         mut request: Request,
         options: SimpleOptions,
     ) -> ChatCall {
+        self.apply_chat_identity(&mut request);
         options.apply(&mut request);
-        if let Some(provider) = self
-            .registry
-            .registry
-            .get_provider_arc(record.provider_id())
-        {
-            provider.prepare_simple_request(record.info(), &mut request);
-        }
         let binding = self.provider_binding(&record);
         ChatCall::new(binding, request, CallOptions::Simple(options))
     }
@@ -608,10 +593,11 @@ impl Models {
     pub fn stream_direct<O: Send + 'static>(
         &self,
         record: ChatModelRecord,
-        request: Request,
+        mut request: Request,
         options: NativeOptions<O>,
         auth: ResolvedAuth,
     ) -> ChatCall {
+        self.apply_chat_identity(&mut request);
         let binding = self.chat_api_binding(&record, &options, AuthPlan::Injected(Box::new(auth)));
         ChatCall::new(binding, request, options.into_call_options())
     }
@@ -639,12 +625,16 @@ impl Models {
         options: &NativeOptions<O>,
         auth_plan: AuthPlan,
     ) -> FrozenChatBinding {
-        let registration = self.operation_owner.chat_apis.get(options.api_id());
+        let registration = self
+            .operation_owner
+            .chat_apis
+            .get(record.provider_id())
+            .and_then(|apis| apis.get(options.api_id()));
         let resource_owner = registration.and_then(|entry| entry.resource_owner.clone());
         let entry = registration.map(|registration| ChatApiEntry {
-            provider_id: registration.provider_id.clone(),
             options_type: registration.options_type,
             dispatch: Arc::clone(&registration.dispatch),
+            wire: registration.wire,
         });
         FrozenChatBinding {
             record: record.clone(),

@@ -363,7 +363,7 @@ async fn assert_a11_failure_preserves_live_persisted_and_reopened_outcome(
         .iter()
         .rev()
         .find_map(|event| match event {
-            opi_agent::event::AgentEvent::AgentEnd { messages } => Some(
+            opi_agent::event::AgentEvent::AgentEnd { messages, .. } => Some(
                 messages
                     .iter()
                     .filter_map(|message| match message {

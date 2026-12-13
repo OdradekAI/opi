@@ -250,7 +250,12 @@ pub(crate) async fn resolve_impersonated(
         body: Some(body.to_string()),
         timeout: None,
     };
-    let (response, sends) = send_with_gaxios_retry(input.transport, request, &TOKEN_BUDGET).await?;
+    let (response, sends) = send_with_gaxios_retry(
+        |request| input.transport.send(request),
+        request,
+        &TOKEN_BUDGET,
+    )
+    .await?;
     if response.status != 200 {
         return Err(AdcResolutionError::ExchangeRejected {
             status: response.status,

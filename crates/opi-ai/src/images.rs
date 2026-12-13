@@ -33,8 +33,9 @@ pub struct ImagesCall {
     pub cancel: CancellationToken,
     /// Extra HTTP headers appended to the outbound request.
     pub extra_headers: Vec<(String, String)>,
-    /// Functional callbacks (payload/response observers). Adapter-unsupported
-    /// families are rejected typed before dispatch.
+    /// The payload callback runs once. OpenRouter's response observer runs
+    /// after acquiring a successful JSON or empty body, and after a rejected
+    /// response before any retry. Adapter-unsupported callbacks fail before dispatch.
     pub callbacks: RequestCallbacks,
     /// Explicit frozen telemetry carrier (task 20.54). Passes through to the
     /// adapter's request path; never auto-captures.

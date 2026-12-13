@@ -120,13 +120,15 @@ def candidate_local_id(metadata: dict, package: Path) -> str | None:
     return candidate.verify_graph(metadata)
 
 
-def validate_paths(repo: Path, scratch: Path, target: Path) -> None:
+def validate_paths(repo: Path, scratch: Path, target: Path, *, allow_unmarked: bool = False) -> None:
     if scratch.exists():
         raise ValueError(f"scratch already exists; choose a fresh path: {scratch}")
     if scratch.is_relative_to(repo) or scratch.is_relative_to(target):
         raise ValueError("scratch must be outside the workspace and Cargo target cache")
     marker = target / ".opi-cargo-cache.json"
     if not marker.is_file():
+        if allow_unmarked and target.is_dir():
+            return
         raise ValueError(f"target must be an existing marked Opi Cargo cache: {target}")
     metadata = json.loads(marker.read_text(encoding="utf-8"))
     if (not isinstance(metadata, dict) or not isinstance(metadata.get("workspace"), str)

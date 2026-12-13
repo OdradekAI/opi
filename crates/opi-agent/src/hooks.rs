@@ -51,14 +51,22 @@ pub enum AfterToolCallResult {
     Replace(crate::tool::ToolResult),
 }
 
-/// Context provided to the should_stop_after_turn hook.
-///
-/// Stop evaluation observes the completed turn before queue polling or
-/// next-turn preparation. Returning true ends the run without preparing.
-#[derive(Clone)]
-pub struct ShouldStopAfterTurnContext {
-    pub state: NextTurnState,
-    pub tool_results: Vec<opi_ai::message::ToolResultMessage>,
+/// The completed assistant message and source-ordered tool results, before
+/// their `TurnEnd` notification. The state already includes both.
+pub struct FinishTurnContext<'a> {
+    pub state: &'a NextTurnState,
+    pub message: &'a AgentMessage,
+    pub tool_results: &'a [opi_ai::message::ToolResultMessage],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnDecision {
+    /// Follow the ordinary tool and queue continuation rules.
+    Natural,
+    /// Allow one context-only request if tools and queues call for no request.
+    Continue,
+    /// End the run before selecting any queued input.
+    Stop,
 }
 
 /// Context provided to the prepare_next_turn hook.
@@ -118,7 +126,7 @@ pub struct PreparationEvidence<'a> {
     // Retain started calls across cancellation of the hook future so Core can
     // join their explicit abort before reporting preparation cancellation.
     pub(crate) provider_calls: &'a mut Vec<opi_ai::StartedChatStream>,
-    pub(crate) events: &'a crate::event::AgentEventSink,
+    pub(crate) events: &'a crate::event::LoopEventSink,
     pub(crate) sink: &'a Option<std::sync::Arc<dyn crate::evidence::EvidenceSink>>,
     pub(crate) identities: &'a mut crate::evidence::IdentityAllocator,
     pub(crate) health: &'a mut crate::evidence::EvidenceHealth,
@@ -131,11 +139,21 @@ pub struct PreparationEvidence<'a> {
 ///
 /// Default implementations are no-ops or basic conversions.
 pub trait AgentHooks: Send + Sync {
-    /// Convert agent messages to provider-facing messages.
+    /// Convert agent messages to provider-facing messages. The default
+    /// forwards standard messages and skips summaries and custom messages.
+    /// Override it to give application-specific messages a model representation.
     fn convert_to_llm(
         &self,
         messages: &[AgentMessage],
-    ) -> Result<Vec<opi_ai::message::Message>, AgentError>;
+    ) -> Result<Vec<opi_ai::message::Message>, AgentError> {
+        Ok(messages
+            .iter()
+            .filter_map(|message| match message {
+                AgentMessage::Llm(message) => Some(message.clone()),
+                _ => None,
+            })
+            .collect())
+    }
 
     /// Transform messages before conversion to LLM format.
     fn transform_context(
@@ -146,12 +164,15 @@ pub trait AgentHooks: Send + Sync {
         Box::pin(async { Ok(messages) })
     }
 
-    /// Decide whether the loop should stop after this turn.
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        Box::pin(async { false })
+    /// Observe the completed turn before `TurnEnd` and choose how to proceed.
+    /// A failed terminal turn may be observed, but its decision cannot cause
+    /// another request. Cancellation interrupts a pending hook.
+    fn finish_turn<'a>(
+        &'a self,
+        _ctx: FinishTurnContext<'a>,
+        _signal: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
+        Box::pin(async { Ok(TurnDecision::Natural) })
     }
 
     /// Hook called before a tool is executed.
@@ -162,7 +183,9 @@ pub trait AgentHooks: Send + Sync {
         Box::pin(async { BeforeToolCallResult::Continue })
     }
 
-    /// Hook called after a tool has been executed.
+    /// Observe the result after the tool's progress has reached listeners.
+    /// Receives returned results and ordinary `ToolError::ExecutionFailed`.
+    /// Typed terminal failures use the run's terminal path.
     fn after_tool_call(
         &self,
         _ctx: AfterToolCallContext,

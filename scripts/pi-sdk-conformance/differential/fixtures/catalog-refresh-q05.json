@@ -1,0 +1,19 @@
+{
+  "provider_count": 10,
+  "models_per_provider": 100,
+  "exceptional_provider": "q05-00",
+  "scenarios": ["success", "failed", "held-release", "held-cancel"],
+  "preflight_pairs": 3,
+  "warmup_pairs": 5,
+  "scored_pairs": 32,
+  "refreshes_per_batch": 32,
+  "bootstrap_seed": 16109,
+  "bootstrap_resamples": 20000,
+  "confidence": 0.95,
+  "minimum_clock_units": 100,
+  "max_rust_pi": 1.10,
+  "score_scenario": "success",
+  "aggregate": "ratio of equal-weight batch means",
+  "consumer_cpu": 4,
+  "controller_cpu": 12
+}

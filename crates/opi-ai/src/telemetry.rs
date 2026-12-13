@@ -396,34 +396,48 @@ pub(crate) struct AiRequestObserver {
 /// already recorded by the normal path.
 #[derive(Clone)]
 pub(crate) struct SharedAiRequestObserver {
-    inner: Arc<Mutex<AiRequestObserver>>,
+    inner: Option<Arc<Mutex<AiRequestObserver>>>,
 }
 
 impl SharedAiRequestObserver {
+    pub(crate) fn is_active(&self) -> bool {
+        self.inner.is_some()
+    }
+
     pub(crate) fn start(
         context: Option<&TelemetryContext>,
-        attributes: AiRequestAttributes,
+        attributes: impl FnOnce() -> AiRequestAttributes,
     ) -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(AiRequestObserver::start(context, attributes))),
-        }
+        let Some(context) = context else {
+            return Self { inner: None };
+        };
+        let observer = AiRequestObserver::start(Some(context), attributes());
+        let inner = observer
+            .inner
+            .is_some()
+            .then(|| Arc::new(Mutex::new(observer)));
+        Self { inner }
     }
 
     pub(crate) fn on_delivery(
         &self,
         item: Result<&crate::stream::AssistantStreamEvent, &crate::stream::CallFailure>,
     ) {
-        self.inner
-            .lock()
-            .expect("AI telemetry observer lock")
-            .on_delivery(item);
+        if let Some(inner) = &self.inner {
+            inner
+                .lock()
+                .expect("AI telemetry observer lock")
+                .on_delivery(item);
+        }
     }
 
     pub(crate) fn finish(&self, message: Option<&crate::message::AssistantMessage>) {
-        self.inner
-            .lock()
-            .expect("AI telemetry observer lock")
-            .finish(message);
+        if let Some(inner) = &self.inner {
+            inner
+                .lock()
+                .expect("AI telemetry observer lock")
+                .finish(message);
+        }
     }
 }
 

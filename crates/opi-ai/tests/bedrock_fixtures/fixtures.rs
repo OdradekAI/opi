@@ -185,6 +185,7 @@ pub(super) fn assistant_call(id: &str, name: &str) -> Message {
                 id: id.into(),
                 name: name.into(),
                 arguments: "{}".into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },

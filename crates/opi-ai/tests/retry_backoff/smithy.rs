@@ -94,13 +94,22 @@ fn config_bad_max_attempts_fails_typed() {
 
 #[test]
 fn config_max_attempts_parses_leading_integer_like_source() {
-    // The source's parseInt semantics: "3x" is 3; empty values skip.
-    let config = resolve_smithy_retry_config(ScopedRetryInputs {
-        env_max_attempts: Some("3x"),
-        ..ScopedRetryInputs::default()
-    })
-    .expect("leading digits parse");
-    assert_eq!(config.max_attempts, 3);
+    for (input, expected) in [
+        ("3x", 3),
+        ("\u{feff}+0x12", 18),
+        ("-0x2", 0),
+        ("0b101", 0),
+        ("+2.9", 2),
+        ("2e6", 2),
+        ("99999999999999999999999", u32::MAX),
+    ] {
+        let config = resolve_smithy_retry_config(ScopedRetryInputs {
+            env_max_attempts: Some(input),
+            ..ScopedRetryInputs::default()
+        })
+        .expect("leading digits parse");
+        assert_eq!(config.max_attempts, expected, "{input}");
+    }
     let skipped = resolve_smithy_retry_config(ScopedRetryInputs {
         env_max_attempts: Some("  "),
         profile_max_attempts: Some("2"),
@@ -311,13 +320,75 @@ fn hint_headers_parse_seconds_date_and_amz_milliseconds() {
     let mut amz = reqwest::header::HeaderMap::new();
     amz.insert("x-amz-retry-after", "250".parse().unwrap());
     assert_eq!(parse_smithy_retry_after(&amz, 0), Some(250));
+}
 
-    // An unparsable retry-after falls through to x-amz-retry-after like
-    // the source's per-header loop.
-    let mut both = reqwest::header::HeaderMap::new();
-    both.insert("retry-after", "tomorrow".parse().unwrap());
-    both.insert("x-amz-retry-after", "500".parse().unwrap());
-    assert_eq!(parse_smithy_retry_after(&both, 0), Some(500));
+#[test]
+fn smithy_retry_hint_uses_the_first_supported_header_even_when_invalid() {
+    for (first, second, want) in [
+        (
+            ("retry-after", "1.2"),
+            ("x-amz-retry-after", "850"),
+            Some(1_200),
+        ),
+        (
+            ("x-amz-retry-after", "850"),
+            ("retry-after", "1.2"),
+            Some(850),
+        ),
+        (
+            ("retry-after", "invalid"),
+            ("x-amz-retry-after", "850"),
+            None,
+        ),
+        (
+            ("x-amz-retry-after", "invalid"),
+            ("retry-after", "1.2"),
+            None,
+        ),
+    ] {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-amz-request-id", "fixture".parse().unwrap());
+        for (name, value) in [first, second] {
+            headers.insert(name, value.parse().unwrap());
+        }
+        assert_eq!(parse_smithy_retry_after(&headers, 0), want);
+    }
+}
+
+#[test]
+fn smithy_duplicate_retry_hints_follow_node_response_headers() {
+    for (fields, want) in [
+        (
+            [
+                ("x-amz-retry-after", "850"),
+                ("x-amz-retry-after", "2400"),
+                ("retry-after", "1.2"),
+            ],
+            None,
+        ),
+        (
+            [
+                ("retry-after", "1.2"),
+                ("x-amz-retry-after", "850"),
+                ("x-amz-retry-after", "2400"),
+            ],
+            Some(1_200),
+        ),
+        (
+            [
+                ("retry-after", "1.2"),
+                ("x-amz-retry-after", "850"),
+                ("retry-after", "2.4"),
+            ],
+            Some(1_200),
+        ),
+    ] {
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (name, value) in fields {
+            headers.append(name, value.parse().unwrap());
+        }
+        assert_eq!(parse_smithy_retry_after(&headers, 0), want);
+    }
 }
 
 #[test]
@@ -332,6 +403,14 @@ fn profile_reader_extracts_retry_entries() {
     let (mode, attempts) = read_profile_retry_entries(text, Some("missing"));
     assert_eq!(mode, None);
     assert_eq!(attempts, None);
+
+    let text = "[default]\nmax_attempts=4\n[profile default]\nregion=us-east-1\n\
+        [profile 'corp'] # trailing comment\nretry_mode=standard # comment\n\
+        max_attempts=1\nmax_attempts=2 ; later value wins\ns3=\n  max_attempts=5\n";
+    assert_eq!(read_profile_retry_entries(text, None), (None, None));
+    let (mode, attempts) = read_profile_retry_entries(text, Some("corp"));
+    assert_eq!(mode.as_deref(), Some("standard"));
+    assert_eq!(attempts.as_deref(), Some("2"));
 }
 
 #[test]

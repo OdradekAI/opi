@@ -29,8 +29,8 @@
 //! governs) → INI family → environment web identity → ECS (modern then
 //! legacy) or IMDS. STS exchange sends and Bedrock generation sends are
 //! counted separately by construction: they run on distinct injectable
-//! seams. SSO/SSOOIDC/login families are a later slice; their absence is
-//! reported as typed exhaustion, never silently substituted.
+//! seams. Selected SSO and login sessions retain their own cache and
+//! refresh rules.
 //!
 //! # Unstable
 //!
@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use secrecy::SecretString;
 
 use crate::auth::aws::cache::{AwsSourceCache, DpopJtiSource, SourceClock};
-use crate::auth::aws::endpoint::sts_endpoint_url;
+use crate::auth::aws::endpoint::{service_override, sts_endpoint_url};
 use crate::auth::aws::login::resolve_login_session;
 use crate::auth::aws::metadata::{self, EcsInputs, ImdsInputs};
 use crate::auth::aws::process::{
@@ -344,7 +344,7 @@ pub struct ScopedAwsEnv {
     pub sso_session: Option<String>,
     /// Scoped `AWS_EC2_METADATA_DISABLED` (parsed semantics).
     pub ec2_metadata_disabled: Option<bool>,
-    /// Scoped `AWS_METADATA_SERVICE_ENDPOINT`.
+    /// Scoped `AWS_EC2_METADATA_SERVICE_ENDPOINT`.
     pub metadata_service_endpoint: Option<String>,
     /// Scoped `AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE`.
     pub metadata_service_endpoint_mode: Option<String>,
@@ -411,7 +411,8 @@ pub struct AwsLocalChainInput<'a> {
     pub clock: &'a dyn SourceClock,
     /// Injectable DPoP `jti` source.
     pub dpop_jti: &'a dyn DpopJtiSource,
-    /// Optional injected standard SSO token-cache directory.
+    /// Override the standard SSO token-cache directory discovered from the
+    /// selected auth context's home.
     pub sso_cache_dir: Option<&'a Path>,
     /// Optional injected standard login cache directory.
     pub login_cache_dir: Option<&'a Path>,
@@ -499,7 +500,7 @@ pub(crate) const ENV_ECS_FULL_URI: &str = "AWS_CONTAINER_CREDENTIALS_FULL_URI";
 pub(crate) const ENV_ECS_AUTHORIZATION_TOKEN: &str = "AWS_CONTAINER_AUTHORIZATION_TOKEN";
 pub(crate) const ENV_ECS_AUTHORIZATION_TOKEN_FILE: &str = "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE";
 pub(crate) const ENV_EC2_METADATA_DISABLED: &str = "AWS_EC2_METADATA_DISABLED";
-pub(crate) const ENV_METADATA_SERVICE_ENDPOINT: &str = "AWS_METADATA_SERVICE_ENDPOINT";
+pub(crate) const ENV_METADATA_SERVICE_ENDPOINT: &str = "AWS_EC2_METADATA_SERVICE_ENDPOINT";
 pub(crate) const ENV_METADATA_SERVICE_ENDPOINT_MODE: &str =
     "AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE";
 
@@ -567,6 +568,22 @@ fn bearer_auth(
 
 pub(crate) fn bedrock_runtime_url(region: &str) -> String {
     format!("https://bedrock-runtime.{region}.amazonaws.com")
+}
+
+/// Read the region in a standard runtime authority. VPC and proxy hosts
+/// leave the region to the caller's credential configuration.
+#[cfg(feature = "provider-bedrock")]
+pub(crate) fn bedrock_endpoint_region(base_url: &str) -> Option<String> {
+    let url = url::Url::parse(base_url).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    let rest = host.strip_prefix("bedrock-runtime")?;
+    let rest = rest
+        .strip_prefix("-fips")
+        .unwrap_or(rest)
+        .strip_prefix('.')?;
+    let (region, suffix) = rest.split_once('.')?;
+    (!region.is_empty() && matches!(suffix, "amazonaws.com" | "amazonaws.com.cn"))
+        .then(|| region.to_owned())
 }
 
 /// Build the explicit-init SSO selection from scoped fields (the fixed
@@ -649,7 +666,8 @@ async fn resolve_auto(
         })
         .unwrap_or_else(|| "default".to_owned());
 
-    let (ini_outcome, profile_region) = resolve_ini_profile(input, &profile_name).await?;
+    let merged = merged_profile(input, &profile_name).await?;
+    let (ini_outcome, profile_region) = resolve_ini_profile(input, &profile_name, &merged).await?;
     if let Some(auth) = ini_outcome {
         return Ok(auth);
     }
@@ -663,7 +681,7 @@ async fn resolve_auto(
 
     // Chain segment 6: remote ECS or IMDS. A selected ECS segment never
     // falls through to IMDS.
-    resolve_remote(input, profile_region.as_deref()).await
+    resolve_remote(input, &profile_name, profile_region.as_deref(), &merged).await
 }
 
 async fn resolve_bearer(
@@ -815,6 +833,9 @@ struct ProfileProperties {
     sso_region: Option<String>,
     sso_role_name: Option<String>,
     login_session: Option<String>,
+    imds_endpoint: Option<String>,
+    imds_endpoint_mode: Option<String>,
+    imds_v1_disabled: Option<String>,
     /// Whether the access key id (identity anchor) came from the credentials
     /// file (`true`) or the config file (`false`).
     access_key_from_credentials_file: bool,
@@ -877,6 +898,9 @@ impl ProfileProperties {
             && self.sso_region.is_none()
             && self.sso_role_name.is_none()
             && self.login_session.is_none()
+            && self.imds_endpoint.is_none()
+            && self.imds_endpoint_mode.is_none()
+            && self.imds_v1_disabled.is_none()
     }
 
     /// Overlay `upper` onto `self` field-by-field; non-blank `upper` values
@@ -918,6 +942,9 @@ impl ProfileProperties {
         merge(&mut self.sso_region, upper.sso_region);
         merge(&mut self.sso_role_name, upper.sso_role_name);
         merge(&mut self.login_session, upper.login_session);
+        merge(&mut self.imds_endpoint, upper.imds_endpoint);
+        merge(&mut self.imds_endpoint_mode, upper.imds_endpoint_mode);
+        merge(&mut self.imds_v1_disabled, upper.imds_v1_disabled);
         self
     }
 }
@@ -997,6 +1024,15 @@ fn parse_profile_properties(
             "sso_region" => props.sso_region = Some(value),
             "sso_role_name" => props.sso_role_name = Some(value),
             "login_session" => props.login_session = Some(value),
+            "ec2_metadata_service_endpoint" if kind == ProfileFileKind::Config => {
+                props.imds_endpoint = Some(value);
+            }
+            "ec2_metadata_service_endpoint_mode" if kind == ProfileFileKind::Config => {
+                props.imds_endpoint_mode = Some(value);
+            }
+            "ec2_metadata_v1_disabled" if kind == ProfileFileKind::Config => {
+                props.imds_v1_disabled = Some(value);
+            }
             _ => {}
         }
     }
@@ -1018,7 +1054,13 @@ async fn read_sso_session_data(
     input: &AwsLocalChainInput<'_>,
     session: &str,
 ) -> Option<SsoSessionData> {
-    let path = shared_file_path(input, input.config_file, "AWS_CONFIG_FILE", "config").ok()??;
+    let path = shared_file_path(
+        input.ambient,
+        input.config_file,
+        "AWS_CONFIG_FILE",
+        "config",
+    )
+    .ok()??;
     let contents = tokio::fs::read_to_string(path).await.ok()?;
     let target_header = format!("[sso-session {session}]");
     let mut in_target = false;
@@ -1120,8 +1162,8 @@ async fn build_sso_config(
 async fn resolve_ini_profile(
     input: &AwsLocalChainInput<'_>,
     profile_name: &str,
+    merged: &ProfileProperties,
 ) -> Result<(Option<ResolvedAuth>, Option<String>), CredentialResolutionError> {
-    let merged = merged_profile(input, profile_name).await?;
     let region = resolve_region(input, merged.region.as_deref()).await;
 
     // Assume-role: role_arn plus exactly one of source_profile /
@@ -1151,7 +1193,7 @@ async fn resolve_ini_profile(
                     profile_name,
                     role_arn,
                     source_name,
-                    &merged,
+                    merged,
                     &region,
                     &mut visited,
                 )
@@ -1166,7 +1208,7 @@ async fn resolve_ini_profile(
                     profile_name,
                     role_arn,
                     kind,
-                    &merged,
+                    merged,
                     &region,
                 )
                 .await?
@@ -1177,7 +1219,7 @@ async fn resolve_ini_profile(
         }
     }
 
-    resolve_profile_leaf(input, profile_name, &merged, &region).await
+    resolve_profile_leaf(input, profile_name, merged, &region).await
 }
 
 /// Resolve a profile's static, web-identity, process, SSO, or login leaf.
@@ -1349,7 +1391,9 @@ fn shared_context_error() -> CredentialResolutionError {
 
 // Only the selected shared-file stage asks for a home directory. Injectable
 // contexts never fall through to the real process or operating-system account.
-fn shared_home(context: &dyn AuthContext) -> Result<Option<PathBuf>, CredentialResolutionError> {
+pub(super) fn shared_home(
+    context: &dyn AuthContext,
+) -> Result<Option<PathBuf>, CredentialResolutionError> {
     for name in ["HOME", "USERPROFILE"] {
         if let Some(home) = context.env(name).map_err(|_| shared_context_error())?
             && !home.is_empty()
@@ -1371,16 +1415,15 @@ fn shared_home(context: &dyn AuthContext) -> Result<Option<PathBuf>, CredentialR
     context.home_dir().map_err(|_| shared_context_error())
 }
 
-fn shared_file_path(
-    input: &AwsLocalChainInput<'_>,
+pub(crate) fn shared_file_path(
+    context: &dyn AuthContext,
     explicit: Option<&Path>,
     name: &str,
     filename: &str,
 ) -> Result<Option<PathBuf>, CredentialResolutionError> {
     let path = match explicit {
         Some(path) => Some(path.to_owned()),
-        None => input
-            .ambient
+        None => context
             .env(name)
             .map_err(|_| shared_context_error())?
             .filter(|path| !path.is_empty())
@@ -1389,12 +1432,12 @@ fn shared_file_path(
     match path {
         Some(path) => {
             if let Some(rest) = path.to_string_lossy().strip_prefix("~/") {
-                Ok(shared_home(input.ambient)?.map(|home| home.join(rest)))
+                Ok(shared_home(context)?.map(|home| home.join(rest)))
             } else {
                 Ok(Some(path))
             }
         }
-        None => Ok(shared_home(input.ambient)?.map(|home| home.join(".aws").join(filename))),
+        None => Ok(shared_home(context)?.map(|home| home.join(".aws").join(filename))),
     }
 }
 
@@ -1405,12 +1448,17 @@ async fn merged_profile(
     profile_name: &str,
 ) -> Result<ProfileProperties, CredentialResolutionError> {
     let credentials_path = shared_file_path(
-        input,
+        input.ambient,
         input.credentials_file,
         "AWS_SHARED_CREDENTIALS_FILE",
         "credentials",
     )?;
-    let config_path = shared_file_path(input, input.config_file, "AWS_CONFIG_FILE", "config")?;
+    let config_path = shared_file_path(
+        input.ambient,
+        input.config_file,
+        "AWS_CONFIG_FILE",
+        "config",
+    )?;
     let credentials_props = match credentials_path.as_deref() {
         Some(path) => {
             read_profile_properties(path, profile_name, ProfileFileKind::Credentials).await
@@ -1511,9 +1559,11 @@ async fn resolve_source_profile_credentials(
     // Credentials carry a region for signing, while the source's own region
     // routes its exchange. Every STS hop signs for this selected endpoint.
     credentials.region = region.to_owned();
-    let endpoint = sts_endpoint_url(region, input.sts_endpoint);
     for (profile, params) in chain.into_iter().rev() {
         let token_code = mfa_token_code(input, &profile, &params)?;
+        let endpoint = selected_sts_endpoint(input, region, || CredentialSource::AssumeRole {
+            profile: profile.clone(),
+        })?;
         credentials = assume_role(
             input.transport,
             &credentials,
@@ -1638,7 +1688,7 @@ async fn resolve_assume_role_from_credential_source(
             }
         }
         "Ec2InstanceMetadata" => {
-            let inputs = imds_inputs(input);
+            let inputs = imds_inputs(input, profile_name, merged).await?;
             match metadata::resolve_imds(input.transport, &inputs).await {
                 Ok(credentials) => credentials.into_credentials(region),
                 Err(_) => return Ok(None),
@@ -1677,7 +1727,9 @@ async fn run_assume_role(
         mfa_serial: merged.mfa_serial.clone(),
     };
     let token_code = mfa_token_code(input, profile_name, &params)?;
-    let endpoint = sts_endpoint_url(region, input.sts_endpoint);
+    let endpoint = selected_sts_endpoint(input, region, || CredentialSource::AssumeRole {
+        profile: profile_name.to_owned(),
+    })?;
     let outcome = assume_role(
         input.transport,
         source_credentials,
@@ -1719,7 +1771,7 @@ async fn resolve_web_identity(
             reason: TerminalReason::TokenFileUnreadable,
         }
     })?;
-    let endpoint = sts_endpoint_url(region, input.sts_endpoint);
+    let endpoint = selected_sts_endpoint(input, region, || source.clone())?;
     let outcome = assume_role_with_web_identity(
         input.transport,
         &endpoint,
@@ -1736,6 +1788,19 @@ async fn resolve_web_identity(
             reason: web_identity_terminal_reason(error),
         }),
     }
+}
+
+fn selected_sts_endpoint(
+    input: &AwsLocalChainInput<'_>,
+    region: &str,
+    source: impl FnOnce() -> CredentialSource,
+) -> Result<String, CredentialResolutionError> {
+    let endpoint = service_override(input.ambient, "AWS_ENDPOINT_URL_STS", input.sts_endpoint)
+        .map_err(|()| CredentialResolutionError::Terminal {
+            credential_source: source(),
+            reason: TerminalReason::StsTransport,
+        })?;
+    Ok(sts_endpoint_url(region, endpoint.as_deref()))
 }
 
 /// Build the selected auth from one STS exchange (account from the assumed
@@ -1854,7 +1919,9 @@ async fn resolve_environment_web_identity(
 /// segment never falls through to IMDS.
 async fn resolve_remote(
     input: &AwsLocalChainInput<'_>,
+    profile_name: &str,
     profile_region: Option<&str>,
+    profile: &ProfileProperties,
 ) -> Result<ResolvedAuth, CredentialResolutionError> {
     let region = resolve_region(input, profile_region).await;
     let ecs = ecs_inputs(input);
@@ -1879,7 +1946,8 @@ async fn resolve_remote(
     if ec2_metadata_disabled(input) {
         return Err(CredentialResolutionError::Exhausted);
     }
-    match metadata::resolve_imds(input.transport, &imds_inputs(input)).await {
+    let inputs = imds_inputs(input, profile_name, profile).await?;
+    match metadata::resolve_imds(input.transport, &inputs).await {
         Ok(credentials) => Ok(ResolvedAuth::aws_sigv4(
             credentials.into_credentials(&region),
             source_provenance(CredentialSource::Ec2InstanceMetadata),
@@ -1919,23 +1987,52 @@ fn ecs_inputs(input: &AwsLocalChainInput<'_>) -> EcsInputs {
     }
 }
 
-/// Collect IMDS inputs with scoped values shadowing the ambient context.
-fn imds_inputs(input: &AwsLocalChainInput<'_>) -> ImdsInputs {
-    ImdsInputs {
+/// The metadata provider selects its own shared profile from AWS_PROFILE.
+/// An explicit credential-profile selection does not retarget IMDS.
+async fn imds_inputs(
+    input: &AwsLocalChainInput<'_>,
+    credential_profile_name: &str,
+    credential_profile: &ProfileProperties,
+) -> Result<ImdsInputs, CredentialResolutionError> {
+    let profile_name =
+        ambient_non_blank(input, ENV_PROFILE).unwrap_or_else(|| "default".to_owned());
+    let alternate;
+    let profile = if profile_name == credential_profile_name {
+        credential_profile
+    } else {
+        alternate = merged_profile(input, &profile_name).await?;
+        &alternate
+    };
+    let v1_policy = ambient_non_blank(input, "AWS_EC2_METADATA_V1_DISABLED")
+        .or_else(|| credential_profile.imds_v1_disabled.clone());
+    Ok(ImdsInputs {
         endpoint_override: input
             .scoped
             .metadata_service_endpoint
             .clone()
             .filter(|value| !value.trim().is_empty())
-            .or_else(|| ambient_non_blank(input, ENV_METADATA_SERVICE_ENDPOINT)),
+            .or_else(|| ambient_non_blank(input, ENV_METADATA_SERVICE_ENDPOINT))
+            .or_else(|| {
+                profile
+                    .imds_endpoint
+                    .clone()
+                    .filter(|value| !value.is_empty())
+            }),
         endpoint_mode: input
             .scoped
             .metadata_service_endpoint_mode
             .clone()
             .filter(|value| !value.trim().is_empty())
-            .or_else(|| ambient_non_blank(input, ENV_METADATA_SERVICE_ENDPOINT_MODE)),
-        v1_disabled: ec2_metadata_disabled(input),
-    }
+            .or_else(|| ambient_non_blank(input, ENV_METADATA_SERVICE_ENDPOINT_MODE))
+            .or_else(|| {
+                profile
+                    .imds_endpoint_mode
+                    .clone()
+                    .filter(|value| !value.is_empty())
+            }),
+        v1_disabled: metadata::parse_metadata_disabled(v1_policy.as_deref())
+            || ec2_metadata_disabled(input),
+    })
 }
 
 fn ec2_metadata_disabled(input: &AwsLocalChainInput<'_>) -> bool {

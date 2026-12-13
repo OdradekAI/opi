@@ -48,15 +48,6 @@
     ]
   },
   {
-    "file": "auth/builtin_vertex.rs",
-    "feature": "builtins",
-    "role": "exception",
-    "reason": "Builtin Vertex auth and wire routes share the provider-owned collection endpoint",
-    "sites": [
-      ["use", "crate::providers::vertex::vertex_collection_url", 1]
-    ]
-  },
-  {
     "file": "execution.rs",
     "feature": "minimum",
     "role": "contract",
@@ -65,15 +56,6 @@
       ["use", "crate::stream::AssistantStreamEvent", 1],
       ["use", "crate::stream::CallFailure", 1],
       ["use", "crate::stream::ProducerSnapshot", 1]
-    ]
-  },
-  {
-    "file": "http.rs",
-    "feature": "http-transport",
-    "role": "exception",
-    "reason": "OpenAI-family 429 veto attaches a fixed stream failure diagnostic",
-    "sites": [
-      ["qualified", "crate::stream::setup_failure_with_detail", 1]
     ]
   },
   {
@@ -104,15 +86,6 @@
     "reason": "Public StartedChatStream export from the private execution owner",
     "sites": [
       ["pub use", "crate::execution::StartedChatStream", 1]
-    ]
-  },
-  {
-    "file": "stream.rs",
-    "feature": "minimum",
-    "role": "exception",
-    "reason": "Setup failures construct a stream outcome using the public ChatModelRecord",
-    "sites": [
-      ["qualified", "crate::models::ChatModelRecord", 1]
     ]
   },
   {

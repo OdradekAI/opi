@@ -567,6 +567,7 @@ async fn openrouter_production_constants_are_pinned() {
         scopes: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
     };
     // Identity refresh holds for the production construction too; only the
     // endpoints differ from the injected tests.

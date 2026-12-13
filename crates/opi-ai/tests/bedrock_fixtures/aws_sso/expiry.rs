@@ -469,7 +469,7 @@ async fn sso_legacy_expired_token_is_terminal_relogin() {
     // Legacy cache file: no refresh material.
     write_sso_token_file(
         dir.path(),
-        &"HTTPS://LEGACY.EXAMPLE".to_uppercase(),
+        "https://legacy.example",
         &SsoTokenSnapshot {
             access_token: secrecy::SecretString::from("LEGACY"),
             expires_at: rfc3339("2029-12-31T23:00:00Z"),

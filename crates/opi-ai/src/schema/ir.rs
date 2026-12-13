@@ -1,43 +1,74 @@
 //! Admission of a trusted JSON schema into the dialect IR.
 //!
 //! The schema stays a `serde_json::Value` (insertion-ordered via the
-//! `preserve_order` feature); admission compiles every structurally-selected
-//! regex leaf selected by a source structural guard. Reference discovery may
-//! inspect annotation objects, but that does not turn their contents into
-//! schemas. Regex slots compile only when their node is admitted or resolved
-//! as a schema; the generation owns both successful and failed compilation.
+//! `preserve_order` feature). Regex slots are compiled when the corresponding
+//! location is reached as a schema during admission.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use serde_json::Value;
 
-use super::SchemaError;
 use super::guards;
 use super::js::js_keys;
+use super::refs::{Resolved, Resolver, root_base};
+use super::{Draft, SchemaError, UnresolvedRefs};
 
-/// Compiled regex leaves for one schema node, looked up during evaluation by
-/// node identity.
-pub(crate) struct NodeRegexes {
-    pub(crate) pattern: Option<regress::Regex>,
-    pub(crate) pattern_properties: Vec<(String, regress::Regex)>,
-}
+type PropertyPatterns = Vec<(String, regress::Regex)>;
 
 pub(crate) struct RegexSlot {
     path: String,
-    compiled: OnceLock<Result<NodeRegexes, SchemaError>>,
+    pattern: OnceLock<Result<regress::Regex, SchemaError>>,
+    property_patterns: OnceLock<Result<PropertyPatterns, SchemaError>>,
 }
 
 impl RegexSlot {
-    pub(crate) fn get(&self) -> Option<&NodeRegexes> {
-        self.compiled.get().and_then(|result| result.as_ref().ok())
+    pub(super) fn pattern(&self) -> Option<&regress::Regex> {
+        self.pattern.get()?.as_ref().ok()
     }
 
-    pub(crate) fn admit(&self, schema: &Value) -> Result<(), SchemaError> {
-        self.compiled
-            .get_or_init(|| compile_node(schema, &self.path))
+    pub(super) fn property_patterns(&self) -> &[(String, regress::Regex)] {
+        self.property_patterns
+            .get()
+            .and_then(|result| result.as_ref().ok())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn admit(&self, schema: &Value) -> Result<(), SchemaError> {
+        if let Some(pattern) = guards::get_str(schema, "pattern") {
+            self.pattern
+                .get_or_init(|| compile_regex(pattern, &format!("{}/pattern", self.path)))
+                .as_ref()
+                .map_err(Clone::clone)?;
+        }
+        self.admit_property_patterns(schema)?;
+        Ok(())
+    }
+
+    /// Conversion can select property patterns beside an inert Draft 7 `$ref`
+    /// without selecting that node's string `pattern`.
+    pub(super) fn admit_property_patterns(
+        &self,
+        schema: &Value,
+    ) -> Result<&[(String, regress::Regex)], SchemaError> {
+        if !guards::is_pattern_properties(schema) {
+            return Ok(&[]);
+        }
+        self.property_patterns
+            .get_or_init(|| {
+                let patterns = schema["patternProperties"]
+                    .as_object()
+                    .expect("pattern map");
+                js_keys(patterns)
+                    .into_iter()
+                    .map(|key| {
+                        let path = format!("{}/patternProperties/{}", self.path, escape_token(key));
+                        Ok((key.to_owned(), compile_regex(key, &path)?))
+                    })
+                    .collect()
+            })
             .as_ref()
-            .map(|_| ())
+            .map(Vec::as_slice)
             .map_err(Clone::clone)
     }
 }
@@ -54,14 +85,17 @@ impl std::fmt::Debug for Compiled {
 
 pub(crate) type PlanId = usize;
 
-/// One source build invocation. A schema node can have several plans when it
-/// is built in different lexical/resource frames.
+pub(super) type DynamicAnchors = HashMap<String, HashMap<String, PlanId>>;
+pub(super) type Plans = (Vec<PlanNode>, DynamicAnchors);
+
+/// One plan per reached schema node.
 #[derive(Debug, Clone)]
 pub(crate) struct PlanNode {
     pub(crate) schema_location: usize,
     pub(crate) children: Vec<PlanChild>,
-    /// `$ref`, `$recursiveRef`, then `$dynamicRef`.
-    pub(crate) refs: [RefBinding; 3],
+    pub(crate) scope: Option<String>,
+    /// `$ref` and `$dynamicRef`.
+    pub(crate) refs: [RefBinding; 2],
 }
 
 /// A structurally selected child at its source keyword's build position.
@@ -72,23 +106,26 @@ pub(crate) struct PlanChild {
     pub(crate) plan: PlanId,
 }
 
-/// Reference resolution frozen at source build time. URI failures remain
-/// deferred until the corresponding reference is checked.
+/// The admitted reference target and any runtime dynamic scope information.
 #[derive(Debug, Clone)]
 pub(crate) enum RefBinding {
     Unresolved,
-    Target(PlanId),
-    Error(SchemaError),
+    Target {
+        plan: PlanId,
+        scope: Option<String>,
+        anchor: Option<String>,
+    },
 }
 
 enum SchemaToken {
     Root,
+    Registered(String),
     Key(String),
     Index(usize),
 }
 
 /// Flat parent links keep both lookup and destruction off the Rust call stack.
-struct SchemaPath {
+pub(super) struct SchemaPath {
     parent: Option<usize>,
     token: SchemaToken,
 }
@@ -98,7 +135,12 @@ struct SchemaPath {
 /// evaluator's regex cache.
 pub(crate) struct Compiled {
     pub(crate) schema: Box<Value>,
+    schemas: serde_json::Map<String, Value>,
     pub(crate) reducer: bool,
+    pub(crate) draft: Draft,
+    unresolved_refs: UnresolvedRefs,
+    reject_legacy_recursion: bool,
+    pub(crate) dynamic_anchors: DynamicAnchors,
     pub(crate) regexes: HashMap<*const Value, RegexSlot>,
     pub(crate) root_plan: PlanId,
     pub(crate) plan_nodes: Vec<PlanNode>,
@@ -106,8 +148,8 @@ pub(crate) struct Compiled {
 }
 
 // SAFETY: the raw-pointer keys in `regexes` and identities in `plan_nodes`
-// refer to nodes inside `schema`; they are only hashed and compared, never
-// dereferenced. Compiled owns the immutable schema, and plan lookup traverses
+// refer to nodes in documents owned by Compiled. They are only hashed and
+// compared. Plan lookup traverses
 // safe Value references through the flat path arena. Moving the struct across
 // threads does not create competing access paths.
 unsafe impl Send for Compiled {}
@@ -118,6 +160,9 @@ impl Drop for Compiled {
         // Node identities remain pinned for the whole live generation. Detach
         // only during destruction, leaving an empty root for Box's own drop.
         super::drop_value(std::mem::take(self.schema.as_mut()));
+        for (_, document) in std::mem::take(&mut self.schemas) {
+            super::drop_value(document);
+        }
     }
 }
 
@@ -128,6 +173,18 @@ impl Compiled {
             .get(plan)
             .ok_or(SchemaError::Internal("schema plan does not exist"))?
             .schema_location;
+        self.schema_at(location)
+    }
+
+    pub(super) fn schema_at(&self, location: usize) -> Result<&Value, SchemaError> {
+        let mut schema = self.schema.as_ref();
+        for token in self.path_at(location)?.into_iter().rev() {
+            schema = self.at_token(schema, token)?;
+        }
+        Ok(schema)
+    }
+
+    fn path_at(&self, location: usize) -> Result<Vec<&SchemaToken>, SchemaError> {
         let mut tokens = Vec::new();
         let mut current = Some(location);
         while let Some(location) = current {
@@ -138,43 +195,109 @@ impl Compiled {
             tokens.push(&path.token);
             current = path.parent;
         }
-        let mut schema = self.schema.as_ref();
-        for token in tokens.into_iter().rev() {
-            schema = match token {
-                SchemaToken::Root => Some(schema),
-                SchemaToken::Key(key) => schema.get(key.as_str()),
-                SchemaToken::Index(index) => schema.get(*index),
-            }
-            .ok_or(SchemaError::Internal(
-                "schema location does not match the document",
-            ))?;
-        }
-        Ok(schema)
+        Ok(tokens)
     }
 
-    pub(crate) fn child_plan(
-        &self,
-        parent: PlanId,
-        keyword: &str,
-        schema: &Value,
-    ) -> Result<PlanId, SchemaError> {
-        self.plan_nodes
-            .get(parent)
-            .ok_or(SchemaError::Internal("parent schema plan does not exist"))?
-            .children
-            .iter()
-            .find(|child| child.keyword == keyword && std::ptr::eq(child.schema, schema))
-            .map(|child| child.plan)
-            .ok_or(SchemaError::Internal(
-                "structural child plan does not exist",
-            ))
+    fn at_token<'a>(
+        &'a self,
+        parent: &'a Value,
+        token: &SchemaToken,
+    ) -> Result<&'a Value, SchemaError> {
+        match token {
+            SchemaToken::Root => Some(self.schema.as_ref()),
+            SchemaToken::Registered(uri) => self.schemas.get(uri),
+            SchemaToken::Key(key) => parent.get(key.as_str()),
+            SchemaToken::Index(index) => parent.get(*index),
+        }
+        .ok_or(SchemaError::Internal(
+            "schema location does not match the document",
+        ))
+    }
+
+    pub(super) fn resolver(&self) -> Resolver<'_> {
+        Resolver::new(&self.schema, &self.schemas, self.draft)
+    }
+
+    // The normalizer needs these positions only for a declaration that the
+    // validation keywords did not select. Rebuild the index on that slow path.
+    pub(super) fn locations(&self) -> Result<HashMap<*const Value, usize>, SchemaError> {
+        let mut nodes = Vec::with_capacity(self.schema_paths.len());
+        for path in &self.schema_paths {
+            let parent = path.parent.map_or(self.schema.as_ref(), |id| nodes[id]);
+            nodes.push(self.at_token(parent, &path.token)?);
+        }
+        Ok(nodes
+            .into_iter()
+            .enumerate()
+            .map(|(id, node)| (node as *const Value, id))
+            .collect())
+    }
+
+    pub(super) fn probe_entry<'a>(
+        &'a self,
+        resolver: &Resolver<'a>,
+        schema: &'a Value,
+        location: usize,
+    ) -> Result<Resolved<'a>, SchemaError> {
+        let tokens = self.path_at(location)?;
+        let mut base = root_base();
+        let mut ancestor = self.schema.as_ref();
+        for (index, token) in tokens.iter().rev().enumerate() {
+            if let SchemaToken::Registered(uri) = token {
+                base = uri.as_str().into();
+            }
+            if index + 1 == tokens.len() {
+                break;
+            }
+            ancestor = self.at_token(ancestor, token)?;
+            base = resolver.base_for(ancestor, base);
+        }
+        Ok(Resolved { schema, base })
+    }
+
+    pub(super) fn admit_entry<'a>(
+        &'a self,
+        resolver: &mut Resolver<'a>,
+        locations: &HashMap<*const Value, usize>,
+        entry: Resolved<'a>,
+    ) -> Result<Plans, SchemaError> {
+        super::admission::admit(
+            resolver,
+            AdmissionOptions {
+                draft: self.draft,
+                unresolved_refs: self.unresolved_refs,
+                reject_legacy_recursion: self.reject_legacy_recursion,
+            },
+            super::admission::SchemaIndex {
+                regexes: &self.regexes,
+                locations,
+                paths: &self.schema_paths,
+            },
+            entry,
+        )
     }
 }
 
-pub(crate) fn compile(schema: Value) -> Result<Compiled, SchemaError> {
+#[derive(Clone, Copy, Default)]
+pub(super) struct AdmissionOptions {
+    pub(super) draft: Draft,
+    pub(super) unresolved_refs: UnresolvedRefs,
+    pub(super) reject_legacy_recursion: bool,
+}
+
+pub(super) fn compile(
+    schema: Value,
+    schemas: serde_json::Map<String, Value>,
+    options: AdmissionOptions,
+) -> Result<Compiled, SchemaError> {
     let mut compiled = Compiled {
         schema: Box::new(schema),
+        schemas: super::refs::normalize_registry(schemas),
         reducer: false,
+        draft: options.draft,
+        unresolved_refs: options.unresolved_refs,
+        reject_legacy_recursion: options.reject_legacy_recursion,
+        dynamic_anchors: HashMap::new(),
         regexes: HashMap::new(),
         root_plan: 0,
         plan_nodes: Vec::new(),
@@ -182,21 +305,42 @@ pub(crate) fn compile(schema: Value) -> Result<Compiled, SchemaError> {
     };
     let Compiled {
         schema,
+        schemas,
         reducer,
         regexes,
-        plan_nodes,
         schema_paths,
         ..
     } = &mut compiled;
     let mut schema_locations = HashMap::new();
     walk(
         schema,
+        SchemaToken::Root,
         regexes,
         reducer,
         &mut schema_locations,
         schema_paths,
     );
-    *plan_nodes = super::admission::admit(schema, regexes, &schema_locations)?;
+    for (uri, document) in schemas.iter() {
+        walk(
+            document,
+            SchemaToken::Registered(uri.clone()),
+            regexes,
+            reducer,
+            &mut schema_locations,
+            schema_paths,
+        );
+    }
+    *reducer &= options.draft != Draft::Draft7;
+    let mut resolver = compiled.resolver();
+    let entry = Resolved {
+        schema: &compiled.schema,
+        base: root_base(),
+    };
+    let (plan_nodes, dynamic_anchors) =
+        compiled.admit_entry(&mut resolver, &schema_locations, entry)?;
+    drop(resolver);
+    compiled.plan_nodes = plan_nodes;
+    compiled.dynamic_anchors = dynamic_anchors;
     Ok(compiled)
 }
 
@@ -211,41 +355,15 @@ fn compile_regex(pattern: &str, path: &str) -> Result<regress::Regex, SchemaErro
     })
 }
 
-fn compile_node(value: &Value, path: &str) -> Result<NodeRegexes, SchemaError> {
-    let mut node = NodeRegexes {
-        pattern: None,
-        pattern_properties: Vec::new(),
-    };
-    if guards::is_pattern(value) {
-        node.pattern = Some(compile_regex(
-            guards::get_str(value, "pattern").unwrap(),
-            &format!("{path}/pattern"),
-        )?);
-    }
-    if guards::is_pattern_properties(value) {
-        let patterns = guards::get(value, "patternProperties")
-            .and_then(Value::as_object)
-            .unwrap();
-        for key in js_keys(patterns) {
-            node.pattern_properties.push((
-                key.to_owned(),
-                compile_regex(
-                    key,
-                    &format!("{path}/patternProperties/{}", escape_token(key)),
-                )?,
-            ));
-        }
-    }
-    Ok(node)
-}
-
-/// Source-selected subschemas in `BuildSchema` order, split around references.
-/// Visiting a child can change the pending resource consumed by a later sibling.
-/// Maps and annotations are not themselves schemas.
+/// Subschemas whose assertions participate in evaluation, split around references.
 pub(super) type SchemaChildren<'a> = Vec<(&'static str, &'a Value)>;
 
-pub(super) fn schema_children(schema: &Value) -> (SchemaChildren<'_>, SchemaChildren<'_>) {
+pub(super) fn schema_children(
+    schema: &Value,
+    draft: Draft,
+) -> (SchemaChildren<'_>, SchemaChildren<'_>) {
     let mut children = Vec::new();
+    let modern = draft != Draft::Draft7;
     if guards::is_additional_properties(schema) {
         children.push((
             "additionalProperties",
@@ -254,7 +372,10 @@ pub(super) fn schema_children(schema: &Value) -> (SchemaChildren<'_>, SchemaChil
     }
     for (keyword, selected) in [
         ("dependencies", guards::is_dependencies(schema)),
-        ("dependentSchemas", guards::is_dependent_schemas(schema)),
+        (
+            "dependentSchemas",
+            modern && guards::is_dependent_schemas(schema),
+        ),
         ("patternProperties", guards::is_pattern_properties(schema)),
         ("properties", guards::is_properties(schema)),
     ] {
@@ -263,7 +384,8 @@ pub(super) fn schema_children(schema: &Value) -> (SchemaChildren<'_>, SchemaChil
                 js_keys(map)
                     .into_iter()
                     .map(|key| &map[key])
-                    .filter(|value| value.is_object() || value.is_boolean())
+                    // Array-valued dependencies list required keys.
+                    .filter(|value| keyword != "dependencies" || !value.is_array())
                     .map(|value| (keyword, value)),
             );
         }
@@ -276,10 +398,7 @@ pub(super) fn schema_children(schema: &Value) -> (SchemaChildren<'_>, SchemaChil
                 && guards::is_items(schema)
                 && guards::is_items_sized(schema),
         ),
-        (
-            "contains",
-            guards::is_contains(schema) && guards::get_f64(schema, "minContains") != Some(0.0),
-        ),
+        ("contains", guards::is_contains(schema)),
     ] {
         if selected {
             children.push((keyword, guards::get(schema, keyword).unwrap()));
@@ -293,17 +412,16 @@ pub(super) fn schema_children(schema: &Value) -> (SchemaChildren<'_>, SchemaChil
             children.push(("items", items));
         }
     }
-    // Each contains builder traverses its schema separately. Those visits can
-    // establish different resource frames even though the node is identical.
+    // Each contains stage uses the same compiled child.
     for (keyword, selected) in [
         ("maxContains", guards::is_max_contains(schema)),
         ("minContains", guards::is_min_contains(schema)),
     ] {
-        if selected && guards::is_contains(schema) {
+        if modern && selected && guards::is_contains(schema) {
             children.push((keyword, guards::get(schema, "contains").unwrap()));
         }
     }
-    if guards::is_prefix_items(schema) {
+    if modern && guards::is_prefix_items(schema) {
         children.extend(
             guards::get(schema, "prefixItems")
                 .and_then(Value::as_array)
@@ -345,7 +463,7 @@ pub(super) fn schema_children(schema: &Value) -> (SchemaChildren<'_>, SchemaChil
             guards::is_unevaluated_properties(schema),
         ),
     ] {
-        if selected {
+        if modern && selected {
             children.push((keyword, guards::get(schema, keyword).unwrap()));
         }
     }
@@ -354,6 +472,7 @@ pub(super) fn schema_children(schema: &Value) -> (SchemaChildren<'_>, SchemaChil
 
 fn walk(
     root: &Value,
+    root_token: SchemaToken,
     regexes: &mut HashMap<*const Value, RegexSlot>,
     reducer: &mut bool,
     schema_locations: &mut HashMap<*const Value, usize>,
@@ -361,11 +480,12 @@ fn walk(
 ) {
     // Every value receives a flat location. Discovery and later path lookup
     // use explicit stacks, so schema depth never consumes the Rust call stack.
+    let root_location = schema_paths.len();
     schema_paths.push(SchemaPath {
         parent: None,
-        token: SchemaToken::Root,
+        token: root_token,
     });
-    let mut stack = vec![(root, 0)];
+    let mut stack = vec![(root, root_location)];
     while let Some((value, location)) = stack.pop() {
         schema_locations.insert(value as *const Value, location);
         let Value::Object(map) = value else {
@@ -386,7 +506,8 @@ fn walk(
                 value as *const Value,
                 RegexSlot {
                     path: render_path(schema_paths, location),
-                    compiled: OnceLock::new(),
+                    pattern: OnceLock::new(),
+                    property_patterns: OnceLock::new(),
                 },
             );
         }
@@ -407,7 +528,7 @@ fn walk(
     }
 }
 
-fn render_path(schema_paths: &[SchemaPath], location: usize) -> String {
+pub(super) fn render_path(schema_paths: &[SchemaPath], location: usize) -> String {
     let mut tokens = Vec::new();
     let mut current = Some(location);
     while let Some(location) = current {
@@ -419,6 +540,10 @@ fn render_path(schema_paths: &[SchemaPath], location: usize) -> String {
     for token in tokens.into_iter().rev() {
         match token {
             SchemaToken::Root => {}
+            SchemaToken::Registered(uri) => {
+                rendered.push_str(uri);
+                rendered.push('#');
+            }
             SchemaToken::Key(key) => {
                 rendered.push('/');
                 rendered.push_str(&escape_token(key));
@@ -434,8 +559,12 @@ fn render_path(schema_paths: &[SchemaPath], location: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{compile as compile_ir, *};
     use serde_json::json;
+
+    fn compile(schema: Value) -> Result<Compiled, SchemaError> {
+        compile_ir(schema, serde_json::Map::new(), AdmissionOptions::default())
+    }
 
     fn compile_ok(schema: Value) -> Compiled {
         compile(schema).expect("compiles")
@@ -469,12 +598,9 @@ mod tests {
     #[test]
     fn regexes_inside_const_and_enum_are_not_selected() {
         let compiled = compile_ok(json!({"const": {"pattern": "[z-a]"}}));
-        assert!(
-            compiled
-                .regexes
-                .values()
-                .all(|slot| slot.compiled.get().is_none())
-        );
+        assert!(compiled.regexes.values().all(|slot| {
+            slot.pattern.get().is_none() && slot.property_patterns.get().is_none()
+        }));
     }
 
     #[test]
@@ -490,9 +616,9 @@ mod tests {
     #[test]
     fn pattern_properties_keys_compile_in_schema_order() {
         let compiled = compile_ok(json!({"patternProperties": {"^b": {}, "^a": {}}}));
-        let node = compiled.regexes.values().next().unwrap().get().unwrap();
-        let keys: Vec<&str> = node
-            .pattern_properties
+        let slot = compiled.regexes.values().next().unwrap();
+        let keys: Vec<&str> = slot
+            .property_patterns()
             .iter()
             .map(|(k, _)| k.as_str())
             .collect();

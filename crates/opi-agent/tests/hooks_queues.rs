@@ -14,7 +14,7 @@ use opi_agent::agent::Agent;
 use opi_agent::event::AgentEvent;
 use opi_agent::hooks::{
     AfterToolCallContext, AfterToolCallResult, AgentHooks, BeforeToolCallContext,
-    BeforeToolCallResult, PrepareNextTurnContext, ShouldStopAfterTurnContext,
+    BeforeToolCallResult, FinishTurnContext, PrepareNextTurnContext, TurnDecision,
 };
 use opi_agent::loop_types::{
     AgentError, AgentLoopConfig, InferenceConfig, InvalidNextTurnReason, ModelSelection,
@@ -171,12 +171,12 @@ impl Tool for EchoTool {
 }
 
 // ---------------------------------------------------------------------------
-// Recording hooks (records after_tool_call and should_stop contexts)
+// Recording hooks (records after_tool_call and finish_turn contexts)
 // ---------------------------------------------------------------------------
 
 struct RecordingHooks {
     after_calls: Arc<Mutex<Vec<AfterToolCallContext>>>,
-    stop_calls: Arc<Mutex<Vec<ShouldStopAfterTurnContext>>>,
+    context_lengths: Arc<Mutex<Vec<usize>>>,
     prepare_calls: Arc<Mutex<Vec<u64>>>,
     stop_result: bool,
 }
@@ -185,7 +185,7 @@ impl RecordingHooks {
     fn new(stop_result: bool) -> Self {
         Self {
             after_calls: Arc::new(Mutex::new(Vec::new())),
-            stop_calls: Arc::new(Mutex::new(Vec::new())),
+            context_lengths: Arc::new(Mutex::new(Vec::new())),
             prepare_calls: Arc::new(Mutex::new(Vec::new())),
             stop_result,
         }
@@ -206,15 +206,20 @@ impl AgentHooks for RecordingHooks {
         Ok(result)
     }
 
-    fn should_stop_after_turn(
-        &self,
-        ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        let calls = self.stop_calls.clone();
+    fn finish_turn<'a>(
+        &'a self,
+        ctx: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
+        let calls = self.context_lengths.clone();
         let stop = self.stop_result;
         Box::pin(async move {
-            calls.lock().unwrap().push(ctx);
-            stop
+            calls.lock().unwrap().push(ctx.state.context.len());
+            Ok(if stop {
+                TurnDecision::Stop
+            } else {
+                TurnDecision::Natural
+            })
         })
     }
 
@@ -237,7 +242,7 @@ impl AgentHooks for RecordingHooks {
     }
 
     // Records each invocation so queue-polling-order tests can prove that a
-    // terminal should_stop_after_turn skips prepare_next_turn. Returns None
+    // stop decision skips prepare_next_turn. Returns None
     // (no injection), preserving the behavior other tests rely on.
     fn prepare_next_turn(
         &self,
@@ -269,13 +274,6 @@ impl AgentHooks for ReplacingHooks {
             }
         }
         Ok(result)
-    }
-
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        Box::pin(async { false })
     }
 
     fn before_tool_call(
@@ -359,6 +357,7 @@ fn tool_call_response(call_id: &str, tool_name: &str, args: &str) -> Vec<Assista
         id: call_id.into(),
         name: tool_name.into(),
         arguments: args.into(),
+        namespace: None,
         arguments_error: None,
         signature: None,
     };
@@ -505,25 +504,22 @@ async fn after_tool_call_replace_result() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 3: should_stop_after_turn receives ShouldStopAfterTurnContext
+// Test 3: finish_turn receives the completed state
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn should_stop_receives_context() {
+async fn finish_turn_receives_context() {
     let provider = RecordingProvider::new(vec![text_response("hello")]);
 
     let hooks = RecordingHooks::new(false);
-    let stop_calls = hooks.stop_calls.clone();
+    let context_lengths = hooks.context_lengths.clone();
 
     let mut agent = make_agent(provider, vec![], Box::new(hooks));
     agent.prompt("test").await.into_execution_result().unwrap();
 
-    let calls = stop_calls.lock().unwrap();
-    assert!(!calls.is_empty(), "should_stop_after_turn should be called");
-    assert!(
-        !calls[0].state.context.is_empty(),
-        "context should have messages"
-    );
+    let calls = context_lengths.lock().unwrap();
+    assert!(!calls.is_empty(), "finish_turn should be called");
+    assert!(calls[0] > 0, "context should have messages");
 }
 
 // ---------------------------------------------------------------------------
@@ -576,11 +572,11 @@ async fn follow_up_queue_delivered_when_would_stop() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 6: should_stop true prevents queue polling
+// Test 6: TurnDecision::Stop prevents queue polling
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn should_stop_prevents_queue_polling() {
+async fn finish_turn_stop_prevents_queue_polling() {
     let provider = RecordingProvider::new(vec![tool_call_response(
         "c1",
         "echo",
@@ -642,7 +638,7 @@ async fn queue_update_event_emitted() {
 // Phase 8: queue-polling order contract (task 8.1)
 //
 // Pins the documented order: steering is drained before follow-up, and a
-// compaction stop (should_stop_after_turn == true) terminates the run before
+// compaction stop (TurnDecision::Stop) terminates the run before
 // prepare_next_turn runs or any queued message is polled.
 // ---------------------------------------------------------------------------
 
@@ -698,7 +694,7 @@ async fn phase8_queue_polling_order_steering_before_follow_up() {
     );
 }
 
-// DoD: a compaction stop signaled through should_stop_after_turn terminates the
+// DoD: a compaction stop signaled through finish_turn terminates the
 // run at the stop gate, before prepare_next_turn runs and before a queued
 // follow-up is polled (no next turn is prepared).
 #[tokio::test]
@@ -736,11 +732,11 @@ async fn phase8_queue_polling_order_compaction_stop_before_next_turn() {
 //
 // Pins the documented AgentHooks order and effects: transform_context ->
 // convert_to_llm -> (stream) -> before_tool_call -> execute -> after_tool_call
-// -> should_stop_after_turn -> prepare_next_turn. before_tool_call runs AFTER
+// -> finish_turn -> TurnEnd -> queue selection -> prepare_next_turn. before_tool_call runs AFTER
 // schema validation and may block; after_tool_call replacement is reflected in
 // the final ToolExecutionEnd event and persisted result; prepare_next_turn may
 // inject a message into the next provider request; a terminal
-// should_stop_after_turn skips prepare_next_turn.
+// finish_turn skips prepare_next_turn.
 // ---------------------------------------------------------------------------
 
 /// Echo tool that records each execution by call id so tests can prove whether
@@ -823,15 +819,20 @@ impl AgentHooks for OrderHooks {
         })
     }
 
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn finish_turn<'a>(
+        &'a self,
+        _: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
         let log = self.log.clone();
         let stop = self.stop;
         Box::pin(async move {
-            log.lock().unwrap().push("should_stop".into());
-            stop
+            log.lock().unwrap().push("finish_turn".into());
+            Ok(if stop {
+                TurnDecision::Stop
+            } else {
+                TurnDecision::Natural
+            })
         })
     }
 
@@ -952,7 +953,7 @@ impl AgentHooks for InjectHooks {
 }
 
 // DoD: the six AgentHooks methods fire in the documented order within a turn
-// (transform -> convert -> before -> after -> should_stop -> prepare).
+// (transform -> convert -> before -> after -> finish_turn -> prepare).
 #[tokio::test]
 async fn phase8_hook_contract_order() {
     let provider = RecordingProvider::new(vec![
@@ -981,10 +982,10 @@ async fn phase8_hook_contract_order() {
             "convert",
             "before",
             "after",
-            "should_stop",
+            "finish_turn",
             "prepare",
         ],
-        "first-turn hook order must be transform -> convert -> before -> after -> should_stop -> prepare"
+        "first-turn hook order must be transform -> convert -> before -> after -> finish_turn -> prepare"
     );
 }
 
@@ -1109,6 +1110,94 @@ async fn phase8_hook_contract_after_replace_before_events() {
         replaced[0]["text"], "replaced: 1",
         "ToolExecutionEnd must carry the REPLACED result, proving after_tool_call ran before the event"
     );
+}
+
+struct ProgressThenFail(ExecutionMode);
+
+impl Tool for ProgressThenFail {
+    fn definition(&self) -> ToolDef {
+        ToolDef {
+            name: "echo".into(),
+            description: "Fail after publishing progress".into(),
+            input_schema: serde_json::json!({
+                "type": "object", "properties": {"count": {"type": "integer"}}, "required": ["count"]
+            }),
+            constrained_sampling: None,
+        }
+    }
+
+    fn execution_mode(&self) -> ExecutionMode {
+        self.0
+    }
+
+    fn execute(
+        &self,
+        _id: &str,
+        args: serde_json::Value,
+        _signal: CancellationToken,
+        update: Option<opi_agent::tool::UpdateCallback>,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolResult, ToolError>> + Send>> {
+        assert_eq!(args["count"], 42);
+        Box::pin(async move {
+            update.unwrap()(serde_json::json!({"progress": 1}));
+            Err(ToolError::ExecutionFailed("fixture rejected".into()))
+        })
+    }
+}
+
+struct RecoverAfterProgress(Arc<AtomicBool>);
+
+impl AgentHooks for RecoverAfterProgress {
+    fn after_tool_call(
+        &self,
+        context: AfterToolCallContext,
+    ) -> Pin<Box<dyn Future<Output = AfterToolCallResult> + Send>> {
+        assert!(self.0.load(Ordering::SeqCst));
+        assert!(context.result.is_error);
+        assert_eq!(
+            context.result.content,
+            vec![OutputContent::Text {
+                text: "execution failed: fixture rejected".into()
+            }]
+        );
+        ReplacingHooks.after_tool_call(context)
+    }
+}
+
+#[tokio::test]
+async fn ordinary_execution_error_can_be_replaced_after_progress_delivery() {
+    for mode in [ExecutionMode::Sequential, ExecutionMode::Parallel] {
+        let provider = RecordingProvider::new(vec![
+            tool_call_response("c1", "echo", r#"{"count":"42.1"}"#),
+            text_response("done"),
+        ]);
+        let received = provider.received_messages.clone();
+        let delivered = Arc::new(AtomicBool::new(false));
+        let mut agent = make_agent(
+            provider,
+            vec![Box::new(ProgressThenFail(mode))],
+            Box::new(RecoverAfterProgress(delivered.clone())),
+        );
+        let _subscription = agent.subscribe_async(move |event, _| {
+            let delivered = delivered.clone();
+            async move {
+                if let AgentEvent::ToolExecutionUpdate { args, .. } = event.as_ref() {
+                    assert_eq!(args["count"], "42.1");
+                    tokio::task::yield_now().await;
+                    delivered.store(true, Ordering::SeqCst);
+                }
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(3), agent.prompt("test"))
+            .await
+            .unwrap()
+            .into_execution_result()
+            .unwrap();
+        assert!(received.lock().unwrap()[1].iter().any(|message| matches!(
+            message, Message::ToolResult(result) if !result.is_error && result.content
+                == vec![OutputContent::Text { text: "replaced: 1".into() }]
+        )));
+    }
 }
 
 // DoD: prepare_next_turn may inject a message that reaches the next provider
@@ -1345,10 +1434,11 @@ impl AgentHooks for ObserveAppliedStateHooks {
             Ok(Some(next))
         })
     }
-    fn should_stop_after_turn(
-        &self,
-        ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn finish_turn<'a>(
+        &'a self,
+        ctx: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
         let observed_max_tokens = self.observed_max_tokens.clone();
         let observed_context_len = self.observed_context_len.clone();
         let observed_temperature = self.observed_temperature.clone();
@@ -1360,7 +1450,11 @@ impl AgentHooks for ObserveAppliedStateHooks {
             *observed_temperature.lock().unwrap() = ctx.state.inference.temperature;
             *observed_thinking_budget.lock().unwrap() = ctx.state.inference.thinking.budget_tokens;
             *observed_model.lock().unwrap() = Some(ctx.state.model_selection.model_id.clone());
-            ctx.state.model_selection.model_id == "alt-model"
+            Ok(if ctx.state.model_selection.model_id == "alt-model" {
+                TurnDecision::Stop
+            } else {
+                TurnDecision::Natural
+            })
         })
     }
     fn before_tool_call(
@@ -1400,27 +1494,27 @@ async fn stop_observes_complete_applied_state_after_the_next_turn() {
     assert_eq!(
         *observed_max_tokens.lock().unwrap(),
         Some(9999),
-        "should_stop must observe the prepared inference, not the pre-preparation value"
+        "finish_turn must observe the prepared inference, not the pre-preparation value"
     );
     assert_eq!(
         *observed_temperature.lock().unwrap(),
         Some(0.7),
-        "should_stop must observe the prepared temperature"
+        "finish_turn must observe the prepared temperature"
     );
     assert_eq!(
         *observed_thinking_budget.lock().unwrap(),
         Some(4096),
-        "should_stop must observe the prepared thinking budget"
+        "finish_turn must observe the prepared thinking budget"
     );
     assert_eq!(
         observed_model.lock().unwrap().as_deref(),
         Some("alt-model"),
-        "should_stop must observe the prepared model selection"
+        "finish_turn must observe the prepared model selection"
     );
     let len = observed_context_len
         .lock()
         .unwrap()
-        .expect("should_stop must run after a successful prepare");
+        .expect("finish_turn must run after a successful prepare");
     assert_eq!(
         len, 5,
         "second stop observes the prepared context plus follow-up and its completed reply"
@@ -1446,14 +1540,15 @@ impl AgentHooks for FailPrepareHooks {
     ) -> Pin<Box<dyn Future<Output = Result<Option<NextTurnState>, AgentError>> + Send>> {
         Box::pin(async { Err(AgentError::Hook("forced prepare failure".into())) })
     }
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn finish_turn<'a>(
+        &'a self,
+        _: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
         let stop_calls = self.stop_calls.clone();
         Box::pin(async move {
             *stop_calls.lock().unwrap() += 1;
-            false
+            Ok(TurnDecision::Natural)
         })
     }
     fn before_tool_call(
@@ -1536,14 +1631,15 @@ impl AgentHooks for InvalidCandidateHooks {
             Ok(Some(next))
         })
     }
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn finish_turn<'a>(
+        &'a self,
+        _: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
         let stop_calls = self.stop_calls.clone();
         Box::pin(async move {
             *stop_calls.lock().unwrap() += 1;
-            false
+            Ok(TurnDecision::Natural)
         })
     }
     fn before_tool_call(
@@ -1639,14 +1735,15 @@ impl AgentHooks for EnabledNoneThinkingCandidateHooks {
         })
     }
 
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn finish_turn<'a>(
+        &'a self,
+        _: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
         let stop_calls = self.stop_calls.clone();
         Box::pin(async move {
             *stop_calls.lock().unwrap() += 1;
-            false
+            Ok(TurnDecision::Natural)
         })
     }
 }
@@ -1750,14 +1847,15 @@ impl AgentHooks for NonFiniteCandidateHooks {
         })
     }
 
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn finish_turn<'a>(
+        &'a self,
+        _: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
         let stop_calls = self.stop_calls.clone();
         Box::pin(async move {
             *stop_calls.lock().unwrap() += 1;
-            false
+            Ok(TurnDecision::Natural)
         })
     }
 
@@ -1868,14 +1966,15 @@ impl AgentHooks for CancelDuringValidationHooks {
         })
     }
 
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn finish_turn<'a>(
+        &'a self,
+        _: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
         let stop_calls = self.stop_calls.clone();
         Box::pin(async move {
             *stop_calls.lock().unwrap() += 1;
-            false
+            Ok(TurnDecision::Natural)
         })
     }
 }
@@ -1984,10 +2083,11 @@ impl AgentHooks for PendingStopCancellationHooks {
         })
     }
 
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    fn finish_turn<'a>(
+        &'a self,
+        _: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
         let first = self.stop_calls.fetch_add(1, Ordering::SeqCst) == 0;
         let stop_entered = self.stop_entered.clone();
         let release_stop = self.release_stop.clone();
@@ -1996,7 +2096,7 @@ impl AgentHooks for PendingStopCancellationHooks {
                 stop_entered.notify_one();
                 release_stop.notified().await;
             }
-            false
+            Ok(TurnDecision::Natural)
         })
     }
 }
@@ -2090,13 +2190,6 @@ impl AgentHooks for BlockingPrepareHooks {
             entered.notify_one();
             std::future::pending().await
         })
-    }
-
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        Box::pin(async { false })
     }
 
     fn before_tool_call(

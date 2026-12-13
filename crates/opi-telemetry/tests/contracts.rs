@@ -137,12 +137,14 @@ fn input_and_snapshot_mutation_cannot_rewrite_records_and_recorders_are_isolated
         })
         .unwrap();
     owner.span().add_event("event", &values).unwrap();
+    assert!(a.span_snapshots()[0].record.end_sequence.is_none());
     let histogram = a
         .context()
         .metrics()
         .histogram(InstrumentDefinition::new("samples", MetricKind::Histogram))
         .unwrap();
     let foreign = b.context().start_span(SpanOptions::new("foreign")).unwrap();
+    let foreign_carrier = foreign.context().inject().unwrap();
     histogram
         .record(1.0, &values, Some(&foreign.context()))
         .unwrap();
@@ -159,9 +161,47 @@ fn input_and_snapshot_mutation_cannot_rewrite_records_and_recorders_are_isolated
         "foreign recorder must not collide on local id"
     );
     assert_eq!(a.measurements()[0].attributes.len(), 1);
+    let mut exemplar = a.measurement_snapshots();
+    assert_eq!(exemplar[0].context, foreign_carrier);
+    exemplar[0].context.as_mut().unwrap().clear();
+    assert_eq!(a.measurement_snapshots()[0].context, foreign_carrier);
     assert!(b.measurements().is_empty());
     owner.finish(None).unwrap();
     foreign.finish(None).unwrap();
+}
+
+#[test]
+fn open_snapshots_keep_opaque_parent_and_link_carriers_detached() {
+    use opi_telemetry::{SpanLink, TelemetryCarrier};
+
+    let recorder = Recorder::default();
+    let carrier = TelemetryCarrier::from([
+        ("pi-memory-scope".into(), "other:scope".into()),
+        ("pi-memory-span".into(), "opaque:span".into()),
+        ("pi-memory-trace".into(), "trace:标识".into()),
+    ]);
+    let parent = recorder.extract(Some(&carrier));
+    let mut link = SpanLink {
+        context: parent.clone(),
+        attributes: attrs("original"),
+    };
+    let owner = parent
+        .start_span_with_links(SpanOptions::new("child"), std::slice::from_ref(&link))
+        .unwrap();
+    link.attributes.clear();
+    let original = recorder.span_snapshots();
+    let mut copy = original.clone();
+    assert_eq!(copy[0].record.parent_id, None);
+    assert_eq!(copy[0].parent_context.as_ref(), Some(&carrier));
+    assert_eq!(copy[0].links[0].context, carrier);
+    assert_eq!(copy[0].links[0].attributes, attrs("original"));
+    assert_eq!(copy[0].record.end_sequence, None);
+    copy[0].context.clear();
+    copy[0].links[0].context.clear();
+    copy[0].parent_context.as_mut().unwrap().clear();
+    assert_eq!(recorder.span_snapshots(), original);
+    owner.finish(None).unwrap();
+    assert_eq!(recorder.span_snapshots()[0].record.end_sequence, Some(0));
 }
 
 #[test]
@@ -266,4 +306,58 @@ fn schema_retains_metadata_without_runtime_validation_and_forwards_metric_option
         .unwrap()
         .finish(None)
         .unwrap();
+}
+#[test]
+fn stored_status_omits_absent_error_details_and_accepts_previous_null() {
+    use opi_telemetry::SpanStatus;
+    use serde_json::json;
+
+    let omitted = json!({"status": "error"});
+    let previous = json!({"status": "error", "error": null});
+    for input in [omitted.clone(), previous] {
+        let value: SpanStatus = serde_json::from_value(input).unwrap();
+        assert_eq!(value, SpanStatus::Error { error: None });
+        assert_eq!(serde_json::to_value(value).unwrap(), omitted);
+    }
+}
+
+#[test]
+fn render_preserves_tied_input_order_and_ecmascript_number_spelling() {
+    use opi_telemetry::render::render_trace;
+    use opi_telemetry::store::{StoredEvent, StoredSpan};
+    use opi_telemetry::{AttributeValue, Attributes, SpanStatus};
+
+    let number = f64::from_bits(0x4314_f0f2_653b_3771);
+    let first = StoredSpan {
+        id: "1".into(),
+        trace_id: "trace".into(),
+        parent_id: None,
+        name: "first".into(),
+        started_ms: 0.0,
+        ended_ms: -0.0015,
+        attributes: Attributes::from([("n".into(), AttributeValue::Number(number))]),
+        events: vec![StoredEvent {
+            name: "edge".into(),
+            time_ms: -0.0005,
+            attributes: Attributes::new(),
+        }],
+        links: vec![],
+        status: SpanStatus::Ok,
+    };
+    let second = StoredSpan {
+        id: "2".into(),
+        name: "second".into(),
+        started_ms: -0.0,
+        ended_ms: f64::INFINITY,
+        attributes: Attributes::from([(
+            "n".into(),
+            AttributeValue::Numbers(vec![number, f64::NAN]),
+        )]),
+        events: vec![],
+        ..first.clone()
+    };
+    assert_eq!(
+        render_trace(&[first, second]),
+        "first n=1473605851336156.2 (-0.001ms)\n  · edge (+0ms)\nsecond n=[1473605851336156.2,null] (Infinityms)"
+    );
 }

@@ -1,4 +1,4 @@
-//! Together's fixed Pi 1.5 catalog and OpenAI Completions dispatch.
+//! Together's fixed Pi 1.6.1 catalog and OpenAI Completions dispatch.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -17,19 +17,30 @@ use wiremock::{
 
 const PROVIDER: &str = "together";
 const FIXTURE_KEY: &str = "fixture-together-key";
-const PUBLISHED_IDS: [&str; 15] = [
-    "MiniMaxAI/MiniMax-M3",
+const PUBLISHED_IDS: [&str; 26] = [
+    "MiniMaxAI/MiniMax-M3.1-Flash",
+    "Prism-ML/Ternary-Bonsai-27B",
     "Qwen/Qwen3.5-9B",
     "Qwen/Qwen3.6-Plus",
     "Qwen/Qwen3.7-Max",
+    "Qwen/Qwen3.7-Plus",
+    "Qwen/Qwen3.8-Flash",
+    "Qwen/Qwen4-Max",
     "deepseek-ai/DeepSeek-V4-Pro-0813",
     "deepseek-ai/DeepSeek-V4.1-Flash",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast",
+    "elorian-labs/glimpse-1.0",
+    "meta-models/Muse-Glimmer-30B",
     "meta-models/Muse-Spark-Open-816B-A42B",
     "moonshotai/Kimi-K3",
+    "moonshotai/Kimi-K3.1-Pro",
     "nvidia/NVIDIA-Nemotron-3.5-Super-VL",
     "openai/gpt-oss-120b",
     "reflection/Beam-1.0-501B-A23B",
-    "thinkingmachines/Inkling",
+    "ricursive-ai/Ripple-65B-Preview",
+    "tencent/Hy4",
+    "thinkingmachines/Inkling-2-Small",
     "zai-org/GLM-5.2",
     "zai-org/GLM-5.3",
     "zai-org/GLM-5.3-Flash",
@@ -104,8 +115,10 @@ async fn builtin_together_lists_the_published_catalog() {
         );
     }
 
-    let minimax = models.get_model(PROVIDER, "MiniMaxAI/MiniMax-M3").unwrap();
-    assert_eq!(minimax.capabilities.max_output_tokens, 524_288);
+    let minimax = models
+        .get_model(PROVIDER, "MiniMaxAI/MiniMax-M3.1-Flash")
+        .unwrap();
+    assert_eq!(minimax.capabilities.max_output_tokens, 512_000);
     let qwen = models.get_model(PROVIDER, "Qwen/Qwen3.7-Max").unwrap();
     assert!(qwen.capabilities.supports_thinking);
     assert_eq!(qwen.capabilities.max_output_tokens, 131_072);

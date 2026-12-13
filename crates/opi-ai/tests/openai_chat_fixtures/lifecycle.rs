@@ -1177,6 +1177,7 @@ fn reviewed_chat_plain_thinking_keeps_text_calls_and_independent_required_conten
                     id: "review-call".into(),
                     name: "read".into(),
                     arguments: "{}".into(),
+                    namespace: None,
                     arguments_error: None,
                     signature: None,
                 },

@@ -160,7 +160,7 @@ fn event_view(event: &AssistantStreamEvent) -> Value {
             Some(*content_index),
             Some(delta),
             None,
-            partial,
+            partial.as_ref(),
         ),
         ToolCallEnd {
             content_index,
@@ -471,21 +471,18 @@ async fn observe(fixture: &Value, case: &Value, route: &str) -> Value {
     drop(tx);
     let request = peer.await.unwrap();
     collect.await.unwrap();
-    let failed = snapshot(&state)["result"]["stop"] != "tool_use";
+    let final_view = snapshot(&state);
     let spans = recorder.spans();
     assert_eq!(spans.len(), 1, "one request settlement: {route}/{case}");
     assert!(spans[0].end_sequence.is_some(), "request span must finish");
-    let final_stop = snapshot(&state)["result"]["stop"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let final_stop = final_view["result"]["stop"].as_str().unwrap();
     assert_eq!(
         spans[0].attributes.get("stop"),
         Some(&opi_telemetry::AttributeValue::String(
             if final_stop == "tool_use" {
                 "toolUse".into()
             } else {
-                final_stop
+                final_stop.into()
             }
         ))
     );
@@ -502,17 +499,18 @@ async fn observe(fixture: &Value, case: &Value, route: &str) -> Value {
         .iter()
         .filter(|event| event.name == opi_ai::telemetry::AI_BLOCK)
         .count();
-    assert_eq!(
-        blocks,
-        if failed {
-            0
-        } else {
-            snapshot(&state)["result"]["content"]
-                .as_array()
-                .unwrap()
-                .len()
-        }
-    );
+    let ended_blocks = final_view["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| {
+            matches!(
+                event["kind"].as_str(),
+                Some("text_end" | "thinking_end" | "toolcall_end")
+            )
+        })
+        .count();
+    assert_eq!(blocks, ended_blocks, "{route}/{}", case["id"]);
     if case["tail"] == "done_then_error" {
         assert_eq!(
             raw_at_terminal,
@@ -520,7 +518,7 @@ async fn observe(fixture: &Value, case: &Value, route: &str) -> Value {
             "sentinel and trailing error must not reach the raw callback"
         );
     }
-    json!({"case":case["id"], "request":request, "checkpoints":checkpoints, "final":snapshot(&state)})
+    json!({"case":case["id"], "request":request, "checkpoints":checkpoints, "final":final_view})
 }
 
 #[tokio::test]
@@ -636,6 +634,8 @@ async fn shared_chat_routes_keep_tail_failures_and_release_at_sentinel() {
                     ends,
                     if success {
                         vec!["toolcall_end", "text_end", "thinking_end"]
+                    } else if tail == "cancel" && route != "azure" {
+                        vec!["text_end", "thinking_end"]
                     } else {
                         vec![]
                     }

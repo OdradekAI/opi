@@ -5,17 +5,25 @@
 //! adapters. It deliberately contains no provider profile, endpoint or auth
 //! configuration; those belong to the owning API/profile modules.
 
+use std::sync::Arc;
+
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::constrained_sampling::{
+    GRAMMAR_INPUT_END, GrammarInputBuffer, append_grammar_tool_input_delta,
+};
 use crate::message::{
     AssistantContent, AssistantMessage, CODEX_END_TURN_DIAGNOSTIC, OutputContent,
     TOOL_ERROR_MARKER, ToolCall,
 };
-use crate::model_info::WireApi;
+use crate::model_info::{ModelPricing, WireApi, calculate_cost_tiered};
 use crate::provider::{ProviderError, ProviderErrorSummary};
 use crate::retry::{CallErrorClassification, classify_whole_call_error};
-use crate::stream::{AssistantDiagnostic, AssistantStreamEvent, StopReason, Usage};
+use crate::stream::{
+    AssistantDiagnostic, AssistantStreamEvent, StopReason, ToolCallDeltaPartial, Usage,
+};
+use crate::streaming_json::{DecodedStringField, text::DraftText};
 
 /// Default public diagnostic for a Responses stream error.
 const OPENAI_RESPONSES_STREAM_ERROR: &str = "openai responses stream error";
@@ -108,6 +116,7 @@ struct RawResponseEvent {
     content_index: Option<usize>,
     item: Option<RawOutputItem>,
     delta: Option<String>,
+    arguments: Option<String>,
     text: Option<String>,
     code: Option<Value>,
     message: Option<Value>,
@@ -145,8 +154,10 @@ impl RawResponse {
 struct RawOutputItem {
     r#type: Option<String>,
     id: Option<String>,
+    phase: Option<serde_json::Value>,
     call_id: Option<String>,
     name: Option<String>,
+    status: Option<String>,
     arguments: Option<String>,
     /// The raw input string of a `custom_tool_call` item (grammar tools).
     #[serde(default)]
@@ -170,6 +181,7 @@ struct RawSummaryPart {
 #[derive(Debug, Deserialize)]
 struct RawContentPart {
     text: Option<String>,
+    refusal: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -205,12 +217,23 @@ pub(crate) enum ResponsesEvent {
     },
     ContentPartAdded,
     TextDelta {
+        output_index: usize,
         delta: String,
     },
     TextDone,
+    CodexTextDone {
+        output_index: usize,
+        id: Option<String>,
+        phase: Option<String>,
+        text: Option<String>,
+    },
     FunctionCallDelta {
         output_index: usize,
         delta: String,
+    },
+    FunctionCallArgumentsDone {
+        output_index: usize,
+        arguments: String,
     },
     /// A grammar custom-tool input delta (task 20.11): the raw wire input
     /// grows by `delta`.
@@ -251,13 +274,9 @@ pub(crate) enum ResponsesEvent {
         id: Option<String>,
         output: Vec<RawOutputItemOwned>,
     },
-    Incomplete {
-        usage: Option<Usage>,
-        raw_stop_reason: Option<String>,
-    },
     /// A benign or unrecognized frame that must not advance or terminate the
-    /// stream: lifecycle events, reasoning events, function-call finalization,
-    /// the `[DONE]` sentinel, and future protocol extensions.
+    /// stream: unhandled lifecycle events, the `[DONE]` sentinel, and
+    /// future protocol extensions.
     Ignore,
     Error {
         raw_stop_reason: Option<String>,
@@ -277,6 +296,7 @@ pub(crate) struct RawOutputItemOwned {
     id: Option<String>,
     call_id: Option<String>,
     name: Option<String>,
+    status: Option<String>,
     arguments: Option<String>,
     input: Option<String>,
     /// Serialized reasoning item for signature replay: the id plus every
@@ -328,10 +348,48 @@ fn owned_item(item: RawOutputItem) -> RawOutputItemOwned {
         id: item.id,
         call_id: item.call_id,
         name: item.name,
+        status: item.status,
         arguments: item.arguments,
         input: item.input,
         reasoning_signature,
         encrypted_content: item.encrypted_content,
+    }
+}
+
+fn codex_text_phase(phase: &str) -> bool {
+    matches!(phase, "commentary" | "final_answer")
+}
+
+fn apply_codex_text_signature(
+    item: &mut serde_json::Value,
+    signature: Option<&str>,
+    message_index: usize,
+    text_index: usize,
+) {
+    let parsed = signature
+        .filter(|value| value.starts_with('{'))
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+        .filter(|value| value["v"].as_f64() == Some(1.0) && value["id"].is_string());
+    // Unrecognized structured signatures retain their legacy string
+    // interpretation. An empty v1 ID can still carry a recognized phase.
+    let id = parsed
+        .as_ref()
+        .and_then(|value| value["id"].as_str())
+        .or(signature);
+    item["id"] = match id.filter(|id| !id.is_empty()) {
+        Some(id) if id.encode_utf16().take(65).count() > 64 => {
+            serde_json::json!(format!("msg_{}", crate::identity::short_hash(id)))
+        }
+        Some(id) => serde_json::json!(id),
+        None if text_index == 0 => serde_json::json!(format!("msg_pi_{message_index}")),
+        None => serde_json::json!(format!("msg_pi_{message_index}_{text_index}")),
+    };
+    if let Some(phase) = parsed
+        .as_ref()
+        .and_then(|value| value["phase"].as_str())
+        .filter(|phase| codex_text_phase(phase))
+    {
+        item["phase"] = serde_json::json!(phase);
     }
 }
 
@@ -405,6 +463,12 @@ impl ResponsesEvent {
                     .and_then(|response| response.id.clone()),
             }),
             "response.output_item.added" => match data.item {
+                Some(item)
+                    if item.r#type.as_deref() == Some("function_call")
+                        && data.output_index.is_none() =>
+                {
+                    ParsedEvent::Valid(Self::Ignore)
+                }
                 Some(item) => ParsedEvent::Valid(Self::OutputItemAdded {
                     output_index: data.output_index.unwrap_or(0),
                     item: owned_item(item),
@@ -418,9 +482,12 @@ impl ResponsesEvent {
                 let _ = (data.output_index, data.content_index);
                 ParsedEvent::Valid(Self::ContentPartAdded)
             }
-            "response.output_text.delta" => {
-                let _ = (data.output_index, data.content_index);
+            "response.output_text.delta" | "response.refusal.delta"
+                if codex || event_name == "response.output_text.delta" =>
+            {
+                let _ = data.content_index;
                 ParsedEvent::Valid(Self::TextDelta {
+                    output_index: data.output_index.unwrap_or(0),
                     delta: data.delta.unwrap_or_default(),
                 })
             }
@@ -428,12 +495,22 @@ impl ResponsesEvent {
                 let _ = (data.output_index, data.content_index, data.text);
                 ParsedEvent::Valid(Self::TextDone)
             }
-            "response.function_call_arguments.delta" => {
-                ParsedEvent::Valid(Self::FunctionCallDelta {
-                    output_index: data.output_index.unwrap_or(0),
+            "response.function_call_arguments.delta" => match data.output_index {
+                Some(output_index) => ParsedEvent::Valid(Self::FunctionCallDelta {
+                    output_index,
                     delta: data.delta.unwrap_or_default(),
-                })
-            }
+                }),
+                None => ParsedEvent::Valid(Self::Ignore),
+            },
+            "response.function_call_arguments.done" => match (data.output_index, data.arguments) {
+                (Some(output_index), Some(arguments)) => {
+                    ParsedEvent::Valid(Self::FunctionCallArgumentsDone {
+                        output_index,
+                        arguments,
+                    })
+                }
+                _ => ParsedEvent::Valid(Self::Ignore),
+            },
             "response.reasoning_summary_text.delta" => {
                 ParsedEvent::Valid(Self::ReasoningSummaryTextDelta {
                     output_index: data.output_index.unwrap_or(0),
@@ -461,21 +538,37 @@ impl ResponsesEvent {
                     input: data.input.clone().unwrap_or_default(),
                 })
             }
-            "response.output_item.done" => ParsedEvent::Valid(Self::OutputItemDone {
-                output_index: data.output_index.unwrap_or(0),
-                item: data.item.map(owned_item).unwrap_or(RawOutputItemOwned {
-                    item_type: String::new(),
-                    id: None,
-                    call_id: None,
-                    name: None,
-                    arguments: None,
-                    input: None,
-                    reasoning_signature: None,
-                    encrypted_content: None,
+            "response.output_item.done" => match data.item {
+                Some(item) if codex && item.r#type.as_deref() == Some("message") => {
+                    ParsedEvent::Valid(Self::CodexTextDone {
+                        output_index: data.output_index.unwrap_or(0),
+                        id: item.id,
+                        phase: item.phase.and_then(|phase| match phase {
+                            Value::String(text) if codex_text_phase(&text) => Some(text),
+                            _ => None,
+                        }),
+                        text: item.content.map(|parts| {
+                            parts
+                                .into_iter()
+                                .filter_map(|part| part.text.or(part.refusal))
+                                .collect()
+                        }),
+                    })
+                }
+                Some(item)
+                    if item.r#type.as_deref() == Some("function_call")
+                        && data.output_index.is_none() =>
+                {
+                    ParsedEvent::Valid(Self::Ignore)
+                }
+                Some(item) => ParsedEvent::Valid(Self::OutputItemDone {
+                    output_index: data.output_index.unwrap_or(0),
+                    item: owned_item(item),
                 }),
-            }),
+                None => ParsedEvent::Valid(Self::Ignore),
+            },
             "response.completed" | "response.incomplete" | "response.done"
-                if codex_terminal || event_name == "response.completed" =>
+                if codex_terminal || event_name != "response.done" =>
             {
                 if codex_terminal && response.is_none() {
                     return ParsedEvent::Malformed {
@@ -487,7 +580,7 @@ impl ResponsesEvent {
                 let (status, completion) = if codex_terminal {
                     Self::codex_completion(status, reason)
                 } else {
-                    (status, ResponseCompletion::Stop)
+                    (status, Self::responses_completion(status, reason))
                 };
                 let raw_stop_reason = Self::raw_stop_reason(status, reason);
                 let end_turn = response
@@ -523,21 +616,6 @@ impl ResponsesEvent {
                     model,
                     id,
                     output,
-                })
-            }
-            "response.incomplete" => {
-                let usage = match Self::parse_response_usage(&data) {
-                    Ok(usage) => usage,
-                    Err(error) => {
-                        return ParsedEvent::UsageError(error);
-                    }
-                };
-                ParsedEvent::Valid(Self::Incomplete {
-                    usage,
-                    raw_stop_reason: Self::raw_stop_reason(
-                        status,
-                        response.and_then(RawResponse::incomplete_reason),
-                    ),
                 })
             }
             "response.failed" => {
@@ -593,6 +671,21 @@ impl ResponsesEvent {
         match reason {
             Some(reason) => Some(format!("{}.{reason}", status.unwrap_or("undefined"))),
             None => status.map(str::to_owned),
+        }
+    }
+
+    fn responses_completion(status: Option<&str>, reason: Option<&str>) -> ResponseCompletion {
+        use ResponseCompletion::{Error, Length, Stop};
+        match status {
+            Some("incomplete") => match reason {
+                Some("max_output_tokens") => Length,
+                Some("content_filter") => Error("Response incomplete: content_filter"),
+                Some(_) => Error("Response incomplete: unrecognized provider reason"),
+                None => Error("Response incomplete without a provider reason"),
+            },
+            Some("failed") => Error("Response failed"),
+            Some("cancelled") => Error("Response cancelled"),
+            _ => Stop,
         }
     }
 
@@ -779,13 +872,17 @@ struct ToolCallState {
     output_index: usize,
     content_index: usize,
     id: String,
+    has_call_id: bool,
     item_id: String,
     name: String,
     arguments: String,
+    draft: DraftText,
     ended: bool,
     /// Grammar custom-call state (task 20.11): the wrapping buffer for the
     /// raw wire input under its JSON property.
-    custom_input: Option<CustomInputState>,
+    custom_input: Option<GrammarInputBuffer>,
+    decoded_draft: DraftText,
+    decoded_field: Option<Arc<DecodedStringField>>,
 }
 
 /// One streaming reasoning item (task 20.37): a thinking block whose
@@ -793,11 +890,6 @@ struct ToolCallState {
 struct ReasoningSlot {
     output_index: usize,
     content_index: usize,
-}
-
-struct CustomInputState {
-    property: String,
-    buffer: crate::constrained_sampling::GrammarInputBuffer,
 }
 
 /// Options for the shared Responses-family tool conversion (task 20.11,
@@ -954,12 +1046,14 @@ fn dual_packed_id(call_id: &str, item_id: &str, prefix: &str) -> String {
 pub(crate) struct ResponsesMapper {
     snapshot: crate::stream::ProducerSnapshot,
     partial: AssistantMessage,
+    started: bool,
+    pricing: Option<ModelPricing>,
     requested_service_tier: Option<crate::stream::ServiceTier>,
     pub(crate) saw_done: bool,
     defer_terminal: bool,
     pending_terminal: Option<StopReason>,
-    text_started: bool,
     text_content_index: Option<usize>,
+    codex_text_slots: Vec<CodexTextSlot>,
     tool_calls: Vec<ToolCallState>,
     /// Live reasoning items (task 20.37), keyed by their wire id for
     /// terminal-output backfill.
@@ -972,7 +1066,18 @@ pub(crate) struct ResponsesMapper {
     strict_tools: std::collections::HashMap<String, crate::message::ToolDef>,
 }
 
+struct CodexTextSlot {
+    output_index: usize,
+    content_index: usize,
+}
+
 impl ResponsesMapper {
+    pub(crate) fn take_start(&mut self) -> Option<AssistantStreamEvent> {
+        (!std::mem::replace(&mut self.started, true)).then(|| AssistantStreamEvent::Start {
+            partial: self.partial.clone(),
+        })
+    }
+
     pub(crate) fn decode_frame(&self, frame: &SseFrame) -> ParsedEvent {
         ResponsesEvent::decode(
             &frame.data,
@@ -991,6 +1096,12 @@ impl ResponsesMapper {
         tier: Option<crate::stream::ServiceTier>,
     ) -> Self {
         self.requested_service_tier = tier;
+        self
+    }
+
+    #[cfg(feature = "provider-openai-responses")]
+    pub(crate) fn with_pricing(mut self, pricing: Option<ModelPricing>) -> Self {
+        self.pricing = pricing;
         self
     }
 
@@ -1043,6 +1154,12 @@ impl ResponsesMapper {
             }
             _ => None,
         };
+        if let Some(pricing) = &self.pricing
+            && let Some(wire) = self.partial.wire
+            && let Some(cost) = calculate_cost_tiered(&usage, pricing, &self.partial.model, wire)
+        {
+            usage.cost = cost;
+        }
         self.partial.usage = usage;
     }
 
@@ -1099,7 +1216,11 @@ impl ResponsesMapper {
         if events.iter().any(Result::is_err) {
             self.saw_done = true;
         }
-        self.snapshot.record(&self.partial);
+        if let [Ok(AssistantStreamEvent::ToolCallDelta { partial, .. })] = events.as_slice() {
+            self.snapshot.record_partial(partial.clone());
+        } else {
+            self.snapshot.record(&self.partial);
+        }
         events
     }
 
@@ -1124,12 +1245,14 @@ impl ResponsesMapper {
         Self {
             snapshot: crate::stream::ProducerSnapshot::default(),
             partial: empty_assistant_message(provider, wire, model),
+            pricing: None,
             requested_service_tier: None,
             saw_done: false,
             defer_terminal: false,
             pending_terminal: None,
-            text_started: false,
+            started: false,
             text_content_index: None,
+            codex_text_slots: Vec::new(),
             tool_calls: Vec::new(),
             reasoning_slots: Vec::new(),
             grammar_input_properties: std::collections::HashMap::new(),
@@ -1147,13 +1270,12 @@ impl ResponsesMapper {
         if self.pending_terminal.is_some()
             && !matches!(
                 event,
-                ResponsesEvent::Completed { .. }
-                    | ResponsesEvent::Incomplete { .. }
-                    | ResponsesEvent::Error { .. }
+                ResponsesEvent::Completed { .. } | ResponsesEvent::Error { .. }
             )
         {
             return Vec::new();
         }
+        let codex = self.partial.wire == Some(WireApi::OpenAiCodexResponses);
         match event {
             ResponsesEvent::Created { model, id } => {
                 // Reported model is a separate fact from the requested
@@ -1164,11 +1286,17 @@ impl ResponsesMapper {
                 if let Some(id) = id {
                     self.partial.response_id = Some(id);
                 }
-                vec![Ok(AssistantStreamEvent::Start {
-                    partial: self.partial.clone(),
-                })]
+                self.take_start().map(Ok).into_iter().collect()
             }
             ResponsesEvent::OutputItemAdded { output_index, item } => {
+                if codex && item.item_type == "message" {
+                    return self
+                        .start_codex_text(output_index)
+                        .1
+                        .map(Ok)
+                        .into_iter()
+                        .collect();
+                }
                 if item.item_type == "reasoning" {
                     // Reasoning item (task 20.37): a thinking block whose
                     // signature (the serialized wire item) is finalized at
@@ -1203,12 +1331,15 @@ impl ResponsesMapper {
                         .get(&name)
                         .cloned()
                         .unwrap_or_else(|| "input".to_owned());
+                    let input = item.input.unwrap_or_default();
+                    let arguments = serde_json::json!({ &property: &input }).to_string();
                     let content_index = self.partial.content.len();
                     self.partial.content.push(AssistantContent::ToolCall {
                         tool_call: ToolCall {
                             id: id.clone(),
                             name: name.clone(),
-                            arguments: String::new(),
+                            arguments: arguments.clone(),
+                            namespace: None,
                             arguments_error: None,
                             signature: None,
                         },
@@ -1216,18 +1347,16 @@ impl ResponsesMapper {
                     self.tool_calls.push(ToolCallState {
                         output_index,
                         content_index,
+                        has_call_id: !id.is_empty(),
                         id,
                         item_id: item.id.clone().unwrap_or_default(),
                         name,
-                        arguments: String::new(),
+                        arguments,
+                        draft: Default::default(),
                         ended: false,
-                        custom_input: Some(CustomInputState {
-                            buffer: crate::constrained_sampling::GrammarInputBuffer::new(
-                                property.clone(),
-                                item.input.clone().unwrap_or_default(),
-                            ),
-                            property,
-                        }),
+                        custom_input: Some(GrammarInputBuffer::new(property, input)),
+                        decoded_draft: DraftText::default(),
+                        decoded_field: None,
                     });
                     events.push(Ok(AssistantStreamEvent::ToolCallStart {
                         content_index,
@@ -1240,11 +1369,10 @@ impl ResponsesMapper {
                 }
                 let mut events: Vec<Result<AssistantStreamEvent, ProviderError>> =
                     self.end_text().into_iter().map(Ok).collect();
-                let id = match (item.call_id, item.id) {
-                    (Some(call_id), _) if !call_id.is_empty() => call_id,
-                    (_, Some(id)) => id,
-                    _ => String::new(),
-                };
+                let item_id = item.id.clone().unwrap_or_default();
+                let call_id = item.call_id.filter(|call_id| !call_id.is_empty());
+                let has_call_id = call_id.is_some();
+                let id = call_id.unwrap_or_else(|| item_id.clone());
                 let name = item.name.unwrap_or_default();
                 let arguments = item.arguments.unwrap_or_default();
                 let content_index = self.partial.content.len();
@@ -1253,19 +1381,24 @@ impl ResponsesMapper {
                         id: id.clone(),
                         name: name.clone(),
                         arguments: arguments.clone(),
+                        namespace: None,
                         arguments_error: None,
                         signature: None,
                     },
                 });
                 self.tool_calls.push(ToolCallState {
                     output_index,
-                    item_id: String::new(),
+                    item_id,
                     content_index,
                     id,
+                    has_call_id,
                     name,
                     arguments,
+                    draft: Default::default(),
                     ended: false,
                     custom_input: None,
+                    decoded_draft: DraftText::default(),
+                    decoded_field: None,
                 });
                 events.push(Ok(AssistantStreamEvent::ToolCallStart {
                     content_index,
@@ -1276,27 +1409,26 @@ impl ResponsesMapper {
             ResponsesEvent::ContentPartAdded
             | ResponsesEvent::TextDone
             | ResponsesEvent::Ignore => Vec::new(),
-            ResponsesEvent::TextDelta { delta } => {
-                if delta.is_empty() {
-                    return Vec::new();
-                }
+            ResponsesEvent::TextDelta {
+                output_index,
+                delta,
+            } => {
                 let mut events = Vec::new();
-                let content_index = if self.text_started {
-                    self.text_content_index
-                        .unwrap_or_else(|| self.partial.content.len().saturating_sub(1))
-                } else {
-                    self.text_started = true;
-                    let index = self.partial.content.len();
-                    self.partial.content.push(AssistantContent::Text {
-                        text: String::new(),
-                        signature: None,
-                    });
-                    self.text_content_index = Some(index);
-                    events.push(Ok(AssistantStreamEvent::TextStart {
-                        content_index: index,
-                        partial: self.partial.clone(),
-                    }));
+                let content_index = if codex {
+                    // Older peers may send a text delta before the item is announced.
+                    let (index, start) = self.start_codex_text(output_index);
+                    events.extend(start.map(Ok));
                     index
+                } else if let Some(index) = self.text_content_index {
+                    index
+                } else {
+                    if delta.is_empty() {
+                        return events;
+                    }
+                    let (content_index, start) = self.start_text();
+                    self.text_content_index = Some(content_index);
+                    events.push(Ok(start));
+                    content_index
                 };
                 if let Some(AssistantContent::Text { text, .. }) =
                     self.partial.content.get_mut(content_index)
@@ -1310,6 +1442,16 @@ impl ResponsesMapper {
                 }));
                 events
             }
+            ResponsesEvent::CodexTextDone {
+                output_index,
+                id,
+                phase,
+                text,
+            } => self
+                .finish_codex_text(output_index, id, phase, text)
+                .into_iter()
+                .map(Ok)
+                .collect(),
             ResponsesEvent::FunctionCallDelta {
                 output_index,
                 delta,
@@ -1317,11 +1459,12 @@ impl ResponsesMapper {
                 if delta.is_empty() {
                     return Vec::new();
                 }
-                let Some(state) = self
-                    .tool_calls
-                    .iter_mut()
-                    .find(|state| state.output_index == output_index)
-                else {
+                let multiple = self.tool_calls.len() > 1;
+                let Some(state) = self.tool_calls.iter_mut().find(|state| {
+                    state.output_index == output_index
+                        && !state.ended
+                        && state.custom_input.is_none()
+                }) else {
                     return Vec::new();
                 };
                 state.arguments.push_str(&delta);
@@ -1331,11 +1474,51 @@ impl ResponsesMapper {
                 {
                     tool_call.arguments.push_str(&delta);
                 }
+                let partial = if multiple {
+                    if state.draft.len() + delta.len() == state.arguments.len() {
+                        state.draft.append(&delta);
+                    }
+                    self.tool_delta_partial()
+                } else {
+                    ToolCallDeltaPartial::from_append(
+                        &mut self.partial,
+                        content_index,
+                        &mut state.draft,
+                        &delta,
+                    )
+                };
                 vec![Ok(AssistantStreamEvent::ToolCallDelta {
                     content_index,
+                    partial,
                     delta,
-                    partial: self.partial.clone(),
                 })]
+            }
+            ResponsesEvent::FunctionCallArgumentsDone {
+                output_index,
+                arguments,
+            } => {
+                let Some(state) = self.tool_calls.iter_mut().find(|state| {
+                    state.output_index == output_index
+                        && !state.ended
+                        && state.custom_input.is_none()
+                }) else {
+                    return Vec::new();
+                };
+                if let Some(suffix) = arguments.strip_prefix(&state.arguments) {
+                    let delta = suffix.to_owned();
+                    return self.process_inner(ResponsesEvent::FunctionCallDelta {
+                        output_index,
+                        delta,
+                    });
+                }
+                state.arguments = arguments;
+                state.draft = Default::default();
+                if let Some(AssistantContent::ToolCall { tool_call }) =
+                    self.partial.content.get_mut(state.content_index)
+                {
+                    tool_call.arguments.clone_from(&state.arguments);
+                }
+                Vec::new()
             }
             ResponsesEvent::ReasoningSummaryTextDelta {
                 output_index,
@@ -1356,7 +1539,7 @@ impl ResponsesMapper {
             ResponsesEvent::CustomToolCallInputDelta {
                 output_index,
                 delta,
-            } => match self.append_custom_input_increment(output_index, &delta) {
+            } => match self.append_custom_input(output_index, &delta, false) {
                 Ok(Some(wrapped_delta)) => {
                     let Some(content_index) = self
                         .tool_calls
@@ -1369,7 +1552,7 @@ impl ResponsesMapper {
                     vec![Ok(AssistantStreamEvent::ToolCallDelta {
                         content_index,
                         delta: wrapped_delta,
-                        partial: self.partial.clone(),
+                        partial: self.tool_delta_partial(),
                     })]
                 }
                 Ok(None) => Vec::new(),
@@ -1391,7 +1574,7 @@ impl ResponsesMapper {
                     vec![Ok(AssistantStreamEvent::ToolCallDelta {
                         content_index,
                         delta: wrapped_delta,
-                        partial: self.partial.clone(),
+                        partial: self.tool_delta_partial(),
                     })]
                 }
                 Ok(None) => Vec::new(),
@@ -1405,14 +1588,18 @@ impl ResponsesMapper {
                         .map(Ok)
                         .collect();
                 }
+                if matches!(
+                    item.item_type.as_str(),
+                    "function_call" | "custom_tool_call"
+                ) && self.tool_calls.iter().any(|state| {
+                    state.output_index == output_index
+                        && (state.ended
+                            || state.custom_input.is_some()
+                                != (item.item_type == "custom_tool_call"))
+                }) {
+                    return Vec::new();
+                }
                 if item.item_type == "custom_tool_call" {
-                    if self
-                        .tool_calls
-                        .iter()
-                        .any(|state| state.output_index == output_index && state.ended)
-                    {
-                        return Vec::new();
-                    }
                     let mut events = if self
                         .tool_calls
                         .iter()
@@ -1431,7 +1618,7 @@ impl ResponsesMapper {
                             .iter()
                             .find(|state| state.output_index == output_index)
                             .and_then(|state| state.custom_input.as_ref())
-                            .map(|custom| custom.buffer.input().to_owned())
+                            .map(|custom| custom.input().to_owned())
                             .unwrap_or_default()
                     });
                     match self.append_custom_input(output_index, &input, true) {
@@ -1444,7 +1631,7 @@ impl ResponsesMapper {
                                 events.push(Ok(AssistantStreamEvent::ToolCallDelta {
                                     content_index: state.content_index,
                                     delta,
-                                    partial: self.partial.clone(),
+                                    partial: self.tool_delta_partial(),
                                 }));
                             }
                         }
@@ -1460,36 +1647,20 @@ impl ResponsesMapper {
                 if item.item_type != "function_call" {
                     return Vec::new();
                 }
+                let mut events = if self
+                    .tool_calls
+                    .iter()
+                    .all(|state| state.output_index != output_index)
+                {
+                    self.process_inner(ResponsesEvent::OutputItemAdded {
+                        output_index,
+                        item: item.clone(),
+                    })
+                } else {
+                    Vec::new()
+                };
                 self.update_tool_call(output_index, &item);
-                self.finish_tool_call(output_index)
-                    .into_iter()
-                    .map(Ok)
-                    .collect()
-            }
-            ResponsesEvent::Incomplete {
-                usage,
-                raw_stop_reason,
-            } => {
-                self.partial.raw_stop_reason = raw_stop_reason;
-                let mut events: Vec<Result<AssistantStreamEvent, ProviderError>> = self
-                    .end_text()
-                    .into_iter()
-                    .chain(self.end_thinking_all())
-                    .map(Ok)
-                    .collect();
-                if let Some(usage) = usage {
-                    self.record_usage(usage);
-                }
-                self.partial.stop_reason = StopReason::Length;
-                if self.defer_terminal {
-                    self.pending_terminal = Some(StopReason::Length);
-                    return events;
-                }
-                self.saw_done = true;
-                events.push(Ok(AssistantStreamEvent::Done {
-                    reason: StopReason::Length,
-                    message: self.partial.clone(),
-                }));
+                events.extend(self.finish_tool_call(output_index).map(Ok));
                 events
             }
             ResponsesEvent::Completed {
@@ -1502,41 +1673,56 @@ impl ResponsesMapper {
                 output,
             } => {
                 self.partial.raw_stop_reason = raw_stop_reason;
-                let mut events: Vec<Result<AssistantStreamEvent, ProviderError>> =
-                    self.end_text().into_iter().map(Ok).collect();
+                // On the Responses wire a failed terminal leaves open blocks
+                // in the partial. Codex retains its existing display tail.
+                let close_blocks = !matches!(completion, ResponseCompletion::Error(_)) || codex;
+                let mut events: Vec<Result<AssistantStreamEvent, ProviderError>> = Vec::new();
+                if close_blocks {
+                    events.extend(self.end_text().into_iter().map(Ok));
+                    for slot in std::mem::take(&mut self.codex_text_slots) {
+                        events.extend(self.text_end_at(slot.content_index).map(Ok));
+                    }
+                }
                 // Terminal-output backfill (task 20.37) before Done: patch
                 // reasoning signatures the per-item frames omitted.
                 self.backfill_reasoning_signatures(&output);
                 match completion {
                     ResponseCompletion::Stop => {
                         for (output_index, item) in output.iter().enumerate() {
-                            if item.item_type == "custom_tool_call" {
+                            if item.item_type == "custom_tool_call" && item.input.is_some() {
                                 events.extend(self.process_inner(ResponsesEvent::OutputItemDone {
                                     output_index,
                                     item: item.clone(),
                                 }));
-                            } else if item.item_type == "function_call" {
+                            } else if item.item_type == "function_call"
+                                && matches!(item.status.as_deref(), None | Some("completed"))
+                                && item
+                                    .arguments
+                                    .as_ref()
+                                    .is_some_and(|arguments| !arguments.is_empty())
+                                && self.tool_calls.iter().any(|state| {
+                                    !state.ended
+                                        && state.custom_input.is_none()
+                                        && state.output_index == output_index
+                                        && item.call_id.as_deref() == Some(state.id.as_str())
+                                        && item.id.as_deref() == Some(state.item_id.as_str())
+                                        && item.name.as_deref() == Some(state.name.as_str())
+                                })
+                            {
+                                // Some compatible servers provide the complete
+                                // final item only in the terminal output array.
                                 self.update_tool_call(output_index, item);
+                                events.extend(self.finish_tool_call(output_index).map(Ok));
                             }
                         }
                         if events.iter().any(Result::is_err) {
                             return events;
                         }
-                        let unfinished: Vec<usize> = self
-                            .tool_calls
-                            .iter()
-                            .filter(|state| !state.ended)
-                            .map(|state| state.output_index)
-                            .collect();
-                        for output_index in unfinished {
-                            if let Some(event) = self.finish_tool_call(output_index) {
-                                events.push(Ok(event));
-                            }
-                        }
                     }
-                    ResponseCompletion::Length | ResponseCompletion::Error(_) => {
+                    ResponseCompletion::Length | ResponseCompletion::Error(_) if close_blocks => {
                         events.extend(self.end_thinking_all().into_iter().map(Ok));
                     }
+                    _ => {}
                 }
                 if let Some(model) = model {
                     self.partial.response_model = Some(model);
@@ -1546,6 +1732,17 @@ impl ResponsesMapper {
                 }
                 if let Some(usage) = usage {
                     self.record_usage(usage);
+                }
+                if matches!(completion, ResponseCompletion::Stop)
+                    && self.tool_calls.iter().any(|state| !state.ended)
+                {
+                    self.saw_done = true;
+                    events.push(Err(self.failure(ProviderError::StreamError(
+                        ProviderErrorSummary::attested_static(
+                            "Responses completed with an unfinished tool call",
+                        ),
+                    ))));
+                    return events;
                 }
                 if let Some(end_turn) = end_turn {
                     self.partial.diagnostics.push(AssistantDiagnostic {
@@ -1563,8 +1760,26 @@ impl ResponsesMapper {
                         StopReason::ToolUse
                     }
                     ResponseCompletion::Stop => StopReason::Stop,
-                    ResponseCompletion::Length => StopReason::Length,
+                    ResponseCompletion::Length => {
+                        // A truncated call is still part of the next request's
+                        // history. Keep both wire IDs without closing the block
+                        // or treating its argument prefix as final.
+                        for state in self.tool_calls.iter().filter(|state| !state.ended) {
+                            if let Some(AssistantContent::ToolCall { tool_call }) =
+                                self.partial.content.get_mut(state.content_index)
+                            {
+                                let prefix = if state.custom_input.is_some() {
+                                    "ctc_"
+                                } else {
+                                    "fc_"
+                                };
+                                tool_call.id = dual_packed_id(&state.id, &state.item_id, prefix);
+                            }
+                        }
+                        StopReason::Length
+                    }
                     ResponseCompletion::Error(summary) => {
+                        self.saw_done = true;
                         events.push(Err(self.failure(ProviderError::StreamError(
                             ProviderErrorSummary::attested_static(summary),
                         ))));
@@ -1593,22 +1808,83 @@ impl ResponsesMapper {
         }
     }
 
-    fn end_text(&mut self) -> Vec<AssistantStreamEvent> {
-        if !self.text_started {
-            return Vec::new();
+    fn start_text(&mut self) -> (usize, AssistantStreamEvent) {
+        let content_index = self.partial.content.len();
+        self.partial.content.push(AssistantContent::Text {
+            text: String::new(),
+            signature: None,
+        });
+        (
+            content_index,
+            AssistantStreamEvent::TextStart {
+                content_index,
+                partial: self.partial.clone(),
+            },
+        )
+    }
+
+    fn start_codex_text(&mut self, output_index: usize) -> (usize, Option<AssistantStreamEvent>) {
+        if let Some(slot) = self
+            .codex_text_slots
+            .iter()
+            .find(|slot| slot.output_index == output_index)
+        {
+            return (slot.content_index, None);
         }
-        self.text_started = false;
-        let content_index = self
-            .text_content_index
+        let (content_index, start) = self.start_text();
+        self.codex_text_slots.push(CodexTextSlot {
+            output_index,
+            content_index,
+        });
+        (content_index, Some(start))
+    }
+
+    fn finish_codex_text(
+        &mut self,
+        output_index: usize,
+        id: Option<String>,
+        phase: Option<String>,
+        finalized_text: Option<String>,
+    ) -> Vec<AssistantStreamEvent> {
+        let (content_index, start) = self.start_codex_text(output_index);
+        self.codex_text_slots
+            .retain(|slot| slot.output_index != output_index);
+        if let Some(AssistantContent::Text { text, signature }) =
+            self.partial.content.get_mut(content_index)
+        {
+            if let Some(finalized) = finalized_text {
+                *text = finalized;
+            }
+            *signature = id.map(|id| {
+                let mut value = serde_json::json!({"v":1,"id":id});
+                if let Some(phase) = phase {
+                    value["phase"] = serde_json::json!(phase);
+                }
+                value.to_string()
+            });
+        }
+        start
+            .into_iter()
+            .chain(self.text_end_at(content_index))
+            .collect()
+    }
+
+    fn end_text(&mut self) -> Vec<AssistantStreamEvent> {
+        self.text_content_index
             .take()
-            .unwrap_or_else(|| self.partial.content.len().saturating_sub(1));
+            .and_then(|index| self.text_end_at(index))
+            .into_iter()
+            .collect()
+    }
+
+    fn text_end_at(&self, content_index: usize) -> Option<AssistantStreamEvent> {
         match self.partial.content.get(content_index) {
-            Some(AssistantContent::Text { text, .. }) => vec![AssistantStreamEvent::TextEnd {
+            Some(AssistantContent::Text { text, .. }) => Some(AssistantStreamEvent::TextEnd {
                 content_index,
                 content: text.clone(),
                 partial: self.partial.clone(),
-            }],
-            _ => Vec::new(),
+            }),
+            _ => None,
         }
     }
 
@@ -1741,6 +2017,7 @@ impl ResponsesMapper {
             return None;
         }
         state.ended = true;
+        state.draft = Default::default();
         let content_index = state.content_index;
         // Grammar custom calls (task 20.11): the authoritative arguments are
         // the raw input under its property (already maintained per delta);
@@ -1754,6 +2031,7 @@ impl ResponsesMapper {
                 id: dual_packed_id(&id, &item_id, "ctc_"),
                 name,
                 arguments: arguments.clone(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             };
@@ -1796,6 +2074,7 @@ impl ResponsesMapper {
             id: packed_id,
             name: state.name.clone(),
             arguments: arguments.clone(),
+            namespace: None,
             arguments_error,
             signature: None,
         };
@@ -1815,32 +2094,33 @@ impl ResponsesMapper {
         })
     }
 
-    /// Accumulate the wire's incremental input before updating the wrapping
-    /// buffer, whose input contract is the complete value observed so far.
-    fn append_custom_input_increment(
-        &mut self,
-        output_index: usize,
-        delta: &str,
-    ) -> Result<Option<String>, ProviderError> {
-        let Some(custom) = self
-            .tool_calls
-            .iter()
-            .find(|state| state.output_index == output_index)
-            .and_then(|state| state.custom_input.as_ref())
-        else {
-            return Ok(None);
-        };
-        let next_input = format!("{}{delta}", custom.buffer.input());
-        self.append_custom_input(output_index, &next_input, false)
+    fn tool_delta_partial(&mut self) -> ToolCallDeltaPartial {
+        let drafts = self.tool_calls.iter_mut().map(|state| {
+            let suffix = if state
+                .custom_input
+                .as_ref()
+                .is_some_and(|input| !input.is_closed())
+            {
+                GRAMMAR_INPUT_END
+            } else {
+                ""
+            };
+            (
+                state.content_index,
+                &mut state.draft,
+                suffix,
+                state.decoded_field.clone(),
+            )
+        });
+        ToolCallDeltaPartial::from_drafts(&mut self.partial, drafts)
     }
 
-    /// Append one raw grammar-input increment (task 20.11): the buffer
-    /// enforces monotonic growth and single close; violations are typed
-    /// stream failures that preserve the delivered partial.
+    /// A delta carries a raw fragment. A close supplies the complete value
+    /// and must agree with the input already released to observers.
     fn append_custom_input(
         &mut self,
         output_index: usize,
-        next_input: &str,
+        input: &str,
         close: bool,
     ) -> Result<Option<String>, ProviderError> {
         let Some(state) = self
@@ -1853,25 +2133,51 @@ impl ResponsesMapper {
         let Some(custom) = state.custom_input.as_mut() else {
             return Ok(None);
         };
-        let wrapped = crate::constrained_sampling::append_grammar_tool_input_delta(
-            &mut custom.buffer,
-            next_input,
-            close,
-        )
+        let started = custom.is_started();
+        let wrapped = if close {
+            append_grammar_tool_input_delta(custom, input, true)
+        } else {
+            custom.append_fragment(input, false)
+        }
         .map_err(|error| {
             ProviderError::StreamError(ProviderErrorSummary::sanitized(error.detail()))
         })?;
-        // The authoritative arguments stay the raw input under its
-        // property; the wrapped text is the streaming view.
-        if let Ok(arguments) = serde_json::to_string(&serde_json::json!({
-            &custom.property: custom.buffer.input(),
-        })) {
-            state.arguments = arguments;
-            if let Some(AssistantContent::ToolCall { tool_call }) =
-                self.partial.content.get_mut(state.content_index)
-            {
-                tool_call.arguments = state.arguments.clone();
+        let Some(delta) = &wrapped else {
+            return Ok(None);
+        };
+        // The wrapper and decoded text come from the same monotonic update.
+        // Keep both event-time prefixes so a transform can use either view.
+        let decoded = &mut state.decoded_draft;
+        decoded.append(&custom.input()[decoded.len()..]);
+        state.decoded_field = Some(Arc::new(DecodedStringField {
+            key: custom.input_property().to_owned(),
+            value: decoded.prefix(),
+        }));
+        let AssistantContent::ToolCall { tool_call } =
+            &mut self.partial.content[state.content_index]
+        else {
+            unreachable!("custom input belongs to a tool block");
+        };
+        // Keep materialized snapshots valid JSON, including during an open
+        // input. The shared draft stores the append-only part of that JSON.
+        for arguments in [&mut state.arguments, &mut tool_call.arguments] {
+            if started {
+                arguments.truncate(arguments.len() - GRAMMAR_INPUT_END.len());
+            } else {
+                arguments.clear();
             }
+            arguments.push_str(delta);
+            if !close {
+                arguments.push_str(GRAMMAR_INPUT_END);
+            }
+        }
+        if started
+            && state.draft.len() + delta.len()
+                == state.arguments.len() - if close { 0 } else { GRAMMAR_INPUT_END.len() }
+        {
+            state.draft.append(delta);
+        } else {
+            state.draft = Default::default();
         }
         Ok(wrapped)
     }
@@ -1884,27 +2190,40 @@ impl ResponsesMapper {
         else {
             return;
         };
-        if let Some(call_id) = item.call_id.as_ref()
+        // A function call's populated identity belongs to its indexed start
+        // frame. Closing frames can supply previously absent fields.
+        let grammar = state.custom_input.is_some();
+        if (grammar || !state.has_call_id)
+            && let Some(call_id) = item.call_id.as_ref()
             && !call_id.is_empty()
         {
             state.id = call_id.clone();
+            state.has_call_id = true;
         } else if let Some(id) = item.id.as_ref()
             && state.id.is_empty()
         {
             state.id = id.clone();
         }
-        if let Some(item_id) = item.id.as_ref()
+        if (grammar || state.item_id.is_empty())
+            && let Some(item_id) = item.id.as_ref()
             && !item_id.is_empty()
         {
             state.item_id = item_id.clone();
         }
-        if let Some(name) = item.name.as_ref()
+        if (grammar || state.name.is_empty())
+            && let Some(name) = item.name.as_ref()
             && !name.is_empty()
         {
             state.name = name.clone();
         }
-        if let Some(arguments) = item.arguments.as_ref() {
+        if !grammar
+            && let Some(arguments) = item
+                .arguments
+                .as_ref()
+                .filter(|arguments| !arguments.is_empty())
+        {
             state.arguments = arguments.clone();
+            state.draft = Default::default();
         }
         if let Some(AssistantContent::ToolCall { tool_call }) =
             self.partial.content.get_mut(state.content_index)
@@ -1976,6 +2295,82 @@ fn split_packed_call_id(id: &str) -> (&str, Option<&str>) {
     }
 }
 
+fn image_input(
+    source: &crate::message::ImageSource,
+    media_type: &crate::message::MediaType,
+    explicit_auto_detail: bool,
+) -> serde_json::Value {
+    let image_url = match source {
+        crate::message::ImageSource::Url { url } => url.clone(),
+        crate::message::ImageSource::Base64 { data } => {
+            format!("data:{};base64,{data}", media_type.as_str())
+        }
+        crate::message::ImageSource::Bytes { data } => {
+            use base64::Engine;
+            format!(
+                "data:{};base64,{}",
+                media_type.as_str(),
+                base64::engine::general_purpose::STANDARD.encode(data)
+            )
+        }
+    };
+    let mut item = serde_json::json!({"type":"input_image","image_url":image_url});
+    if explicit_auto_detail {
+        item["detail"] = serde_json::json!("auto");
+    }
+    item
+}
+
+fn tool_output(
+    result: &crate::message::ToolResultMessage,
+    supports_images: bool,
+) -> serde_json::Value {
+    let text = result
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            OutputContent::Text { text } => Some(text.as_str()),
+            OutputContent::Image { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let has_text = !crate::schema::ecma_number::js_trim(&text).is_empty();
+    let has_images = result
+        .content
+        .iter()
+        .any(|content| matches!(content, OutputContent::Image { .. }));
+    if supports_images && has_images {
+        let mut items = Vec::new();
+        if result.is_error || has_text {
+            let text = if result.is_error {
+                format!("{TOOL_ERROR_MARKER}{text}")
+            } else {
+                text
+            };
+            items.push(serde_json::json!({"type":"input_text", "text":text}));
+        }
+        items.extend(result.content.iter().filter_map(|content| match content {
+            OutputContent::Image { source, media_type } => {
+                Some(image_input(source, media_type, true))
+            }
+            OutputContent::Text { .. } => None,
+        }));
+        return serde_json::Value::Array(items);
+    }
+    let content = if has_text {
+        text
+    } else if has_images {
+        "(see attached image)".to_owned()
+    } else {
+        "(no tool output)".to_owned()
+    };
+    if result.is_error {
+        serde_json::Value::String(format!("{TOOL_ERROR_MARKER}{content}"))
+    } else {
+        serde_json::Value::String(content)
+    }
+}
+
 /// Convert the replay-projected messages to standard Responses input items.
 ///
 /// `configuration_update_effort` (task 20.37): when set, one
@@ -2011,13 +2406,27 @@ pub(crate) fn convert_projected_messages(
     instruction_role: &str,
 ) -> Result<Vec<serde_json::Value>, ProviderError> {
     let mut input = Vec::new();
+    let codex = route.wire == WireApi::OpenAiCodexResponses;
+    let copilot_vision = route.provider == "github-copilot"
+        && route.wire == crate::WireApi::OpenAiResponses
+        && route.supports_images;
+    let has_head = crate::transcript::get_initial_system_message(messages).is_some();
+    let in_place_changes = source.supports_mid_convo_system_messages.unwrap_or(false)
+        && source.supports_additional_tools.unwrap_or(false);
+    let mut declared_inline = false;
+    let mut unavailable_tools = Vec::new();
+    // For Codex text IDs the initial system message and omitted history
+    // turns do not consume an index. Each assistant message counts once.
+    let mut history_index = 0;
     let configuration_item = |effort: &str| {
         serde_json::json!({
             "type": "configuration_update",
             "reasoning": {"effort": effort},
         })
     };
-    for (message_index, message) in messages.iter().enumerate() {
+    for (index, message) in messages.iter().enumerate() {
+        let is_head = index == 0 && has_head;
+        let message_index = index.saturating_sub(usize::from(has_head));
         match message {
             crate::message::Message::User(user) => {
                 let content: Vec<serde_json::Value> = user
@@ -2028,25 +2437,15 @@ pub(crate) fn convert_projected_messages(
                             serde_json::json!({"type":"input_text","text":text})
                         }
                         crate::message::InputContent::Image { source, media_type } => {
-                            let image_url = match source {
-                                crate::message::ImageSource::Url { url } => url.clone(),
-                                crate::message::ImageSource::Base64 { data } => {
-                                    format!("data:{};base64,{data}", media_type.as_str())
-                                }
-                                crate::message::ImageSource::Bytes { data } => {
-                                    use base64::Engine;
-                                    format!(
-                                        "data:{};base64,{}",
-                                        media_type.as_str(),
-                                        base64::engine::general_purpose::STANDARD.encode(data)
-                                    )
-                                }
-                            };
-                            serde_json::json!({"type":"input_image","image_url":image_url})
+                            image_input(source, media_type, copilot_vision)
                         }
                     })
                     .collect();
-                if content.len() == 1
+                if codex && content.is_empty() {
+                    continue;
+                }
+                if !codex
+                    && content.len() == 1
                     && let Some(text) = content[0].get("text")
                 {
                     input.push(serde_json::json!({"role":"user","content":text}));
@@ -2061,6 +2460,8 @@ pub(crate) fn convert_projected_messages(
                 // 20.34 encrypted-reasoning parity, not as fabricated
                 // visible items.
                 let same = crate::replay::same_identity(assistant, route);
+                let before_assistant = input.len();
+                let mut text_index = 0;
                 // Mid-conversation effort stamp (task 20.37): re-emit the
                 // level this earlier turn ran under, before its items.
                 if configuration_update_effort.is_some()
@@ -2071,13 +2472,26 @@ pub(crate) fn convert_projected_messages(
                 }
                 for content in &assistant.content {
                     match content {
-                        AssistantContent::Text { text: part, .. } => {
-                            input.push(serde_json::json!({
+                        AssistantContent::Text {
+                            text: part,
+                            signature,
+                        } => {
+                            let mut item = serde_json::json!({
                                 "type":"message",
                                 "role":"assistant",
                                 "content":[{"type":"output_text","text":part,"annotations":[]}],
                                 "status":"completed",
-                            }));
+                            });
+                            if codex {
+                                apply_codex_text_signature(
+                                    &mut item,
+                                    signature.as_deref().filter(|_| same),
+                                    history_index,
+                                    text_index,
+                                );
+                                text_index += 1;
+                            }
+                            input.push(item);
                         }
                         AssistantContent::ToolCall { tool_call } => {
                             let (call_id, item_id) = split_packed_call_id(&tool_call.id);
@@ -2100,9 +2514,16 @@ pub(crate) fn convert_projected_messages(
                                     "call_id":call_id,
                                     "name":tool_call.name,
                                     "input":raw_input,
+                                    "status":"completed",
                                 });
-                                if same && let Some(item_id) = item_id {
+                                if same
+                                    && let Some(item_id) =
+                                        item_id.filter(|id| id.starts_with("ctc_"))
+                                {
                                     custom["id"] = serde_json::json!(item_id);
+                                }
+                                if same && let Some(namespace) = &tool_call.namespace {
+                                    custom["namespace"] = serde_json::json!(namespace);
                                 }
                                 input.push(custom);
                                 continue;
@@ -2117,9 +2538,15 @@ pub(crate) fn convert_projected_messages(
                                 "call_id":call_id,
                                 "name":tool_call.name,
                                 "arguments":tool_call.arguments,
+                                "status":"completed",
                             });
-                            if same && let Some(item_id) = item_id {
+                            if same
+                                && let Some(item_id) = item_id.filter(|id| id.starts_with("fc_"))
+                            {
                                 call["id"] = serde_json::json!(item_id);
+                            }
+                            if same && let Some(namespace) = &tool_call.namespace {
+                                call["namespace"] = serde_json::json!(namespace);
                             }
                             input.push(call);
                         }
@@ -2140,11 +2567,20 @@ pub(crate) fn convert_projected_messages(
                         AssistantContent::RedactedThinking { .. } => {}
                     }
                 }
+                if input.len() == before_assistant {
+                    continue;
+                }
             }
             crate::message::Message::System(system) => {
+                unavailable_tools.retain(|name| {
+                    !system
+                        .tools_added
+                        .iter()
+                        .any(|tool| tool.name.as_str() == *name)
+                });
                 if !system.tools_added.is_empty()
-                    && (source.supports_additional_tools.unwrap_or(false)
-                        || source.supports_tool_search.unwrap_or(false))
+                    && (in_place_changes
+                        || (!is_head && source.supports_tool_search.unwrap_or(false)))
                 {
                     let strict = source.supports_strict_mode.unwrap_or(matches!(
                         route.wire,
@@ -2163,7 +2599,23 @@ pub(crate) fn convert_projected_messages(
                         },
                     )?
                     .tools;
-                    if source.supports_additional_tools.unwrap_or(false) {
+                    if in_place_changes {
+                        if declared_inline {
+                            let mut notice = String::from(concat!(
+                                "This is an incremental tools update. Previously declared tools remain available ",
+                                "unless explicitly marked unavailable. A tool declared again here is available ",
+                                "again, and its latest definition replaces the earlier one."
+                            ));
+                            if !unavailable_tools.is_empty() {
+                                notice.push_str("\nStill unavailable: ");
+                                notice.push_str(&unavailable_tools.join(", "));
+                                notice.push('.');
+                            }
+                            input.push(
+                                serde_json::json!({"role":instruction_role,"content":notice}),
+                            );
+                        }
+                        declared_inline = true;
                         input.push(serde_json::json!({"type":"additional_tools","role":"developer","tools":tools}));
                     } else {
                         let names: Vec<_> = system
@@ -2185,27 +2637,44 @@ pub(crate) fn convert_projected_messages(
                         input.push(serde_json::json!({"type":"tool_search_output","call_id":call_id,"execution":"client","status":"completed","tools":tools}));
                     }
                 }
-                let text = crate::transcript::render_system_message_update(system);
+                let mut text = if is_head {
+                    crate::transcript::system_message_text(system)
+                } else {
+                    crate::transcript::render_system_message_update(system)
+                };
+                if in_place_changes {
+                    let removed: Vec<_> = system
+                        .tools_removed
+                        .iter()
+                        .filter(|tool| {
+                            system
+                                .tools_added
+                                .iter()
+                                .all(|added| added.name != tool.name)
+                        })
+                        .map(|tool| tool.name.as_str())
+                        .collect();
+                    if !removed.is_empty() {
+                        if !text.is_empty() {
+                            text.push_str("\n\n");
+                        }
+                        text.push_str(
+                            "The following tools are no longer available. Do not call them:",
+                        );
+                        for name in removed {
+                            text.push_str("\n- ");
+                            text.push_str(name);
+                            if !unavailable_tools.contains(&name) {
+                                unavailable_tools.push(name);
+                            }
+                        }
+                    }
+                }
                 if !text.is_empty() {
                     input.push(serde_json::json!({"role":instruction_role,"content":text}));
                 }
             }
             crate::message::Message::ToolResult(result) => {
-                let content: String = result
-                    .content
-                    .iter()
-                    .map(|content| match content {
-                        OutputContent::Text { text } => text.clone(),
-                        OutputContent::Image { media_type, .. } => {
-                            format!("[image: {}]", media_type.as_str())
-                        }
-                    })
-                    .collect();
-                let output = if result.is_error {
-                    format!("{TOOL_ERROR_MARKER}{content}")
-                } else {
-                    content
-                };
                 let (call_id, _item_id) = split_packed_call_id(&result.tool_call_id);
                 let item_type = if grammar_input_properties.contains_key(&result.tool_name) {
                     "custom_tool_call_output"
@@ -2215,9 +2684,12 @@ pub(crate) fn convert_projected_messages(
                 input.push(serde_json::json!({
                     "type":item_type,
                     "call_id":call_id,
-                    "output":output,
+                    "output":tool_output(result, route.supports_images),
                 }));
             }
+        }
+        if !is_head {
+            history_index += 1;
         }
     }
     if let Some(effort) = configuration_update_effort {
@@ -2254,6 +2726,175 @@ pub(crate) fn drain_sse_frames(buffer: &mut String) -> Vec<SseFrame> {
 #[cfg(test)]
 mod tests {
     use super::{ParsedEvent, ResponsesEvent, ResponsesMapper, WireApi, drain_sse_frames};
+
+    #[test]
+    fn interleaved_grammar_views_keep_their_event_time_valid_json() {
+        use crate::message::AssistantContent;
+        use crate::stream::{AssistantStreamEvent, ToolCallArgumentMapper};
+        use serde_json::{Value, json};
+
+        let mut mapper = ResponsesMapper::new("azure", WireApi::AzureOpenAiResponses, "fixture");
+        mapper.set_grammar_tools([("grammar".into(), "source".into())].into());
+        let mut process = |data| {
+            let ParsedEvent::Valid(event) = mapper.decode_json(data) else {
+                panic!("invalid fixture frame");
+            };
+            mapper.process(event).into_iter().next().unwrap().unwrap()
+        };
+        let start = process(
+            r#"{"type":"response.output_item.added","output_index":1,"item":{"type":"custom_tool_call","id":"ctc_2","name":"grammar","call_id":"call_2","input":"initial"}}"#,
+        );
+        process(
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","name":"normal","call_id":"call_1"}}"#,
+        );
+        let early = process(
+            r#"{"type":"response.custom_tool_call_input.delta","output_index":1,"delta":"\n☺\\"}"#,
+        );
+        let sibling = process(
+            r#"{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"n\":1}"}"#,
+        );
+        let close = process(
+            r#"{"type":"response.custom_tool_call_input.done","output_index":1,"input":"initial\n☺\\\"tail"}"#,
+        );
+        let end = process(
+            r#"{"type":"response.output_item.done","output_index":1,"item":{"type":"custom_tool_call","id":"ctc_2","name":"grammar","call_id":"call_2","input":"initial\n☺\\\"tail","arguments":"x"}}"#,
+        );
+
+        let grammar_args = |message: &crate::message::AssistantMessage| {
+            let AssistantContent::ToolCall { tool_call } = &message.content[0] else {
+                panic!("expected grammar block");
+            };
+            serde_json::from_str::<Value>(&tool_call.arguments).unwrap()
+        };
+        let mut transform = ToolCallArgumentMapper::new(|arguments: &str| {
+            assert!(
+                !arguments.starts_with(r#"{"source":"#),
+                "decoded grammar path"
+            );
+            arguments.to_owned()
+        })
+        .with_string_field_transform(|key, text, _| {
+            assert_eq!(key, "source");
+            text.ends_with("tail").then(|| "[MASKED]".to_owned())
+        });
+        let AssistantStreamEvent::ToolCallStart { partial, .. } = start else {
+            panic!()
+        };
+        assert_eq!(grammar_args(&partial), json!({"source": "initial"}));
+        for event in [early, sibling] {
+            let AssistantStreamEvent::ToolCallDelta { partial, .. } = event else {
+                panic!()
+            };
+            assert_eq!(grammar_args(&partial), json!({"source": "initial\n☺\\"}));
+            assert_eq!(
+                grammar_args(&transform.map(&partial)),
+                grammar_args(&partial)
+            );
+        }
+        let AssistantStreamEvent::ToolCallDelta { partial, .. } = close else {
+            panic!()
+        };
+        assert_eq!(
+            grammar_args(&partial),
+            json!({"source": "initial\n☺\\\"tail"})
+        );
+        assert_eq!(
+            grammar_args(&transform.map(&partial)),
+            json!({"source": "[MASKED]"})
+        );
+        let AssistantStreamEvent::ToolCallEnd {
+            partial, tool_call, ..
+        } = end
+        else {
+            panic!()
+        };
+        let expected = json!({"source": "initial\n☺\\\"tail"});
+        assert_eq!(grammar_args(&partial), expected);
+        assert_eq!(
+            serde_json::from_str::<Value>(&tool_call.arguments).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn late_tool_frames_leave_final_arguments_and_retained_preview_unchanged() {
+        use crate::message::{AssistantContent, ToolDef};
+        use crate::stream::AssistantStreamEvent;
+
+        let mut mapper = ResponsesMapper::new("openai", WireApi::OpenAiResponses, "gpt-5.4");
+        mapper.set_strict_tools(vec![ToolDef {
+            name: "tool".into(),
+            description: String::new(),
+            input_schema: serde_json::json!({"type":"object","properties":{"x":{"type":"number"}}}),
+            constrained_sampling: None,
+        }]);
+        let mut process = |data| {
+            let ParsedEvent::Valid(event) = mapper.decode_json(data) else {
+                panic!("invalid Responses fixture");
+            };
+            mapper.process(event)
+        };
+        process(
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"tool"}}"#,
+        );
+        let early = process(
+            r#"{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"x\":1e0}"}"#,
+        );
+        let end = process(
+            r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"tool"}}"#,
+        );
+        let [
+            Ok(AssistantStreamEvent::ToolCallEnd {
+                tool_call,
+                partial: finalized,
+                ..
+            }),
+        ] = end.as_slice()
+        else {
+            panic!("missing finalized tool call");
+        };
+        assert_eq!(tool_call.arguments, r#"{"x":1.0}"#);
+        let late = process(
+            r#"{"type":"response.function_call_arguments.delta","output_index":0,"delta":" "}"#,
+        );
+        assert!(late.is_empty());
+        assert!(process(
+            r#"{"type":"response.function_call_arguments.done","output_index":0,"arguments":"{}"}"#,
+        ).is_empty());
+        let [Ok(AssistantStreamEvent::ToolCallDelta { partial, .. })] = early.as_slice() else {
+            panic!("missing tool argument delta");
+        };
+        let AssistantContent::ToolCall { tool_call } = &partial.content[0] else {
+            panic!("missing partial tool arguments");
+        };
+        assert_eq!(tool_call.arguments, r#"{"x":1e0}"#);
+        assert_eq!(mapper.partial.content, finalized.content);
+    }
+
+    #[test]
+    fn end_of_another_tool_kind_leaves_the_original_slot_open() {
+        let mut mapper = ResponsesMapper::new("openai", WireApi::OpenAiResponses, "gpt-5.4");
+        let mut process = |data| {
+            let ParsedEvent::Valid(event) = mapper.decode_json(data) else {
+                panic!("invalid Responses fixture");
+            };
+            mapper.process(event)
+        };
+        process(
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"tool"}}"#,
+        );
+        process(
+            r#"{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"x\":1}"}"#,
+        );
+        assert!(process(
+            r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"custom_tool_call","id":"ctc_wrong","call_id":"other","name":"wrong","input":"unrelated"}}"#,
+        ).is_empty());
+        assert!(matches!(
+            process(r#"{"type":"response.completed","response":{"status":"completed"}}"#)
+                .as_slice(),
+            [Err(_)]
+        ));
+    }
 
     #[test]
     fn codex_terminal_normalization_is_wire_scoped_and_requires_a_response() {

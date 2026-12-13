@@ -146,6 +146,17 @@ async fn repeated_finish_usage_is_deferred_until_eof() {
     let mut cases = Vec::new();
     for route in ["simple", "direct"] {
         let (events, raw, requests) = run_route(route, &body).await;
+        assert!(matches!(
+            events.first(),
+            Some(Ok(AssistantStreamEvent::Start { .. }))
+        ));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(AssistantStreamEvent::Start { .. })))
+                .count(),
+            1
+        );
         let done = events
             .iter()
             .find_map(|event| match event {

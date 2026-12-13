@@ -1,7 +1,9 @@
 //! Offline external consumer of the packaged public Schema seam. Frozen
 //! observations remain intact; the current data-profile overlay is explicit.
 
-use opi_ai::schema::{SchemaError, ToolArgumentOutcome, compile, validate_tool_arguments};
+use opi_ai::schema::{
+    SchemaError, ToolArgumentOutcome, compile, compile_with_formats, validate_tool_arguments,
+};
 use serde_json::{Value, json};
 
 fn check(schema: Value, value: Value, expected: bool) -> bool {
@@ -24,7 +26,7 @@ fn main() {
     // Exercise the public SDK for all 43 original leaf cases, rather than only
     // proving that its leaf dependencies work in isolation.
     let string_schema = compile(json!({"type":"string"})).unwrap();
-    let url_schema = compile(json!({"type":"string", "format":"url"})).unwrap();
+    let url_schema = compile_with_formats(json!({"type":"string", "format":"url"}), true).unwrap();
     let cases = frozen["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 43);
     assert_eq!(expected.len(), cases.len());
@@ -122,7 +124,7 @@ fn main() {
         &mut checks,
         "no-progress",
         matches!(
-            compile(json!({"$id":"a/", "$ref":"#"})),
+            compile(json!({"$id":"a/", "$ref":"#"})).and_then(|compiled| compiled.check(&json!(1))),
             Err(SchemaError::NoProgress)
         ),
     );
@@ -169,8 +171,7 @@ fn main() {
         ("percent-to-ace", percent_id, ace_id),
     ] {
         let schema =
-            compile(json!({"$ref":reference, "metadata":{"leaf":{"$id":target,"const":3}}}))
-                .unwrap();
+            compile(json!({"$ref":reference, "$defs":{"leaf":{"$id":target,"const":3}}})).unwrap();
         record(
             &mut checks,
             label,
@@ -202,11 +203,9 @@ fn main() {
         record(
             &mut checks,
             format,
-            check(
-                json!({"type":"string", "format":format}),
-                json!(value),
-                true,
-            ),
+            compile_with_formats(json!({"type":"string", "format":format}), true)
+                .and_then(|compiled| compiled.check(&json!(value)))
+                == Ok(true),
         );
     }
 

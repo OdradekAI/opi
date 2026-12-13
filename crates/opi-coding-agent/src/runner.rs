@@ -3,14 +3,13 @@
 //! Takes a single prompt, runs it through the agent, captures assistant text
 //! for stdout, diagnostics for stderr, and returns an exit code.
 
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use opi_agent::event::AgentEvent;
 use opi_agent::hooks::{
     AfterToolCallContext, AfterToolCallResult, AgentHooks, BeforeToolCallContext,
-    BeforeToolCallResult, PrepareNextTurnContext, ShouldStopAfterTurnContext,
+    BeforeToolCallResult, PrepareNextTurnContext,
 };
 use opi_agent::loop_types::AgentError;
 use opi_agent::message::AgentMessage;
@@ -19,16 +18,18 @@ use opi_agent::{Diagnostic, RedactionMode, redact_text};
 use opi_ai::message::InputContent;
 use opi_ai::message::Message;
 use opi_ai::provider::Provider;
-use opi_ai::stream::{AssistantStreamEvent, CumulativeUsage};
+use opi_ai::stream::{AssistantStreamEvent, CumulativeUsage, StopReason};
 
 use crate::config::OpiConfig;
 use crate::harness::{CodingHarness, ProviderAuthFailure, ResumeInfo, provider_auth_failure};
 use crate::policy::{RunMode, ToolPolicyError, ToolRuntimeConfig, ToolSelection, is_mutating_tool};
+use crate::product_events::{EventProjection, OutputEventSubscription, ProjectedEvent};
 use crate::project_trust::TrustDecision;
 use crate::runtime_packages::RuntimePackageStartup;
 
 mod json_output;
 use json_output::JsonOutput;
+pub use json_output::JsonOutputWriter;
 
 enum JsonInput<'a> {
     Text(&'a str),
@@ -36,7 +37,7 @@ enum JsonInput<'a> {
 }
 
 /// NDJSON output schema version.
-pub const NDJSON_SCHEMA_VERSION: u32 = 2;
+pub const NDJSON_SCHEMA_VERSION: u32 = 3;
 
 // ---------------------------------------------------------------------------
 // Exit codes (S10)
@@ -77,38 +78,40 @@ pub struct NonInteractiveRunner {
     observed_usage: Arc<Mutex<CumulativeUsage>>,
 }
 
-/// Serialize a session event for NDJSON, applying compact-mode stripping to
-/// text, thinking and tool-call delta MessageUpdate lines. Other lines pass
-/// through unchanged, including complete block-end and terminal messages.
-fn compact_ndjson_line(session_event: &AgentSessionEvent) -> Option<String> {
-    let mut value = serde_json::to_value(session_event).ok()?;
-    let inner = value.get("event")?;
-    let is_compact_target = value.get("type").and_then(|v| v.as_str()) == Some("Agent")
-        && inner.get("type").and_then(|v| v.as_str()) == Some("MessageUpdate")
-        && matches!(
-            inner
-                .get("assistant_event")
-                .and_then(|a| a.get("type"))
-                .and_then(|v| v.as_str()),
-            Some("text_delta" | "thinking_delta" | "tool_call_delta")
-        );
-    if !is_compact_target {
-        return serde_json::to_string(&value).ok();
-    }
-    let event_obj = value.get_mut("event").and_then(|e| e.as_object_mut())?;
-    // 1) Drop the redundant cumulative snapshot carried on the assistant_event.
-    if let Some(ae) = event_obj
-        .get_mut("assistant_event")
-        .and_then(|a| a.as_object_mut())
-    {
-        ae.remove("partial");
-    }
-    // 2) Keep block positions and tool identity, but omit cumulative payloads.
-    // Signatures belong with their complete thinking, not this empty projection.
-    if let Some(content) = event_obj
-        .get_mut("message")
-        .and_then(|m| m.get_mut("content"))
-        .and_then(|c| c.as_array_mut())
+#[derive(serde::Serialize)]
+#[serde(tag = "type")]
+enum AgentNdjson<'a, T> {
+    Agent { event: &'a T },
+}
+
+/// Serialize only the fields carried by a compact text or thinking delta.
+fn compact_ndjson_line(event: &AgentEvent) -> Option<String> {
+    let AgentEvent::MessageUpdate {
+        message,
+        assistant_event,
+    } = event
+    else {
+        return serde_json::to_string(&AgentNdjson::Agent { event }).ok();
+    };
+    let (kind, index, delta) = match assistant_event.as_ref() {
+        AssistantStreamEvent::TextDelta {
+            content_index,
+            delta,
+            ..
+        } => ("text_delta", content_index, delta),
+        AssistantStreamEvent::ThinkingDelta {
+            content_index,
+            delta,
+            ..
+        } => ("thinking_delta", content_index, delta),
+        _ => return serde_json::to_string(&AgentNdjson::Agent { event }).ok(),
+    };
+    let mut message = serde_json::to_value(message).ok()?;
+    // Keep block positions and tool identity. Full content and signatures
+    // are published on the complete block and message events.
+    if let Some(content) = message
+        .get_mut("content")
+        .and_then(|content| content.as_array_mut())
     {
         for block in content.iter_mut() {
             if let Some(obj) = block.as_object_mut() {
@@ -137,7 +140,65 @@ fn compact_ndjson_line(session_event: &AgentSessionEvent) -> Option<String> {
             }
         }
     }
-    serde_json::to_string(&value).ok()
+    serde_json::to_string(&serde_json::json!({
+        "type": "Agent",
+        "event": {
+            "type": "MessageUpdate",
+            "message": message,
+            "assistant_event": {"type": kind, "content_index": index, "delta": delta},
+        },
+    }))
+    .ok()
+}
+
+fn agent_ndjson_line(event: &ProjectedEvent<'_>, compact: bool) -> Option<String> {
+    let ProjectedEvent::Agent(event) = event else {
+        return serde_json::to_string(&AgentNdjson::Agent { event }).ok();
+    };
+    let event = *event;
+    let session_event = match event {
+        AgentEvent::AutoRetryStart {
+            attempt,
+            max_attempts,
+            delay_ms,
+            error_message,
+        } => AgentSessionEvent::AutoRetryStart {
+            attempt: *attempt,
+            max_attempts: *max_attempts,
+            delay_ms: *delay_ms,
+            error_message: error_message.clone(),
+        },
+        AgentEvent::AutoRetryEnd {
+            success,
+            attempt,
+            final_error,
+        } => AgentSessionEvent::AutoRetryEnd {
+            success: *success,
+            attempt: *attempt,
+            final_error: final_error.clone(),
+        },
+        AgentEvent::CompactionStart { reason } => {
+            AgentSessionEvent::CompactionStart { reason: *reason }
+        }
+        AgentEvent::CompactionEnd {
+            reason,
+            result,
+            aborted,
+            error_message,
+        } => AgentSessionEvent::CompactionEnd {
+            reason: *reason,
+            result: result.clone(),
+            aborted: *aborted,
+            will_retry: false,
+            error_message: error_message.clone(),
+        },
+        event if compact => return compact_ndjson_line(event),
+        event => return serde_json::to_string(&AgentNdjson::Agent { event }).ok(),
+    };
+    if compact {
+        return None;
+    }
+    serde_json::to_string(&session_event).ok()
 }
 
 impl NonInteractiveRunner {
@@ -356,10 +417,11 @@ impl NonInteractiveRunner {
                 .unwrap_or_default(),
         ));
         let meter = Arc::clone(&observed_usage);
-        harness.subscribe(Box::new(move |event| {
+        harness.subscribe_without_tool_deltas(Box::new(move |event| {
             if let AgentEvent::MessageEnd {
                 message: AgentMessage::Llm(Message::Assistant(message)),
             } = event
+                && message.stop_reason != StopReason::Aborted
             {
                 meter
                     .lock()
@@ -403,7 +465,7 @@ impl NonInteractiveRunner {
     }
 
     /// Enable compact NDJSON output (opt-in `--json-compact`). Streamed
-    /// Text, thinking and tool-call deltas omit cumulative content, so output
+    /// Text and thinking deltas omit cumulative content, so output
     /// grows with the deltas instead of repeating their growing snapshots.
     /// Block identity and complete terminal content remain available; default
     /// `--json` output and durable/model-facing messages are unchanged.
@@ -420,20 +482,18 @@ impl NonInteractiveRunner {
     }
 
     /// Stream and flush each NDJSON line to an owned writer. The returned
-    /// stdout is empty. Writes use one dedicated thread and one acknowledged
-    /// line at a time: slow consumers apply backpressure without a queue limit
-    /// or a growing transcript. I/O failures cancel the run and return code 1.
-    ///
-    /// Cancellation must be driven independently while synchronous event
-    /// subscribers wait for output. A blocked OS write cannot be interrupted;
-    /// cancellation stops waiting for it and still settles the Agent lifecycle.
-    /// The writer thread exits when that write returns (or the CLI process exits).
+    /// stdout is empty. Each line is acknowledged before the next event.
+    /// A slow consumer applies backpressure. I/O failures cancel the run and
+    /// return code 1. Drive cancellation independently of the event callback.
+    /// Supported native stdout pipes acknowledge writes directly and handle cancellation.
+    /// Other writers run on a dedicated thread. Cancellation can leave that
+    /// thread finishing a blocked OS write while the Agent settles.
     pub async fn run_json_to(
         &mut self,
         prompt: &str,
-        writer: impl Write + Send + 'static,
+        writer: impl Into<JsonOutputWriter>,
     ) -> NonInteractiveResult {
-        let output = JsonOutput::stream(writer, self.cancel_token());
+        let output = JsonOutput::stream(writer.into(), self.cancel_token());
         self.run_json_inner(JsonInput::Text(prompt), output).await
     }
 
@@ -442,9 +502,9 @@ impl NonInteractiveRunner {
     pub async fn run_json_with_content_to(
         &mut self,
         content: Vec<InputContent>,
-        writer: impl Write + Send + 'static,
+        writer: impl Into<JsonOutputWriter>,
     ) -> NonInteractiveResult {
-        let output = JsonOutput::stream(writer, self.cancel_token());
+        let output = JsonOutput::stream(writer.into(), self.cancel_token());
         self.run_json_inner(JsonInput::Content(content), output)
             .await
     }
@@ -473,72 +533,38 @@ impl NonInteractiveRunner {
         }
 
         let compact = self.compact_ndjson;
-        // Subscriptions live with the harness; an old subscription must neither
-        // retain the completed transcript nor write into a later run's sink.
+        let projection = Arc::new(Mutex::new(EventProjection::default()));
+        // An in-progress callback may outlive the scoped registration. Keep
+        // the output and projection owned by this run.
         let out = Arc::downgrade(&output);
+        let event_projection = Arc::downgrade(&projection);
         let provider_turns = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let turn_counter = Arc::clone(&provider_turns);
-        self.harness.subscribe(Box::new(move |event| {
-            let Some(out) = out.upgrade() else {
-                return;
-            };
-            if matches!(event, AgentEvent::TurnStart) {
-                turn_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            let session_event = match event {
-                AgentEvent::AutoRetryStart {
-                    attempt,
-                    max_attempts,
-                    delay_ms,
-                    error_message,
-                } => AgentSessionEvent::AutoRetryStart {
-                    attempt: *attempt,
-                    max_attempts: *max_attempts,
-                    delay_ms: *delay_ms,
-                    error_message: error_message.clone(),
-                },
-                AgentEvent::AutoRetryEnd {
-                    success,
-                    attempt,
-                    final_error,
-                } => AgentSessionEvent::AutoRetryEnd {
-                    success: *success,
-                    attempt: *attempt,
-                    final_error: final_error.clone(),
-                },
-                AgentEvent::CompactionStart { reason } => {
-                    AgentSessionEvent::CompactionStart { reason: *reason }
+        let subscription =
+            OutputEventSubscription::new(self.harness.subscribe_tool_previews(move |event| {
+                let (Some(out), Some(projection)) = (out.upgrade(), event_projection.upgrade())
+                else {
+                    return;
+                };
+                if matches!(
+                    event,
+                    opi_agent::event::AgentEventView::Event(AgentEvent::TurnStart)
+                ) {
+                    turn_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
-                AgentEvent::CompactionEnd {
-                    reason,
-                    result,
-                    aborted,
-                    error_message,
-                } => AgentSessionEvent::CompactionEnd {
-                    reason: *reason,
-                    result: result.clone(),
-                    aborted: *aborted,
-                    will_retry: false,
-                    error_message: error_message.clone(),
-                },
-                _ => AgentSessionEvent::Agent {
-                    event: event.clone(),
-                },
-            };
-            let json_opt = if compact {
-                compact_ndjson_line(&session_event)
-            } else {
-                serde_json::to_string(&session_event).ok()
-            };
-            if let Some(json) = json_opt {
-                out.lock().expect("JSON output").line(json);
-            }
-        }));
+                let event = projection.lock().expect("event projection").project(event);
+                if let Some(event) = event
+                    && let Some(json) = agent_ndjson_line(&event, compact)
+                {
+                    out.lock().expect("JSON output").line(json);
+                }
+            }));
 
         let prompt_result = match input {
             JsonInput::Text(prompt) => self.harness.prompt(prompt).await,
             JsonInput::Content(content) => self.harness.prompt_with_content(content).await,
         };
+        drop(subscription);
         if let Some(summary) =
             self.session_summary(provider_turns.load(std::sync::atomic::Ordering::Relaxed))
             && let Ok(json) = serde_json::to_string(&summary)
@@ -582,47 +608,52 @@ impl NonInteractiveRunner {
         let pe = persist_errors.clone();
         let ec = execution_contracts.clone();
         let td = tool_diagnostics.clone();
-        self.harness.subscribe(Box::new(move |event| match event {
-            AgentEvent::MessageUpdate {
-                assistant_event, ..
-            } => {
-                if let AssistantStreamEvent::TextDelta { delta, .. } = assistant_event.as_ref()
-                    && let Ok(mut guard) = tp.lock()
-                {
-                    guard.push(delta.clone());
-                }
-            }
-            AgentEvent::SessionPersistError { message } => {
-                if let Ok(mut guard) = pe.lock() {
-                    guard.push(message.clone());
-                }
-            }
-            AgentEvent::ToolExecutionEnd {
-                tool_name,
-                details,
-                diagnostics,
-                ..
-            } => {
-                if tool_name == "bash"
-                    && let Some(contract) = details
-                        .as_ref()
-                        .and_then(crate::tool::format_effective_contract)
-                    && let Ok(mut guard) = ec.lock()
-                {
-                    guard.push(contract);
-                }
-                if let Ok(mut guard) = td.lock() {
-                    guard.extend(
-                        diagnostics
-                            .iter()
-                            .map(crate::diagnostic_bridge::format_tool_diagnostic),
-                    );
-                }
-            }
-            _ => {}
-        }));
+        let subscription = OutputEventSubscription::new(
+            self.harness
+                .subscribe_without_tool_deltas(Box::new(move |event| match event {
+                    AgentEvent::MessageUpdate {
+                        assistant_event, ..
+                    } => {
+                        if let AssistantStreamEvent::TextDelta { delta, .. } =
+                            assistant_event.as_ref()
+                            && let Ok(mut guard) = tp.lock()
+                        {
+                            guard.push(delta.clone());
+                        }
+                    }
+                    AgentEvent::SessionPersistError { message } => {
+                        if let Ok(mut guard) = pe.lock() {
+                            guard.push(message.clone());
+                        }
+                    }
+                    AgentEvent::ToolExecutionEnd {
+                        tool_name,
+                        details,
+                        diagnostics,
+                        ..
+                    } => {
+                        if tool_name == "bash"
+                            && let Some(contract) = details
+                                .as_ref()
+                                .and_then(crate::tool::format_effective_contract)
+                            && let Ok(mut guard) = ec.lock()
+                        {
+                            guard.push(contract);
+                        }
+                        if let Ok(mut guard) = td.lock() {
+                            guard.extend(
+                                diagnostics
+                                    .iter()
+                                    .map(crate::diagnostic_bridge::format_tool_diagnostic),
+                            );
+                        }
+                    }
+                    _ => {}
+                })),
+        );
 
         let prompt_result = self.harness.prompt_with_content(content).await;
+        drop(subscription);
         let persist_stderr = format_persist_errors(&persist_errors);
         let startup_prefix = startup_diagnostics_stderr_prefix(&self.harness);
         let contract_stderr = format_execution_contracts(&execution_contracts);
@@ -687,6 +718,16 @@ impl NonInteractiveRunner {
         self.harness.session()
     }
 
+    /// Finish the session after the last `run*` call and await extension
+    /// shutdown, model resource release and admitted credential writes.
+    pub fn close_session(
+        self,
+    ) -> impl std::future::Future<Output = Result<(), opi_ai::codex_resources::CleanupError>>
+    + Send
+    + 'static {
+        self.harness.close_session()
+    }
+
     /// Run a single prompt and return captured output.
     pub async fn run(&mut self, prompt: &str) -> NonInteractiveResult {
         // Subscribe to capture text from TextDelta events and persist errors
@@ -698,47 +739,52 @@ impl NonInteractiveRunner {
         let pe = persist_errors.clone();
         let ec = execution_contracts.clone();
         let td = tool_diagnostics.clone();
-        self.harness.subscribe(Box::new(move |event| match event {
-            AgentEvent::MessageUpdate {
-                assistant_event, ..
-            } => {
-                if let AssistantStreamEvent::TextDelta { delta, .. } = assistant_event.as_ref()
-                    && let Ok(mut guard) = tp.lock()
-                {
-                    guard.push(delta.clone());
-                }
-            }
-            AgentEvent::SessionPersistError { message } => {
-                if let Ok(mut guard) = pe.lock() {
-                    guard.push(message.clone());
-                }
-            }
-            AgentEvent::ToolExecutionEnd {
-                tool_name,
-                details,
-                diagnostics,
-                ..
-            } => {
-                if tool_name == "bash"
-                    && let Some(contract) = details
-                        .as_ref()
-                        .and_then(crate::tool::format_effective_contract)
-                    && let Ok(mut guard) = ec.lock()
-                {
-                    guard.push(contract);
-                }
-                if let Ok(mut guard) = td.lock() {
-                    guard.extend(
-                        diagnostics
-                            .iter()
-                            .map(crate::diagnostic_bridge::format_tool_diagnostic),
-                    );
-                }
-            }
-            _ => {}
-        }));
+        let subscription = OutputEventSubscription::new(
+            self.harness
+                .subscribe_without_tool_deltas(Box::new(move |event| match event {
+                    AgentEvent::MessageUpdate {
+                        assistant_event, ..
+                    } => {
+                        if let AssistantStreamEvent::TextDelta { delta, .. } =
+                            assistant_event.as_ref()
+                            && let Ok(mut guard) = tp.lock()
+                        {
+                            guard.push(delta.clone());
+                        }
+                    }
+                    AgentEvent::SessionPersistError { message } => {
+                        if let Ok(mut guard) = pe.lock() {
+                            guard.push(message.clone());
+                        }
+                    }
+                    AgentEvent::ToolExecutionEnd {
+                        tool_name,
+                        details,
+                        diagnostics,
+                        ..
+                    } => {
+                        if tool_name == "bash"
+                            && let Some(contract) = details
+                                .as_ref()
+                                .and_then(crate::tool::format_effective_contract)
+                            && let Ok(mut guard) = ec.lock()
+                        {
+                            guard.push(contract);
+                        }
+                        if let Ok(mut guard) = td.lock() {
+                            guard.extend(
+                                diagnostics
+                                    .iter()
+                                    .map(crate::diagnostic_bridge::format_tool_diagnostic),
+                            );
+                        }
+                    }
+                    _ => {}
+                })),
+        );
 
         let prompt_result = self.harness.prompt(prompt).await;
+        drop(subscription);
 
         // Format persist errors AFTER prompt returns so events emitted
         // during the run are captured.
@@ -937,6 +983,7 @@ fn exit_code_for_agent_error(error: &AgentError) -> i32 {
         | AgentError::CallSealed { .. }
         | AgentError::ProviderProtocol { .. } => ExitCode::ProviderFailure as i32,
         AgentError::Hook(_)
+        | AgentError::InvalidContinuation(_)
         | AgentError::InvalidArmedRun
         | AgentError::MaxTurnsExceeded(_)
         | AgentError::EvidenceSetup(_)
@@ -1062,13 +1109,6 @@ impl AgentHooks for NonInteractiveHooks {
         Box::pin(async { AfterToolCallResult::Keep })
     }
 
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
-        Box::pin(async { false })
-    }
-
     fn prepare_next_turn(
         &self,
         _ctx: PrepareNextTurnContext,
@@ -1083,84 +1123,5 @@ impl AgentHooks for NonInteractiveHooks {
         >,
     > {
         Box::pin(async { Ok(None) })
-    }
-}
-
-#[cfg(test)]
-mod compact_tests {
-    use super::*;
-    use opi_ai::message::{AssistantContent, ToolCall};
-    use opi_ai::test_support;
-
-    #[test]
-    fn tool_call_deltas_keep_public_delta_and_identity_without_snapshots() {
-        // The current agent loop does not forward ToolCallDelta. Exercise its
-        // public event projection directly at the compact serialization seam.
-        let mut sizes = Vec::new();
-        for count in [128, 256] {
-            let mut lines = Vec::new();
-            for i in 1..=count {
-                let mut partial = test_support::base_assistant();
-                partial.content = vec![
-                    AssistantContent::Thinking {
-                        thinking: "thinking ".repeat(count),
-                        signature: Some("signed+/=".repeat(count)),
-                    },
-                    AssistantContent::RedactedThinking {
-                        data: "opaque+/=".repeat(count),
-                    },
-                    AssistantContent::ToolCall {
-                        tool_call: ToolCall {
-                            id: "stream-call".into(),
-                            name: "read".into(),
-                            arguments: serde_json::json!({"note": "argument ".repeat(i)})
-                                .to_string(),
-                            arguments_error: None,
-                            signature: None,
-                        },
-                    },
-                ];
-                let event = AgentEvent::MessageUpdate {
-                    message: AgentMessage::Llm(Message::Assistant(partial.clone())),
-                    assistant_event: Box::new(AssistantStreamEvent::ToolCallDelta {
-                        content_index: 2,
-                        delta: "argument ".into(),
-                        partial,
-                    }),
-                }
-                .redacted_for_public();
-                let public = serde_json::to_value(&event).unwrap();
-                let line = compact_ndjson_line(&AgentSessionEvent::Agent { event }).unwrap();
-                let value: serde_json::Value = serde_json::from_str(&line).unwrap();
-                let event = &value["event"];
-                assert_eq!(event["assistant_event"]["type"], "tool_call_delta");
-                assert_eq!(event["assistant_event"]["content_index"], 2);
-                assert_eq!(public["assistant_event"]["delta"], "[REDACTED]");
-                assert_eq!(
-                    event["assistant_event"]["delta"],
-                    public["assistant_event"]["delta"]
-                );
-                assert!(event["assistant_event"].get("partial").is_none());
-                assert_eq!(event["message"]["content"][0]["thinking"], "");
-                assert!(event["message"]["content"][0].get("signature").is_none());
-                assert_eq!(event["message"]["content"][1]["data"], "");
-                let tool = &event["message"]["content"][2]["tool_call"];
-                assert_eq!(tool["arguments"], "");
-                assert_eq!(tool["id"], "stream-call");
-                assert_eq!(tool["name"], "read");
-                assert!(line.len() < 1000, "compact tool delta repeated a snapshot");
-                lines.push(line);
-            }
-            assert_eq!(
-                lines.len(),
-                count,
-                "every supplied tool-call delta is serialized"
-            );
-            sizes.push(lines.iter().map(String::len).sum::<usize>());
-        }
-        assert!(
-            sizes[1] <= sizes[0] * 22 / 10,
-            "tool-call N/2N bytes: {sizes:?}"
-        );
     }
 }

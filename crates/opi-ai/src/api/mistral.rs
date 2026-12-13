@@ -6,8 +6,10 @@
 //! providers module; ordinary compatible traffic remains owned by
 //! [`crate::api::openai_completions`].
 
+use crate::api::shared::headers::{ProviderHeaders, chat::OptionsOverlay};
+use crate::api::shared::sse::SseDataDecoder;
 use crate::provider::routes::MistralRouteContext;
-use crate::provider::{EventStream, ProviderError, Request};
+use crate::provider::{EventStream, ModelInfo, ProviderError, Request};
 use crate::stream::{AssistantStreamEvent, StopReason};
 use base64::Engine as _;
 use futures_util::StreamExt as _;
@@ -282,10 +284,15 @@ impl MistralRouteContext {
         });
         let tools = crate::transcript::get_current_tools(resolved.messages());
         if !tools.is_empty() {
+            let strict_supported = matches!(
+                &model.compat,
+                crate::WireCompat::MistralConversationsConfigured(compat)
+                    if compat.supports_strict_mode == Some(true)
+            );
             body["tools"] = serde_json::Value::Array(
                 tools
                     .iter()
-                    .map(function_tool_value)
+                    .map(|tool| function_tool_value(tool, strict_supported))
                     .collect::<Result<Vec<_>, _>>()?,
             );
         }
@@ -311,9 +318,8 @@ impl MistralRouteContext {
                 body["reasoning_effort"] = serde_json::json!(effort.wire_str());
             }
         }
-        if use_prompt_caching(request) {
-            body["prompt_cache_key"] =
-                serde_json::json!(request.session_id.as_deref().unwrap_or_default());
+        if let Some(session) = cache_session(request) {
+            body["prompt_cache_key"] = serde_json::json!(session);
         }
         Ok(body)
     }
@@ -321,9 +327,10 @@ impl MistralRouteContext {
 
 /// pi `shouldUsePromptCaching`: caching rides the session id unless the
 /// retention hint suppresses it. `None` keeps provider defaults (active).
-fn use_prompt_caching(request: &Request) -> bool {
-    request.cache_retention != crate::provider::CacheRetention::Disabled
-        && request.session_id.is_some()
+fn cache_session(request: &Request) -> Option<&str> {
+    request.session_id.as_deref().filter(|session| {
+        !session.is_empty() && request.cache_retention != crate::provider::CacheRetention::Disabled
+    })
 }
 
 /// The simple reasoning resolution (pi `streamSimple` effort/prompt-mode
@@ -377,11 +384,14 @@ fn simple_reasoning_members(
 /// Project one tool (pi `toFunctionTools`): an unannotated tool sends
 /// `strict: false` and preserves its original schema. Strict sampling
 /// intent selects the converted schema.
-fn function_tool_value(tool: &crate::message::ToolDef) -> Result<serde_json::Value, ProviderError> {
+fn function_tool_value(
+    tool: &crate::message::ToolDef,
+    strict_supported: bool,
+) -> Result<serde_json::Value, ProviderError> {
     use crate::constrained_sampling::{
         NoRejectedKeywords, make_strict_json_schema, resolve_json_schema_strict_sampling,
     };
-    let strict = resolve_json_schema_strict_sampling(tool, true, &NoRejectedKeywords)
+    let strict = resolve_json_schema_strict_sampling(tool, strict_supported, &NoRejectedKeywords)
         .map_err(|error| {
             ProviderError::Config(crate::provider::ProviderErrorSummary::sanitized(
                 error.detail(),
@@ -417,12 +427,11 @@ fn to_chat_messages(
     for (index, message) in messages.iter().enumerate() {
         match message {
             Message::System(system) => {
-                if index != 0 {
-                    // collapse_system_messages already folded updates; a
-                    // defensive skip keeps the leading-message contract.
-                    continue;
-                }
-                let text = crate::transcript::system_message_text(system);
+                let text = if index == 0 {
+                    crate::transcript::system_message_text(system)
+                } else {
+                    crate::transcript::render_system_message_update(system)
+                };
                 if !text.is_empty() {
                     result.push(serde_json::json!({"role": "system", "content": text}));
                 }
@@ -482,7 +491,7 @@ fn to_chat_messages(
                 for block in &assistant.content {
                     match block {
                         AssistantContent::Text { text, .. } => {
-                            if !text.trim().is_empty() {
+                            if !crate::schema::ecma_number::js_trim(text).is_empty() {
                                 content_parts.push(serde_json::json!({
                                     "type": "text",
                                     "text": text,
@@ -490,7 +499,7 @@ fn to_chat_messages(
                             }
                         }
                         AssistantContent::Thinking { thinking, .. } => {
-                            if !thinking.trim().is_empty() {
+                            if !crate::schema::ecma_number::js_trim(thinking).is_empty() {
                                 content_parts.push(serde_json::json!({
                                     "type": "thinking",
                                     "thinking": [{"type": "text", "text": thinking}],
@@ -592,7 +601,7 @@ fn build_tool_result_text(
     supports_images: bool,
     is_error: bool,
 ) -> String {
-    let trimmed = text.trim();
+    let trimmed = crate::schema::ecma_number::js_trim(text);
     let error_prefix = if is_error { "[tool error] " } else { "" };
     if !trimmed.is_empty() {
         let image_suffix = if has_images && !supports_images {
@@ -652,11 +661,15 @@ fn map_mistral_status(
     headers: &reqwest::header::HeaderMap,
     body: &str,
 ) -> ProviderError {
-    let message = format_mistral_http_error(status.as_u16(), body);
+    let detail = crate::http::context_rejection_detail(
+        status,
+        Some(truncate_error_text(body, MAX_MISTRAL_ERROR_BODY_CHARS).as_bytes()),
+        false,
+    );
     match status.as_u16() {
-        401 | 403 => {
-            ProviderError::AuthFailed(crate::provider::ProviderErrorSummary::sanitized(message))
-        }
+        401 | 403 => ProviderError::AuthFailed(crate::provider::ProviderErrorSummary::sanitized(
+            format_mistral_http_error(status.as_u16(), body),
+        )),
         429 => ProviderError::RateLimited {
             retry_after_ms: crate::retry::parse_retry_after(headers),
         },
@@ -665,9 +678,17 @@ fn map_mistral_status(
             status: code,
             error_name: None,
             retry_after_ms: None,
-            detail: crate::provider::ProviderErrorSummary::sanitized(message),
+            detail: detail.map_or_else(
+                || {
+                    crate::provider::ProviderErrorSummary::sanitized(format_mistral_http_error(
+                        code, body,
+                    ))
+                },
+                crate::provider::ProviderErrorSummary::attested_static,
+            ),
         },
     }
+    .with_assistant_error_detail(detail)
 }
 
 impl MistralRouteContext {
@@ -713,39 +734,30 @@ impl MistralRouteContext {
                 Err(error) => return Box::pin(futures_util::stream::iter(vec![Err(error)])),
             };
 
-            let url = crate::api::shared::endpoint::join_endpoint(
-                model.base_url.as_deref().unwrap_or(&self.base_url),
-                "v1/chat/completions",
-            );
-            let caching = use_prompt_caching(&request);
-            let has_explicit_affinity = model
-                .headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("x-affinity"))
-                || request
-                    .extra_headers
-                    .iter()
-                    .any(|(name, _)| name.eq_ignore_ascii_case("x-affinity"));
+            let base = model.base_url.as_deref().unwrap_or(&self.base_url);
+            let url = crate::api::shared::endpoint::join_endpoint(base, "v1/chat/completions");
             let req = self.client.client().post(&url);
             let mut route_headers = vec![
                 ("authorization".to_owned(), bearer),
                 ("accept".to_owned(), "text/event-stream".to_owned()),
                 ("content-type".to_owned(), "application/json".to_owned()),
             ];
-            if caching
-                && !has_explicit_affinity
-                && let Some(session) = &request.session_id
-            {
-                route_headers.push(("x-affinity".to_owned(), session.clone()));
+            if let Some(session) = cache_session(&request) {
+                route_headers.push(("x-affinity".to_owned(), session.to_owned()));
             }
-            let headers = match crate::api::shared::headers::ProviderHeaders::default()
-                .merge_model_request(&model.headers, &route_headers, &request.extra_headers)
-            {
-                Ok(headers) => headers,
-                Err(error) => return Box::pin(futures_util::stream::iter(vec![Err(error)])),
-            };
+            request
+                .callbacks
+                .client_identity
+                .get_or_insert_with(Default::default);
+            let headers = ProviderHeaders::default().prepare_chat_headers(
+                Some(&model),
+                (&self.provider_identity, base),
+                &route_headers,
+                &request,
+                OptionsOverlay::Folded,
+                None,
+            );
 
-            let requested_model = model.id.clone();
             let callbacks = request.callbacks.clone();
             let cancel = request.cancel;
             let header_timeout = request.timeout.unwrap_or(DEFAULT_HEADER_TIMEOUT);
@@ -759,11 +771,12 @@ impl MistralRouteContext {
             let producer = async move {
                 let run = async {
                     let result = async {
-                        let headers = callbacks.apply_header_transform_async(&headers).await?;
-                        let mut req = req;
-                        for (name, value) in headers {
-                            req = req.header(name, value);
-                        }
+                        let req = headers
+                            .resolve(&callbacks)
+                            .await?
+                            .transform_assembled(&callbacks, &[])
+                            .await?
+                            .apply(req)?;
                         let body = callbacks
                             .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body)
                             .await?;
@@ -771,7 +784,7 @@ impl MistralRouteContext {
                             req,
                             body,
                             header_timeout,
-                            &requested_model,
+                            &model,
                             producer_cancel.clone(),
                             callbacks,
                             producer_snapshot.clone(),
@@ -814,7 +827,7 @@ async fn stream_mistral_http(
     req: reqwest::RequestBuilder,
     body: serde_json::Value,
     header_timeout: Duration,
-    requested_model: &str,
+    model: &ModelInfo,
     cancel: tokio_util::sync::CancellationToken,
     callbacks: crate::callbacks::RequestCallbacks,
     snapshot: crate::stream::ProducerSnapshot,
@@ -839,81 +852,72 @@ async fn stream_mistral_http(
             }
         })?;
 
-    let observed_headers: Vec<(String, String)> = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_ascii_lowercase(),
-                value.to_str().unwrap_or_default().to_string(),
-            )
-        })
-        .collect();
     let status = response.status();
     if status.is_success() {
         snapshot.received_response();
     }
     // The response observer fires before the success check and before any
     // body processing (annex row 33, pi onResponse ordering).
-    callbacks
-        .notify_response_async(status.as_u16(), &observed_headers)
-        .await?;
+    crate::http::notify_response(&callbacks, status, response.headers()).await?;
     if !status.is_success() {
         let headers = response.headers().clone();
         let body_text = response.text().await.unwrap_or_default();
         return Err(map_mistral_status(status, &headers, &body_text));
     }
-    let mut mapper = MistralSseMapper::new(requested_model);
+    if matches!(
+        status,
+        http::StatusCode::NO_CONTENT | http::StatusCode::RESET_CONTENT
+    ) {
+        return Err(ProviderError::StreamError(
+            crate::provider::ProviderErrorSummary::attested_static("Mistral response has no body"),
+        ));
+    }
+    let mut mapper = MistralSseMapper::new(model);
     snapshot.record(&mapper.message);
+    if !crate::stream::send_or_cancel(
+        &cancel,
+        tx,
+        Ok(AssistantStreamEvent::Start {
+            partial: mapper.message.clone(),
+        }),
+    )
+    .await?
+    {
+        return Ok(());
+    }
     let mut byte_stream = response.bytes_stream();
-    let mut buffer = String::new();
-    let mut decoder = crate::api::shared::text_decode::StreamTextDecoder::new();
-    loop {
+    let mut decoder = SseDataDecoder::default();
+    'body: loop {
         let chunk = tokio::select! {
             _ = cancel.cancelled() => {
                 return Err(ProviderError::Cancelled);
             }
-            chunk = byte_stream.next() => {
-                match chunk {
-                    Some(c) => c,
-                    None => break,
-                }
+            chunk = byte_stream.next() => chunk,
+        };
+        let eof = chunk.is_none();
+        let frames = match chunk {
+            Some(Ok(bytes)) => decoder.push(&bytes),
+            None => decoder.finish(),
+            Some(Err(error)) => {
+                let summary =
+                    || crate::provider::ProviderErrorSummary::sanitized(error.to_string());
+                return Err(if error.is_timeout() {
+                    ProviderError::Timeout
+                } else if error.is_connect() {
+                    ProviderError::Network(summary())
+                } else {
+                    ProviderError::StreamError(summary())
+                });
             }
         };
-        let chunk = chunk.map_err(|error| {
-            if error.is_timeout() {
-                ProviderError::Timeout
-            } else if error.is_connect() {
-                ProviderError::Network(crate::provider::ProviderErrorSummary::sanitized(
-                    error.to_string(),
-                ))
-            } else {
-                ProviderError::StreamError(crate::provider::ProviderErrorSummary::sanitized(
-                    error.to_string(),
-                ))
-            }
-        })?;
-        buffer.push_str(&decoder.push(&chunk));
-        for raw in extract_sse_frames(&mut buffer) {
-            match parse_mistral_event(&raw) {
-                MistralParsedEvent::Done => {
-                    let events = mapper.finish();
-                    snapshot.record(&mapper.message);
-                    for event in events {
-                        crate::stream::send_or_cancel(
-                            &cancel,
-                            tx,
-                            event.map_err(|error| snapshot.failure(error)),
-                        )
-                        .await?;
-                    }
-                    return Ok(());
-                }
+        for data in frames {
+            match parse_mistral_event(&data) {
+                MistralParsedEvent::Done => break 'body,
                 MistralParsedEvent::Empty => {}
                 MistralParsedEvent::Chunk(value) => {
                     callbacks.notify_raw_async(&value).await?;
                     let events = mapper.consume(&value);
-                    snapshot.record(&mapper.message);
+                    snapshot.record_partial(mapper.partial_snapshot());
                     for event in events {
                         crate::stream::send_or_cancel(&cancel, tx, event).await?;
                     }
@@ -925,29 +929,11 @@ async fn stream_mistral_http(
                 }
             }
         }
-    }
-    // EOF without [DONE]: flush whatever remains, then hold the terminal
-    // contract (a missing finish reason fails typed).
-    buffer.push_str(&decoder.finish());
-    for raw in extract_sse_frames(&mut buffer) {
-        match parse_mistral_event(&raw) {
-            MistralParsedEvent::Done => break,
-            MistralParsedEvent::Empty => {}
-            MistralParsedEvent::Chunk(value) => {
-                callbacks.notify_raw_async(&value).await?;
-                let events = mapper.consume(&value);
-                snapshot.record(&mapper.message);
-                for event in events {
-                    crate::stream::send_or_cancel(&cancel, tx, event).await?;
-                }
-            }
-            MistralParsedEvent::Invalid(reason) => {
-                return Err(ProviderError::StreamError(
-                    crate::provider::ProviderErrorSummary::attested_static(reason),
-                ));
-            }
+        if eof {
+            break;
         }
     }
+    drop(byte_stream);
     let events = mapper.finish();
     snapshot.record(&mapper.message);
     for event in events {
@@ -964,59 +950,15 @@ enum MistralParsedEvent {
     Invalid(&'static str),
 }
 
-/// Split complete SSE frames (any CR/LF blank-line boundary, pi
-/// `findMistralEventBoundary`) off the buffer front.
-fn extract_sse_frames(buffer: &mut String) -> Vec<String> {
-    let mut frames = Vec::new();
-    while let Some((index, length)) = find_boundary(buffer) {
-        let frame: String = buffer.drain(..index + length).collect();
-        frames.push(frame[..index].to_owned());
-    }
-    frames
-}
-
-fn find_boundary(buffer: &str) -> Option<(usize, usize)> {
-    // One newline sequence starts at `start` (a lone CR/LF or a CR-LF/LF-CR
-    // pair); a blank line is two consecutive sequences (pi
-    // `findMistralEventBoundary`).
-    fn seq_len(bytes: &[u8], start: usize) -> Option<usize> {
-        match (bytes.get(start), bytes.get(start + 1)) {
-            (Some(b'\r'), Some(b'\n')) | (Some(b'\n'), Some(b'\r')) => Some(2),
-            (Some(b'\r'), _) | (Some(b'\n'), _) => Some(1),
-            _ => None,
-        }
-    }
-    let bytes = buffer.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        let Some(first) = seq_len(bytes, index) else {
-            index += 1;
-            continue;
-        };
-        if let Some(second) = seq_len(bytes, index + first) {
-            return Some((index, first + second));
-        }
-        index += first;
-    }
-    None
-}
-
-fn parse_mistral_event(raw: &str) -> MistralParsedEvent {
-    let data = raw
-        .split(['\r', '\n'])
-        .filter_map(|line| line.strip_prefix("data:"))
-        .map(str::trim_start)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_owned();
+fn parse_mistral_event(data: &str) -> MistralParsedEvent {
+    let data = crate::schema::ecma_number::js_trim(data);
     if data.is_empty() {
         return MistralParsedEvent::Empty;
     }
     if data == "[DONE]" {
         return MistralParsedEvent::Done;
     }
-    match serde_json::from_str::<serde_json::Value>(&data) {
+    match serde_json::from_str::<serde_json::Value>(data) {
         Ok(value)
             if value.is_object()
                 && value
@@ -1034,10 +976,15 @@ enum MistralBlockKind {
     Thinking,
 }
 
-struct MistralSseMapper {
+struct MistralSseMapper<'a> {
+    model: &'a ModelInfo,
     message: crate::message::AssistantMessage,
     current_block: Option<(MistralBlockKind, usize, String)>,
-    tool_blocks: Vec<(String, usize, String)>,
+    tool_blocks: Vec<(
+        String,
+        usize,
+        crate::streaming_json::ToolCallArgumentsStream,
+    )>,
     stop_reason: Option<StopReason>,
     stop_error: Option<String>,
 }
@@ -1083,15 +1030,15 @@ impl crate::provider::Provider for MistralRouteContext {
     }
 }
 
-impl MistralSseMapper {
-    fn new(requested_model: &str) -> Self {
+impl<'a> MistralSseMapper<'a> {
+    fn new(model: &'a ModelInfo) -> Self {
         let message = crate::message::AssistantMessage {
             projection: None,
             content: Vec::new(),
             api: crate::ApiKind::Mistral,
             provider: "mistral".into(),
             deferred: None,
-            model: requested_model.to_owned(),
+            model: model.id.clone(),
             response_model: None,
             wire: Some(crate::model_info::WireApi::MistralConversations),
             response_id: None,
@@ -1105,12 +1052,27 @@ impl MistralSseMapper {
             provider_thinking_level: None,
         };
         Self {
+            model,
             message,
             current_block: None,
             tool_blocks: Vec::new(),
             stop_reason: None,
             stop_error: None,
         }
+    }
+
+    fn partial_snapshot(&self) -> crate::stream::ToolCallDeltaPartial {
+        crate::stream::ToolCallDeltaPartial::with_arguments(
+            self.message.clone(),
+            self.tool_blocks
+                .iter()
+                .map(|(_, index, args)| (*index, args.preview()))
+                .collect(),
+        )
+    }
+
+    fn partial(&self) -> crate::message::AssistantMessage {
+        self.partial_snapshot().into_message()
     }
 
     fn consume(
@@ -1134,7 +1096,9 @@ impl MistralSseMapper {
         else {
             return events;
         };
-        if let Some(reason) = choice.get("finish_reason").and_then(|r| r.as_str()) {
+        if let Some(reason) = choice.get("finish_reason").and_then(|r| r.as_str())
+            && !reason.is_empty()
+        {
             self.message.raw_stop_reason = Some(reason.to_owned());
             match reason {
                 "stop" => {
@@ -1174,6 +1138,12 @@ impl MistralSseMapper {
                 _ => Vec::new(),
             };
             for item in items {
+                if let Some(text) = item.as_str() {
+                    if !text.is_empty() {
+                        self.push_block(MistralBlockKind::Text, text, &mut events);
+                    }
+                    continue;
+                }
                 let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 match item_type {
                     "thinking" => {
@@ -1239,33 +1209,33 @@ impl MistralSseMapper {
                                     id,
                                     name,
                                     arguments: "{}".to_owned(),
+                                    namespace: None,
                                     arguments_error: None,
                                     signature: None,
                                 },
                             });
                         let content_index = self.message.content.len() - 1;
-                        self.tool_blocks.push((key, content_index, String::new()));
+                        self.tool_blocks.push((
+                            key,
+                            content_index,
+                            crate::streaming_json::ToolCallArgumentsStream::new(),
+                        ));
                         events.push(Ok(AssistantStreamEvent::ToolCallStart {
                             content_index,
-                            partial: self.message.clone(),
+                            partial: self.partial(),
                         }));
                         self.tool_blocks.len() - 1
                     }
                 };
                 let delta = arguments_text(&function);
                 let (_, content_index, arguments) = &mut self.tool_blocks[position];
-                arguments.push_str(&delta);
+                arguments.append(&delta);
+                arguments.update_preview();
                 let content_index = *content_index;
-                if let Some(crate::message::AssistantContent::ToolCall { tool_call }) =
-                    self.message.content.get_mut(content_index)
-                {
-                    tool_call.arguments =
-                        crate::message::parse_streaming_json(arguments).to_string();
-                }
                 events.push(Ok(AssistantStreamEvent::ToolCallDelta {
                     content_index,
                     delta,
-                    partial: self.message.clone(),
+                    partial: self.partial_snapshot(),
                 }));
             }
         }
@@ -1287,7 +1257,7 @@ impl MistralSseMapper {
         self.message.usage.output_tokens = output.min(u32::MAX as u64) as u32;
         self.message.usage.cache_read_tokens = cached.min(u32::MAX as u64) as u32;
         self.message.usage.cache_write_tokens = 0;
-        let sum = input + output + cached;
+        let sum = prompt_tokens.saturating_add(output);
         self.message.usage.total_tokens = Some(
             usage
                 .get("total_tokens")
@@ -1296,6 +1266,7 @@ impl MistralSseMapper {
                 .unwrap_or(sum),
         );
         self.message.usage.reported = true;
+        self.model.apply_response_cost(&mut self.message);
     }
 
     fn push_block(
@@ -1326,7 +1297,7 @@ impl MistralSseMapper {
                     }
                     _ => unreachable!("current block matches its canonical content"),
                 }
-                let partial = self.message.clone();
+                let partial = self.partial();
                 events.push(Ok(if is_text {
                     AssistantStreamEvent::TextDelta {
                         content_index: index,
@@ -1358,7 +1329,7 @@ impl MistralSseMapper {
         });
         let index = self.message.content.len() - 1;
         self.current_block = Some((kind, index, text.to_owned()));
-        let partial = self.message.clone();
+        let partial = self.partial();
         events.push(Ok(if is_text {
             AssistantStreamEvent::TextStart {
                 content_index: index,
@@ -1379,7 +1350,7 @@ impl MistralSseMapper {
             }
             _ => unreachable!("new block matches its canonical content"),
         }
-        let partial = self.message.clone();
+        let partial = self.partial();
         events.push(Ok(if is_text {
             AssistantStreamEvent::TextDelta {
                 content_index: index,
@@ -1402,7 +1373,7 @@ impl MistralSseMapper {
         let Some((kind, index, buffer)) = self.current_block.take() else {
             return;
         };
-        let partial = self.message.clone();
+        let partial = self.partial();
         events.push(Ok(match kind {
             MistralBlockKind::Text => {
                 if let Some(crate::message::AssistantContent::Text { text, .. }) =
@@ -1434,8 +1405,11 @@ impl MistralSseMapper {
     fn finish(&mut self) -> Vec<Result<AssistantStreamEvent, ProviderError>> {
         let mut events = Vec::new();
         self.close_current_block(&mut events);
+        if !self.tool_blocks.is_empty() {
+            self.message = self.partial();
+        }
         for (_, index, args) in std::mem::take(&mut self.tool_blocks) {
-            let (arguments, arguments_error) = crate::message::finalize_tool_arguments(args);
+            let (arguments, arguments_error) = args.finish();
             if let Some(crate::message::AssistantContent::ToolCall { tool_call, .. }) =
                 self.message.content.get_mut(index)
             {
@@ -1524,8 +1498,8 @@ fn mistral_cached_tokens(usage: &serde_json::Value, prompt_tokens: u64) -> u64 {
 fn arguments_text(function: &serde_json::Value) -> String {
     match function.get("arguments") {
         Some(serde_json::Value::String(text)) => text.clone(),
+        None | Some(serde_json::Value::Null) => "{}".to_owned(),
         Some(value) => value.to_string(),
-        None => String::new(),
     }
 }
 
@@ -1603,7 +1577,7 @@ impl crate::api::contract::ChatApi<MistralOptions> for MistralConversationsChatA
         &self,
         model: &crate::provider::ModelInfo,
         request: &Request,
-        _options: &MistralOptions,
+        options: &MistralOptions,
     ) -> Result<(), ProviderError> {
         if model.wire_api != crate::model_info::WireApi::MistralConversations {
             return Err(ProviderError::Config(
@@ -1612,7 +1586,15 @@ impl crate::api::contract::ChatApi<MistralOptions> for MistralConversationsChatA
                 ),
             ));
         }
-        crate::provider::validate_request_for_model(self.provider_id(), Some(model), request)
+        if options.is_simple() {
+            crate::provider::validate_request_for_model(self.provider_id(), Some(model), request)
+        } else {
+            crate::provider::validate_request_structure_for_model(
+                self.provider_id(),
+                Some(model),
+                request,
+            )
+        }
     }
 
     fn stream_prepared(

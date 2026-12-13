@@ -12,6 +12,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::types::ApiId;
 use crate::types::usage::{CostBreakdown, Pricing, Usage, calculate_cost};
 
 /// Arbitrary sampling parameters merged into the request body as-is.
@@ -384,6 +385,9 @@ pub struct AnthropicMessagesCompat {
     pub supports_mid_convo_tool_changes: bool,
     /// Whether managed effort messages and thinking binding controls are supported.
     pub supports_mid_convo_effort: bool,
+    /// Whether the endpoint accepts server-side message threads. Omission
+    /// enables inference from the effective Anthropic endpoint.
+    pub supports_message_threads: Option<bool>,
     /// `None` retains provider/URL inference; `Some(false)` disables affinity.
     pub send_session_affinity_headers: Option<bool>,
     /// `None` retains provider/URL format inference.
@@ -406,6 +410,7 @@ impl Default for AnthropicMessagesCompat {
             supports_mid_convo_system_messages: false,
             supports_mid_convo_tool_changes: false,
             supports_mid_convo_effort: false,
+            supports_message_threads: None,
             send_session_affinity_headers: None,
             session_affinity_format: None,
             allowed_fallback_models: None,
@@ -792,10 +797,15 @@ pub struct OpenAiCompletionsCompat {
     /// frozen legacy-compatible set).
     pub max_tokens_field: Option<String>,
     pub tool_result_name_field: bool,
+    /// Emit an empty tools array when the transcript contains historical tool
+    /// calls or results and has no active tool declarations.
+    pub requires_tools_with_tool_history: Option<bool>,
     pub strict_tool_schema: bool,
     pub cache_key: Option<String>,
     pub send_session_affinity_headers: Option<bool>,
     pub require_assistant_after_tool_result: bool,
+    /// Send an empty string for assistant turns without text content.
+    pub requires_non_null_assistant_content: bool,
     pub requires_thinking_as_text: bool,
     pub requires_reasoning_content_on_assistant_messages: Option<bool>,
     /// Explicit-only zai `tool_stream` flag; never inferred.
@@ -829,10 +839,12 @@ impl Default for OpenAiCompletionsCompat {
             usage_in_stream: None,
             max_tokens_field: None,
             tool_result_name_field: false,
+            requires_tools_with_tool_history: None,
             strict_tool_schema: false,
             cache_key: None,
             send_session_affinity_headers: None,
             require_assistant_after_tool_result: false,
+            requires_non_null_assistant_content: false,
             requires_thinking_as_text: false,
             requires_reasoning_content_on_assistant_messages: None,
             zai_tool_stream: false,
@@ -846,6 +858,18 @@ impl Default for OpenAiCompletionsCompat {
     }
 }
 
+/// Model policy for deriving a prompt cache key from the request session ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptCacheKeyMode {
+    /// Use the provider's default prompt cache key policy.
+    Auto,
+    /// Allow the route to derive a prompt cache key when request caching is allowed.
+    Enabled,
+    /// Omit the derived prompt cache key without changing affinity headers.
+    Disabled,
+}
+
 /// Presence-aware source controls shared by the Responses wire families.
 /// Each concrete wire resolves omitted values at its own boundary.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -854,6 +878,8 @@ pub struct OpenAiResponsesSourceCompat {
     pub session_affinity_format: Option<SessionAffinityFormat>,
     pub supports_long_cache_retention: Option<bool>,
     pub supports_explicit_prompt_cache_mode: Option<bool>,
+    /// Applies to ordinary OpenAI Responses and Azure Responses requests.
+    pub prompt_cache_key_mode: Option<PromptCacheKeyMode>,
     pub supports_max_output_tokens: Option<bool>,
     pub supports_strict_mode: Option<bool>,
     pub supports_grammar_tools: Option<bool>,
@@ -869,6 +895,8 @@ pub struct OpenAiResponsesCompat {
     pub store: Option<bool>,
     pub reasoning_effort: Option<String>,
     pub responses_path: String,
+    /// Enable the OpenAI `session-id` header. Mapped routes also use this flag
+    /// as the legacy opt-out for all generated session affinity.
     pub send_session_id_header: bool,
 }
 
@@ -879,7 +907,7 @@ impl Default for OpenAiResponsesCompat {
             store: None,
             reasoning_effort: None,
             responses_path: "/v1/responses".into(),
-            send_session_id_header: false,
+            send_session_id_header: true,
         }
     }
 }
@@ -901,6 +929,15 @@ impl Default for OpenAiCodexResponsesCompat {
     }
 }
 
+/// Model-level opt-ins for the native Mistral wire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MistralConversationsCompat {
+    /// Allow tools to request JSON-schema constrained sampling.
+    pub supports_strict_mode: Option<bool>,
+    /// Preserve later system instructions at their positions in the transcript.
+    pub supports_mid_convo_system_messages: Option<bool>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[expect(
@@ -914,14 +951,23 @@ pub enum WireCompat {
     OpenAiCodexResponses(OpenAiCodexResponsesCompat),
     GoogleGenerativeAi,
     GoogleVertex,
+    /// Gemini with an explicit strict tool sampling capability.
+    GoogleGenerativeAiConfigured {
+        supports_strict_mode: bool,
+    },
+    /// Vertex with an explicit strict tool sampling capability.
+    GoogleVertexConfigured {
+        supports_strict_mode: bool,
+    },
     BedrockConverseStream(BedrockConverseStreamCompat),
     AzureOpenAiCompletions,
     /// Azure Responses rows (task 20.38): the same responses compat flag
     /// surface under the azure wire identity.
     AzureOpenAiResponses(OpenAiResponsesCompat),
-    /// Mistral Conversations rows (task 20.43): the wire carries no
-    /// mistral-specific compat flags today.
+    /// Default native Mistral wire, with both model opt-ins disabled.
     MistralConversations,
+    /// Native Mistral wire with explicit model compatibility settings.
+    MistralConversationsConfigured(MistralConversationsCompat),
     /// pi-messages rows (task 20.44): pi's own message protocol (Radius
     /// gateway); no adapter-specific compat flags.
     PiMessages,
@@ -934,10 +980,14 @@ impl WireCompat {
             Self::OpenAiCompletions(_) => WireApi::OpenAiCompletions,
             Self::OpenAiResponses(_) => WireApi::OpenAiResponses,
             Self::OpenAiCodexResponses(_) => WireApi::OpenAiCodexResponses,
-            Self::GoogleGenerativeAi => WireApi::GoogleGenerativeAi,
-            Self::GoogleVertex => WireApi::GoogleVertex,
+            Self::GoogleGenerativeAi | Self::GoogleGenerativeAiConfigured { .. } => {
+                WireApi::GoogleGenerativeAi
+            }
+            Self::GoogleVertex | Self::GoogleVertexConfigured { .. } => WireApi::GoogleVertex,
             Self::BedrockConverseStream(_) => WireApi::BedrockConverseStream,
-            Self::MistralConversations => WireApi::MistralConversations,
+            Self::MistralConversations | Self::MistralConversationsConfigured(_) => {
+                WireApi::MistralConversations
+            }
             Self::PiMessages => WireApi::PiMessages,
             Self::AzureOpenAiCompletions => WireApi::AzureOpenAiCompletions,
             Self::AzureOpenAiResponses(_) => WireApi::AzureOpenAiResponses,
@@ -954,9 +1004,10 @@ impl WireCompat {
             WireApi::GoogleVertex => Self::GoogleVertex,
             WireApi::BedrockConverseStream => Self::BedrockConverseStream(Default::default()),
             WireApi::AzureOpenAiCompletions => Self::AzureOpenAiCompletions,
-            // Task 20.38: azure responses records carry the same responses
-            // flag surface under their own wire identity.
-            WireApi::AzureOpenAiResponses => Self::AzureOpenAiResponses(Default::default()),
+            WireApi::AzureOpenAiResponses => Self::AzureOpenAiResponses(OpenAiResponsesCompat {
+                send_session_id_header: false,
+                ..Default::default()
+            }),
             WireApi::MistralConversations => Self::MistralConversations,
             WireApi::PiMessages => Self::PiMessages,
         }
@@ -1224,14 +1275,16 @@ pub(crate) fn validate_pricing(pricing: &Pricing) -> Result<(), ModelInfoError> 
 #[derive(Clone, Debug, PartialEq)]
 /// Complete public metadata for one model in a provider catalog.
 ///
-/// `wire_api` selects the concrete route. `compat` must carry the same wire
-/// tag, `thinking_level_map` maps or rejects each public thinking level, and
-/// `pricing` chooses a tier only when input tokens are strictly greater than
-/// that tier's threshold.
+/// `wire_api` selects the request projection and the default route. An
+/// explicit [`ApiId`] selects a typed adapter at the same provider. `compat`
+/// must carry the same wire tag. `thinking_level_map` maps or rejects each
+/// public thinking level, and `pricing` chooses a tier only when input tokens
+/// are strictly greater than that tier's threshold.
 pub struct ModelInfo {
     pub id: String,
     pub display_name: String,
     pub wire_api: WireApi,
+    api_id: Option<ApiId>,
     pub capabilities: ModelCapabilities,
     pub base_url: Option<String>,
     pub thinking_level_map: ThinkingLevelMap,
@@ -1266,6 +1319,7 @@ impl ModelInfo {
             id: id.into(),
             display_name: display_name.into(),
             wire_api,
+            api_id: None,
             capabilities,
             base_url: None,
             thinking_level_map,
@@ -1283,9 +1337,39 @@ impl ModelInfo {
         self
     }
 
+    /// Exact typed chat adapter of this record, if explicitly bound.
+    pub fn api_id(&self) -> Option<&ApiId> {
+        self.api_id.as_ref()
+    }
+
+    /// Select one registered chat adapter at this record's provider. This
+    /// preserves the API string exactly and leaves the wire projection intact.
+    /// Records published by `Models::register_chat_api_route` are bound
+    /// automatically.
+    pub fn with_api_id(mut self, api_id: ApiId) -> Self {
+        self.api_id = Some(api_id);
+        self
+    }
+
     pub fn with_thinking_level_map(mut self, map: ThinkingLevelMap) -> Self {
         self.thinking_level_map = map;
         self
+    }
+
+    /// Levels permitted by the model's reasoning capability and its declared
+    /// map, in increasing effort order. Models without reasoning expose only
+    /// [`ThinkingLevel::None`] even when the source declares other mappings.
+    pub fn supported_thinking_levels(&self) -> impl Iterator<Item = ThinkingLevel> + '_ {
+        ThinkingLevel::ALL.into_iter().filter(|&level| {
+            if self.capabilities.supports_thinking {
+                !matches!(
+                    self.thinking_level_map.mapping(level),
+                    ThinkingLevelMapping::Unsupported
+                )
+            } else {
+                level == ThinkingLevel::None
+            }
+        })
     }
 
     pub fn with_compat(mut self, compat: WireCompat) -> Result<Self, ModelInfoError> {
@@ -1401,7 +1485,7 @@ impl ModelInfo {
                 compat_wire,
             });
         }
-        crate::types::headers::validate_model_headers(&self.headers)
+        crate::types::headers::validate_model_headers_for_wire(&self.headers, Some(self.wire_api))
             .map_err(|error| ModelInfoError::InvalidHeaders(error.to_string()))?;
         if let WireCompat::AnthropicMessages(compat) = &self.compat
             && let Some(fallbacks) = &compat.allowed_fallback_models

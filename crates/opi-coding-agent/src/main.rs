@@ -6,7 +6,24 @@ use opi_coding_agent::harness::ResumeInfo;
 use opi_coding_agent::policy::{
     RunMode, ToolFlags, ToolRuntimeConfig, ToolSelection, resolve_tool_selection,
 };
+use opi_coding_agent::provider_factory::{CatalogStartup, PublicCatalogEndpoint};
+
+#[cfg(test)]
+#[path = "main/catalog_startup_replay.rs"]
+mod catalog_startup_replay;
+#[cfg(test)]
+#[path = "main/product_tool_events_replay.rs"]
+mod product_tool_events_replay;
+#[cfg(test)]
+#[path = "main/radius_profile_replay.rs"]
+mod radius_profile_replay;
+#[cfg(test)]
+mod replay_keyring;
+#[cfg(test)]
+use opi_coding_agent::credential_store;
+
 fn main() {
+    let pi_profile = opi_coding_agent::config::pi_profile_dir();
     // Load .env if present (for local development/testing convenience).
     dotenvy::dotenv().ok();
 
@@ -39,7 +56,7 @@ fn main() {
     // Handle the top-level `opi doctor` command before provider construction.
     // Doctor is network-free and must not require credentials or a provider.
     if let Some(opi_coding_agent::cli::Command::Doctor { json, scope }) = &cli.command {
-        let (config, config_error) = match resolve_headless_trust_config_blocking(&cli) {
+        let (config, config_error) = match resolve_headless_trust_config_blocking(&cli, None) {
             Ok((config, _)) => (config, None),
             Err(StartupTrustConfigError::Config(error)) => {
                 (opi_coding_agent::config::OpiConfig::default(), Some(error))
@@ -70,7 +87,7 @@ fn main() {
 
     // Handle --list-models early -- needs config but not a full provider session.
     if cli.list_models {
-        let config = match resolve_headless_trust_config_blocking(&cli) {
+        let config = match resolve_headless_trust_config_blocking(&cli, pi_profile.as_deref()) {
             Ok((config, _)) => config,
             Err(error) => {
                 eprintln!("opi: {error}");
@@ -78,6 +95,18 @@ fn main() {
             }
         };
         let exit_code = list_models(&config, cli.json);
+        std::process::exit(exit_code);
+    }
+
+    if cli.refresh_models {
+        let config = match resolve_headless_trust_config_blocking(&cli, None) {
+            Ok((config, _)) => config,
+            Err(error) => {
+                eprintln!("opi: {error}");
+                std::process::exit(error.exit_code());
+            }
+        };
+        let exit_code = refresh_models(&config, cli.force);
         std::process::exit(exit_code);
     }
 
@@ -139,9 +168,13 @@ fn main() {
         let exit_code = rt.block_on(async {
             // Run two-stage headless trust preflight (project config
             // skipped unless explicitly trusted) before provider/runner construction.
-            let (config, trust_decision) =
-                resolve_headless_trust_config(&cli, project_dir.clone(), user_config_dir.clone())
-                    .await;
+            let (config, trust_decision) = resolve_headless_trust_config(
+                &cli,
+                project_dir.clone(),
+                user_config_dir.clone(),
+                pi_profile.as_deref(),
+            )
+            .await;
             run_rpc(
                 &cli,
                 &config,
@@ -165,9 +198,13 @@ fn main() {
         let exit_code = rt.block_on(async {
             // Run two-stage headless trust preflight before
             // provider/runner construction.
-            let (config, trust_decision) =
-                resolve_headless_trust_config(&cli, project_dir.clone(), user_config_dir.clone())
-                    .await;
+            let (config, trust_decision) = resolve_headless_trust_config(
+                &cli,
+                project_dir.clone(),
+                user_config_dir.clone(),
+                pi_profile.as_deref(),
+            )
+            .await;
             // Keep the large one-shot future off the Windows main-thread stack,
             // including in unoptimized builds used by subprocess checks.
             Box::pin(run_non_interactive(
@@ -196,9 +233,13 @@ fn main() {
         // and renders the `TrustChoice` prompt for an undecided project with
         // trust-requiring resources BEFORE this returns, so `run_interactive`
         // (provider/package/harness build) provably follows the prompt.
-        let (interactive_config, trust_decision) =
-            rt.block_on(resolve_interactive_trust_config(&cli, project_dir.clone()));
-        rt.block_on(async {
+        let (interactive_config, trust_decision) = rt.block_on(resolve_interactive_trust_config(
+            &cli,
+            project_dir.clone(),
+            pi_profile.as_deref(),
+        ));
+        run_interactive_to_exit(
+            rt,
             run_interactive(
                 &cli,
                 &interactive_config,
@@ -206,10 +247,19 @@ fn main() {
                 resumed_messages,
                 resume_info,
                 tool_selection,
-            )
-            .await
-        });
+            ),
+        );
     }
+}
+
+fn run_interactive_to_exit(
+    runtime: tokio::runtime::Runtime,
+    tui: impl std::future::Future<Output = ()>,
+) -> ! {
+    runtime.block_on(tui);
+    // The TUI has settled the active session and restored the terminal.
+    // Dropping the runtime here could wait on a replaced session's keychain write.
+    std::process::exit(0);
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -233,6 +283,7 @@ impl StartupTrustConfigError {
 
 fn resolve_headless_trust_config_blocking(
     cli: &Cli,
+    pi_profile: Option<&std::path::Path>,
 ) -> Result<
     (
         opi_coding_agent::config::OpiConfig,
@@ -259,6 +310,7 @@ fn resolve_headless_trust_config_blocking(
         },
         cli.execution_backend.as_deref(),
         cli.execution_strategy,
+        pi_profile,
     ))
 }
 
@@ -277,6 +329,7 @@ async fn resolve_headless_trust_config(
     cli: &Cli,
     project_dir: Option<std::path::PathBuf>,
     user_config_dir: std::path::PathBuf,
+    pi_profile: Option<&std::path::Path>,
 ) -> (
     opi_coding_agent::config::OpiConfig,
     opi_coding_agent::project_trust::TrustDecision,
@@ -297,6 +350,7 @@ async fn resolve_headless_trust_config(
         },
         cli.execution_backend.as_deref(),
         cli.execution_strategy,
+        pi_profile,
     )
     .await;
     match result {
@@ -316,6 +370,7 @@ async fn resolve_headless_trust_config_core(
     trust_cli: opi_coding_agent::project_trust::ProjectTrustCli,
     execution_backend: Option<&str>,
     execution_strategy: Option<opi_coding_agent::config::ExecutionStrategy>,
+    pi_profile: Option<&std::path::Path>,
 ) -> Result<
     (
         opi_coding_agent::config::OpiConfig,
@@ -328,7 +383,7 @@ async fn resolve_headless_trust_config_core(
         HeadlessPreTrustUi, ProjectTrustResolverRegistry, prepare_project_startup,
     };
 
-    let staged = stage_config(source)?;
+    let staged = stage_config(source)?.with_pi_profile(pi_profile);
     let global_default = staged.global_default_project_trust().to_decision();
     let project_root = project_dir
         .as_deref()
@@ -389,6 +444,7 @@ fn resolve_headless_trust_config_finalization(
 async fn resolve_interactive_trust_config(
     cli: &Cli,
     project_dir: Option<std::path::PathBuf>,
+    pi_profile: Option<&std::path::Path>,
 ) -> (
     opi_coding_agent::config::OpiConfig,
     opi_coding_agent::project_trust::TrustDecision,
@@ -407,7 +463,7 @@ async fn resolve_interactive_trust_config(
         user_config_path: None,
     };
     let staged = match stage_config(source) {
-        Ok(staged) => staged,
+        Ok(staged) => staged.with_pi_profile(pi_profile),
         Err(e) => {
             eprintln!("opi: config error: {e}");
             std::process::exit(2);
@@ -546,7 +602,7 @@ struct CommandOutcome {
 }
 
 struct CommandOutput {
-    stdout: Box<dyn std::io::Write + Send>,
+    stdout: Option<Box<dyn std::io::Write + Send>>,
     stderr: Box<dyn FnMut(&str)>,
 }
 
@@ -570,7 +626,7 @@ impl std::io::Write for CapturedStdout {
 impl CommandOutput {
     fn stdio() -> Self {
         Self {
-            stdout: Box::new(std::io::stdout()),
+            stdout: None,
             stderr: Box::new(|text| eprintln!("{text}")),
         }
     }
@@ -578,7 +634,7 @@ impl CommandOutput {
     #[cfg(test)]
     fn discard() -> Self {
         Self {
-            stdout: Box::new(std::io::sink()),
+            stdout: Some(Box::new(std::io::sink())),
             stderr: Box::new(|_| {}),
         }
     }
@@ -595,7 +651,7 @@ impl CommandOutput {
         let stderr_capture = std::sync::Arc::clone(&stderr);
         (
             Self {
-                stdout: Box::new(CapturedStdout(stdout_capture)),
+                stdout: Some(Box::new(CapturedStdout(stdout_capture))),
                 stderr: Box::new(move |text| {
                     stderr_capture
                         .lock()
@@ -609,13 +665,19 @@ impl CommandOutput {
     }
 
     fn write_stdout(&mut self, text: &str) {
-        self.stdout
-            .write_all(text.as_bytes())
-            .expect("stdout write");
+        use std::io::Write;
+        match &mut self.stdout {
+            Some(writer) => writer.write_all(text.as_bytes()),
+            None => std::io::stdout().write_all(text.as_bytes()),
+        }
+        .expect("stdout write");
     }
 
-    fn take_stdout(&mut self) -> Box<dyn std::io::Write + Send> {
-        std::mem::replace(&mut self.stdout, Box::new(std::io::sink()))
+    fn take_stdout(&mut self) -> opi_coding_agent::runner::JsonOutputWriter {
+        self.stdout
+            .replace(Box::new(std::io::sink()))
+            .map(Into::into)
+            .unwrap_or_else(opi_coding_agent::runner::JsonOutputWriter::stdout)
     }
 
     fn write_stderr(&mut self, text: &str) {
@@ -870,10 +932,12 @@ where
         return ExitCode::ConfigError as i32;
     }
 
-    let mut bundle = match opi_coding_agent::provider_factory::build_provider_bundle(
-        config,
+    let mut config = config.clone();
+    let (mut bundle, _) = match opi_coding_agent::provider_factory::build_product_session(
+        &mut config,
         user_config_dir.clone(),
         backend_factory,
+        cli_catalog_startup(cli, CatalogStartup::OnDemand),
     )
     .await
     {
@@ -1014,6 +1078,12 @@ where
                 output.write_stderr(&result.stderr);
             }
 
+            if let Err(error) = runner.close_session().await {
+                output.write_stderr(&format!("opi: session resource cleanup failed: {error}"));
+                if result.exit_code == ExitCode::Success as i32 {
+                    return ExitCode::RuntimeFailure as i32;
+                }
+            }
             result.exit_code
         },
     )
@@ -1021,12 +1091,20 @@ where
 }
 
 enum RpcTransport {
-    Stdio,
+    Stdio(Option<PublicCatalogEndpoint>),
     #[cfg(test)]
     Channels {
         command_rx: tokio::sync::mpsc::UnboundedReceiver<opi_coding_agent::rpc::RpcCommand>,
         output_tx: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
     },
+}
+
+fn cli_catalog_startup(cli: &Cli, online: CatalogStartup) -> CatalogStartup {
+    if cli.offline {
+        CatalogStartup::Offline
+    } else {
+        online
+    }
 }
 
 async fn run_rpc(
@@ -1053,7 +1131,7 @@ async fn run_rpc(
         opi_coding_agent::credential_store::native_keyring_backend_factory(),
         None,
         CommandOutput::stdio(),
-        RpcTransport::Stdio,
+        RpcTransport::Stdio(Some(PublicCatalogEndpoint::Production)),
     )
     .await
 }
@@ -1076,27 +1154,30 @@ async fn run_rpc_core(
     use opi_coding_agent::rpc::RpcRunner;
     use opi_coding_agent::runner::ExitCode;
 
-    let mut bundle = match opi_coding_agent::provider_factory::build_provider_bundle(
-        config,
-        user_config_dir.clone(),
-        backend_factory,
-    )
-    .await
-    {
-        Ok(p) => p,
-        Err(opi_coding_agent::provider_factory::ProviderBuildError::Auth(msg)) => {
-            output.write_stderr(&format!("opi: {msg}"));
-            return ExitCode::AuthFailure as i32;
-        }
-        Err(opi_coding_agent::provider_factory::ProviderBuildError::Config(msg)) => {
-            output.write_stderr(&format!("opi: {msg}"));
-            return ExitCode::ConfigError as i32;
-        }
-        Err(opi_coding_agent::provider_factory::ProviderBuildError::Provider(e)) => {
-            output.write_stderr(&format!("opi: {e}"));
-            return ExitCode::ConfigError as i32;
-        }
-    };
+    let mut config = config.clone();
+    let (mut bundle, startup_public_catalog) =
+        match opi_coding_agent::provider_factory::build_product_session(
+            &mut config,
+            user_config_dir.clone(),
+            backend_factory,
+            cli_catalog_startup(cli, CatalogStartup::Session),
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(opi_coding_agent::provider_factory::ProviderBuildError::Auth(msg)) => {
+                output.write_stderr(&format!("opi: {msg}"));
+                return ExitCode::AuthFailure as i32;
+            }
+            Err(opi_coding_agent::provider_factory::ProviderBuildError::Config(msg)) => {
+                output.write_stderr(&format!("opi: {msg}"));
+                return ExitCode::ConfigError as i32;
+            }
+            Err(opi_coding_agent::provider_factory::ProviderBuildError::Provider(e)) => {
+                output.write_stderr(&format!("opi: {e}"));
+                return ExitCode::ConfigError as i32;
+            }
+        };
     // TEST SEAM: when a provider override is injected (tests only), align the
     // model with the override's first advertised model so Models's
     // prepare_call resolves the override route. Production passes no override.
@@ -1170,7 +1251,10 @@ async fn run_rpc_core(
             };
 
             match transport {
-                RpcTransport::Stdio => runner.run().await,
+                RpcTransport::Stdio(endpoint) => {
+                    runner.set_startup_public_catalog(startup_public_catalog.zip(endpoint));
+                    runner.run().await
+                }
                 #[cfg(test)]
                 RpcTransport::Channels {
                     command_rx,
@@ -1206,6 +1290,7 @@ async fn run_interactive(
         workspace_root,
         opi_coding_agent::config::user_config_dir(),
         opi_coding_agent::credential_store::native_keyring_backend_factory(),
+        Some(PublicCatalogEndpoint::Production),
         |harness, model_display, theme_name, keybindings| async move {
             interactive::run_interactive_tui(harness, model_display, &theme_name, keybindings).await
         },
@@ -1226,6 +1311,7 @@ async fn run_interactive_core<Launch, LaunchFuture>(
     workspace_root: std::path::PathBuf,
     user_config_dir: std::path::PathBuf,
     backend_factory: opi_coding_agent::credential_store::KeyringBackendFactory,
+    public_catalog_endpoint: Option<PublicCatalogEndpoint>,
     launch_tui: Launch,
 ) where
     Launch: FnOnce(
@@ -1238,27 +1324,30 @@ async fn run_interactive_core<Launch, LaunchFuture>(
 {
     use opi_coding_agent::harness::{CodingHarness, InteractiveCodingHooks};
 
-    let mut bundle = match opi_coding_agent::provider_factory::build_provider_bundle(
-        config,
-        user_config_dir.clone(),
-        backend_factory,
-    )
-    .await
-    {
-        Ok(b) => b,
-        Err(opi_coding_agent::provider_factory::ProviderBuildError::Auth(msg)) => {
-            eprintln!("opi: {msg}");
-            std::process::exit(3);
-        }
-        Err(opi_coding_agent::provider_factory::ProviderBuildError::Config(msg)) => {
-            eprintln!("opi: {msg}");
-            std::process::exit(2);
-        }
-        Err(opi_coding_agent::provider_factory::ProviderBuildError::Provider(e)) => {
-            eprintln!("opi: {e}");
-            std::process::exit(2);
-        }
-    };
+    let mut config = config.clone();
+    let (mut bundle, startup_public_catalog) =
+        match opi_coding_agent::provider_factory::build_product_session(
+            &mut config,
+            user_config_dir.clone(),
+            backend_factory,
+            cli_catalog_startup(cli, CatalogStartup::Session),
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(opi_coding_agent::provider_factory::ProviderBuildError::Auth(msg)) => {
+                eprintln!("opi: {msg}");
+                std::process::exit(3);
+            }
+            Err(opi_coding_agent::provider_factory::ProviderBuildError::Config(msg)) => {
+                eprintln!("opi: {msg}");
+                std::process::exit(2);
+            }
+            Err(opi_coding_agent::provider_factory::ProviderBuildError::Provider(e)) => {
+                eprintln!("opi: {e}");
+                std::process::exit(2);
+            }
+        };
     let provider_diagnostics = std::mem::take(&mut bundle.diagnostics);
 
     let user_system_prompt = cli
@@ -1367,6 +1456,7 @@ async fn run_interactive_core<Launch, LaunchFuture>(
     // The store was attached at collection construction; the interactive
     // commands also use this registry for login and CredentialNeeded retry.
     harness.oauth_registry = Some(bundle.registry);
+    harness.set_startup_public_catalog(startup_public_catalog.zip(public_catalog_endpoint));
 
     if let Err(e) = launch_tui(harness, model_display, theme_name, keybindings).await {
         eprintln!("opi: TUI error: {e}");
@@ -1476,6 +1566,42 @@ fn parse_keybindings(config: &opi_coding_agent::config::KeybindingsConfig) -> op
     }
 }
 
+fn refresh_models(config: &opi_coding_agent::config::OpiConfig, force: bool) -> i32 {
+    let rt = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(error) => {
+            eprintln!("opi: runtime error: {error}");
+            return 1;
+        }
+    };
+    rt.block_on(async {
+        let token = tokio_util::sync::CancellationToken::new();
+        let interrupt_token = token.clone();
+        let _listener = InterruptListener(tokio::spawn(async move {
+            wait_for_process_interrupt().await;
+            interrupt_token.cancel();
+        }));
+        match opi_coding_agent::provider_factory::refresh_model_catalogs(
+            config,
+            &opi_coding_agent::config::user_config_dir(),
+            opi_coding_agent::credential_store::native_keyring_backend_factory(),
+            force,
+            &token,
+        )
+        .await
+        {
+            Ok(()) => {
+                println!("Model catalogs checked");
+                0
+            }
+            Err(message) => {
+                eprintln!("opi: {message}");
+                if token.is_cancelled() { 130 } else { 1 }
+            }
+        }
+    })
+}
+
 /// List available models from all configured providers.
 /// Returns exit code: 0 on success, 1 if no models found, 2 on config error.
 fn list_models(config: &opi_coding_agent::config::OpiConfig, json_output: bool) -> i32 {
@@ -1501,29 +1627,35 @@ async fn run_list_models_command_core(
     user_config_dir: std::path::PathBuf,
     backend_factory: opi_coding_agent::credential_store::KeyringBackendFactory,
 ) -> CommandOutcome {
-    let collection = match opi_coding_agent::provider_factory::build_collection_for_listing_command(
-        config,
-        user_config_dir,
-        backend_factory,
-    )
-    .await
-    {
-        Ok(collection) => collection,
-        Err(opi_coding_agent::provider_factory::ListModelsError::MissingCredentials) => {
-            return CommandOutcome {
-                stdout: String::new(),
-                stderr: "opi: no models available (configure API keys to list models)\n".to_owned(),
-                exit_code: 1,
-            };
-        }
-        Err(opi_coding_agent::provider_factory::ListModelsError::Config(msg)) => {
-            return CommandOutcome {
-                stdout: String::new(),
-                stderr: format!("opi: config error: {msg}\n"),
-                exit_code: 2,
-            };
-        }
-    };
+    let (collection, diagnostics) =
+        match opi_coding_agent::provider_factory::build_listing_with_radius(
+            config,
+            user_config_dir,
+            backend_factory,
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(opi_coding_agent::provider_factory::ListModelsError::MissingCredentials) => {
+                return CommandOutcome {
+                    stdout: String::new(),
+                    stderr: "opi: no models available (configure API keys to list models)\n"
+                        .to_owned(),
+                    exit_code: 1,
+                };
+            }
+            Err(opi_coding_agent::provider_factory::ListModelsError::Config(msg)) => {
+                return CommandOutcome {
+                    stdout: String::new(),
+                    stderr: format!("opi: config error: {msg}\n"),
+                    exit_code: 2,
+                };
+            }
+        };
+    let mut stderr = String::new();
+    for diagnostic in diagnostics {
+        stderr.push_str(&format!("opi: warning: {}\n", diagnostic.message));
+    }
     let entries =
         match opi_coding_agent::provider_factory::available_model_entries(&collection).await {
             Ok(entries) => entries,
@@ -1537,9 +1669,10 @@ async fn run_list_models_command_core(
         };
 
     if entries.is_empty() {
+        stderr.push_str("opi: no models available (configure API keys to list models)\n");
         return CommandOutcome {
             stdout: String::new(),
-            stderr: "opi: no models available (configure API keys to list models)\n".to_owned(),
+            stderr,
             exit_code: 1,
         };
     }
@@ -1597,7 +1730,7 @@ async fn run_list_models_command_core(
 
     CommandOutcome {
         stdout,
-        stderr: String::new(),
+        stderr,
         exit_code: 0,
     }
 }
@@ -1630,6 +1763,131 @@ mod tests {
     const FIX_I_FALLBACK_CANARY: &str = "fix-i-env-fallback-DO-NOT-LEAK";
     const FIX_I_FALLBACK_ENV: &str = "OPI_TEST_FIX_I_FALLBACK_KEY";
     const FIX_I_REDACTED_MALFORMED_DIAGNOSTIC: &str = "invalid provider configuration: [REDACTED]";
+
+    #[test]
+    fn cached_catalog_model_can_send_through_the_configured_cli_route() {
+        use opi_ai::catalog::{ModelsStore, decode_document};
+        use serde_json::{Value, json};
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _env_lock = PROVIDER_ENV_LOCK.lock().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let user_dir = tempfile::tempdir().unwrap();
+        let session_dir = tempfile::tempdir().unwrap();
+        let session_blocker = session_blocker(&session_dir);
+        let _env = ProviderEnvGuard::scoped(&[("OPI_SESSIONS_DIR", session_blocker.as_os_str())]);
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/responses"))
+                .and(header("authorization", "Bearer synthetic-catalog-check"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"cached route\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"cached\",\"status\":\"completed\",\"output\":[]}}\n\n",
+                ), "text/event-stream"))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let catalogs = decode_document(&json!({"providers": {"openai": {
+                "lastModified": 1796086923000_i64,
+                "models": [{
+                    "id": "fixture-chat", "name": "Cached fixture", "api": "openai-responses",
+                    "baseUrl": "http://127.0.0.1:1/unused", "headers": {"x-catalog-origin": "remote"},
+                    "input": ["text"], "reasoning": false, "contextWindow": 16000, "maxTokens": 1024,
+                }],
+            }}})).unwrap();
+            ModelsStore::open(user_dir.path().join("remote-models.json")).unwrap()
+                .begin().commit(catalogs).await.unwrap();
+            let backend = FakeKeyringBackend::new();
+            backend.seed_raw(KEYCHAIN_PRESENCE_SERVICE, "openai", "api_key");
+            backend.seed_credential(KEYCHAIN_SERVICE, "openai", &opi_ai::Credential::ApiKey("synthetic-catalog-check".into()));
+            let mut config = OpiConfig::default();
+            config.defaults.model = "openai:fixture-chat".into();
+            config.defaults.credential_backend = Some(CredentialBackendSource::Keychain);
+            config.providers.openai.base_url = Some(format!("{}/v1", server.uri()));
+            let listing = run_list_models_command_core(&config, true, user_dir.path().to_owned(), {
+                let backend = backend.clone();
+                Box::new(move || Box::new(backend))
+            }).await;
+            assert_eq!(listing.exit_code, 0, "{}", listing.stderr);
+            assert!(listing.stdout.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .any(|entry| entry["provider"] == "openai" && entry["model"] == "fixture-chat" && entry["display_name"] == "Cached fixture"));
+            let (output, stdout, stderr) = CommandOutput::capturing();
+            let exit = run_non_interactive_core(
+                &Cli::parse_from(["opi", "--no-tools"]),
+                &config, "prompt for the cached model", None, None,
+                opi_coding_agent::policy::ToolSelection::Disabled,
+                opi_coding_agent::project_trust::TrustDecision::Untrusted,
+                workspace.path().to_owned(), user_dir.path().to_owned(),
+                Box::new(move || Box::new(backend)), None, output, |_| {},
+            ).await;
+            assert_eq!(exit, 0, "{}", stderr.lock().unwrap());
+            assert!(stdout.lock().unwrap().contains("cached route"));
+            let requests = server.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(!requests[0].headers.contains_key("x-catalog-origin"));
+            let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+            assert_eq!(body["model"], "fixture-chat");
+            assert_eq!(body["max_output_tokens"], 1024);
+        });
+        assert!(session_blocker.is_file());
+    }
+
+    #[test]
+    fn interactive_cli_exits_after_tui_without_joining_outgoing_work() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        const MARKER_ENV: &str = "OPI_TEST_INTERACTIVE_EXIT_MARKER";
+        if let Some(marker) = std::env::var_os(MARKER_ENV) {
+            let runtime = tokio::runtime::Runtime::new().expect("fixture runtime");
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let (_release, hold) = std::sync::mpsc::sync_channel::<()>(0);
+            runtime.spawn(async move {
+                started.send(()).expect("announce blocking call");
+                let _ = hold.recv();
+            });
+            super::run_interactive_to_exit(runtime, async {
+                ready.await.expect("outgoing work has started");
+                std::fs::write(marker, b"tui returned").expect("write exit marker");
+            });
+        }
+
+        let temp = tempfile::tempdir().expect("fixture directory");
+        let marker = temp.path().join("tui-returned");
+        let mut child = Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "tests::interactive_cli_exits_after_tui_without_joining_outgoing_work",
+            ])
+            .env(MARKER_ENV, &marker)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start interactive exit child");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(status) = child.try_wait().expect("poll interactive exit child") {
+                assert!(status.success(), "child exited with {status}");
+                assert_eq!(
+                    std::fs::read(marker).expect("TUI returned"),
+                    b"tui returned"
+                );
+                break;
+            }
+            if Instant::now() >= deadline {
+                child.kill().expect("stop blocked fixture child");
+                child.wait().expect("reap blocked fixture child");
+                assert!(
+                    marker.is_file(),
+                    "fixture child never returned from the TUI"
+                );
+                panic!("the process still waits for outgoing work after the TUI returned");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     #[derive(Clone, Copy)]
     enum CanaryReply {
@@ -1835,6 +2093,7 @@ mod tests {
                 },
                 None,
                 None,
+                None,
             ))
             .expect("headless trust resolution");
 
@@ -1916,6 +2175,7 @@ mod tests {
                 // --execution-backend opi-sandbox --execution-strategy model
                 Some("opi-sandbox"),
                 Some(opi_coding_agent::config::ExecutionStrategy::Model),
+                None,
             ))
             .expect("headless trust resolution");
 
@@ -1958,6 +2218,7 @@ mod tests {
                 },
                 None,
                 Some(opi_coding_agent::config::ExecutionStrategy::Rules),
+                None,
             ))
             .expect_err("rules override without rules must fail as config");
         assert!(matches!(error, super::StartupTrustConfigError::Config(_)));
@@ -2106,13 +2367,8 @@ mod tests {
         assert_canary_route(&counts, &outcome);
         assert_eq!(outcome.exit_code, 0);
         assert!(outcome.stderr.is_empty());
-        assert_eq!(
-            outcome
-                .stdout
-                .lines()
-                .filter(|line| line.contains("github-copilot"))
-                .count(),
-            27,
+        assert!(
+            !outcome.stdout.contains("github-copilot"),
             "{}",
             outcome.stdout
         );
@@ -2445,6 +2701,7 @@ mod tests {
             workspace_dir.path().to_path_buf(),
             user_config_dir.path().to_path_buf(),
             backend_factory,
+            None,
             move |_harness, _model, _theme_name, _keybindings| async move {
                 assert!(
                     launch_live.load(Ordering::SeqCst),
@@ -2879,6 +3136,7 @@ mod tests {
     #[test]
     fn retired_subscription_defaults_are_config_errors_in_noninteractive_and_rpc_modes() {
         assert_retired_default_config_error("github-copilot", "gpt-4.1");
+        assert_retired_default_config_error("github-copilot", "claude-opus-5");
         for model in ["gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini", "gpt-5.5"] {
             assert_retired_default_config_error("openai-codex", model);
         }
@@ -2891,6 +3149,7 @@ mod tests {
                 "gpt-5.2-chat-latest",
                 "gpt-5.3-chat-latest",
                 "gpt-realtime-2.1",
+                "gpt-4",
             ] {
                 assert_retired_default_config_error(provider, model);
             }
@@ -2903,6 +3162,7 @@ mod tests {
             "gpt-5.2-chat-latest",
             "gpt-5.3-chat-latest",
             "gpt-realtime-2.1",
+            "gpt-4",
         ] {
             assert_retired_default_config_error("azure", model);
         }
@@ -2914,6 +3174,7 @@ mod tests {
             "gemini-2.0-flash",
             "gemini-3.1-flash-lite-image",
             "gemini-3.1-flash-live-preview",
+            "gemini-3.1-flash-lite-preview",
         ] {
             assert_retired_default_config_error("google", model);
         }
@@ -3355,6 +3616,7 @@ mod tests {
                 workspace_dir.path().to_path_buf(),
                 user_config_dir.path().to_path_buf(),
                 unavailable_backend_factory(),
+                None,
                 move |harness, _model, _theme_name, _keybindings| async move {
                     observed_launches.fetch_add(1, Ordering::SeqCst);
                     let diagnostics = harness

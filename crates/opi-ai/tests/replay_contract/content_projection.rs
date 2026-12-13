@@ -172,7 +172,7 @@ fn tool_result_images_preserve_association_order_and_failure_flag() {
     assert_eq!(error_block["is_error"], json!(true));
     assert_eq!(
         error_block["content"],
-        json!([{"type": "text", "text": "(image attached after the tool results)"}])
+        "(image attached after the tool results)"
     );
     let follow_up = &messages[2]["content"];
     assert_eq!(follow_up[1]["type"], "text");

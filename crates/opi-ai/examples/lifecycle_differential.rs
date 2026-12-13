@@ -16,7 +16,7 @@ use opi_ai::models::{ChatCall, CompatMetadata};
 use opi_ai::provider::{
     EventStream, ProviderError, ProviderErrorSummary, Request, extract_diagnostic_error,
 };
-use opi_ai::stream::{AssistantStreamEvent, CallFailure, ChatStream, StopReason};
+use opi_ai::stream::{AssistantStreamEvent, CallFailure, StopReason};
 use opi_ai::telemetry::{
     AI_FIRST_CHUNK, AI_FIRST_CHUNK_DURATION, AI_POLL_SPAN, AI_REQUEST_DURATION, AI_REQUEST_SPAN,
 };
@@ -43,6 +43,9 @@ use tracing::Level;
 use tracing_core::field::{Field, Visit};
 use tracing_core::span::{Attributes as TracingAttributes, Id, Record};
 use tracing_core::{Dispatch, Event, Metadata, Subscriber, dispatcher};
+
+#[path = "lifecycle_differential/model_error.rs"]
+mod model_error;
 
 #[derive(Clone, Debug, Default, Serialize)]
 struct Observations {
@@ -101,12 +104,12 @@ struct ControlledSource {
     eof_gate: Option<SourceGate>,
     dropped: Option<oneshot::Sender<()>>,
     message: AssistantMessage,
+    terminal_error: Option<ProviderError>,
     state: SourceState,
 }
 
 struct SourceGate {
     reached: Option<oneshot::Sender<()>>,
-    repolled: Option<oneshot::Sender<()>>,
     release: oneshot::Receiver<()>,
 }
 
@@ -117,7 +120,6 @@ impl SourceGate {
         (
             Self {
                 reached: Some(reached_tx),
-                repolled: None,
                 release: release_rx,
             },
             reached_rx,
@@ -125,17 +127,9 @@ impl SourceGate {
         )
     }
 
-    fn report_repoll(&mut self) -> oneshot::Receiver<()> {
-        let (tx, rx) = oneshot::channel();
-        self.repolled = Some(tx);
-        rx
-    }
-
     fn poll_release(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         if let Some(reached) = self.reached.take() {
             reached.send(()).expect("driver waits at source gate");
-        } else if let Some(repolled) = self.repolled.take() {
-            repolled.send(()).expect("driver waits for the second poll");
         }
         Pin::new(&mut self.release)
             .poll(cx)
@@ -146,6 +140,7 @@ impl SourceGate {
 enum SourceState {
     Start,
     AtGate,
+    ErrorAfterDelta,
     Tail,
     End,
 }
@@ -169,12 +164,32 @@ impl Stream for ControlledSource {
                 if self.terminal_gate.poll_release(cx).is_pending() {
                     return Poll::Pending;
                 }
+                if self.terminal_error.is_some() {
+                    self.state = SourceState::ErrorAfterDelta;
+                    let delta = "controlled partial".to_owned();
+                    self.message.content.push(AssistantContent::Text {
+                        text: delta.clone(),
+                        signature: None,
+                    });
+                    let mut partial = self.message.clone();
+                    partial.stop_reason = StopReason::Pending;
+                    return Poll::Ready(Some(Ok(AssistantStreamEvent::TextDelta {
+                        content_index: 0,
+                        delta,
+                        partial,
+                    })));
+                }
                 self.observations.lock().unwrap().terminal_count += 1;
                 self.state = SourceState::Tail;
                 Poll::Ready(Some(Ok(AssistantStreamEvent::Done {
                     reason: StopReason::Stop,
                     message: self.message.clone(),
                 })))
+            }
+            SourceState::ErrorAfterDelta => {
+                self.observations.lock().unwrap().terminal_count += 1;
+                self.state = SourceState::Tail;
+                Poll::Ready(Some(Err(self.terminal_error.take().unwrap())))
             }
             SourceState::Tail => {
                 if let Some(gate) = &mut self.eof_gate
@@ -244,24 +259,30 @@ fn controlled_call(
     dropped: oneshot::Sender<()>,
     emit_start: bool,
 ) -> ChatCall {
+    let source = ControlledSource {
+        observations: observations.clone(),
+        terminal_gate,
+        eof_gate,
+        dropped: Some(dropped),
+        message: AssistantMessage {
+            provider: "lifecycle-differential".into(),
+            ..base_assistant()
+        },
+        terminal_error: None,
+        state: if emit_start {
+            SourceState::Start
+        } else {
+            SourceState::AtGate
+        },
+    };
+    start_controlled_call(request, source)
+}
+
+fn start_controlled_call(request: Request, source: ControlledSource) -> ChatCall {
     let provider = ControlledProvider {
         models: MockProvider::new("seed", vec![]).models().to_vec(),
-        source: Mutex::new(Some(ControlledSource {
-            observations: observations.clone(),
-            terminal_gate,
-            eof_gate,
-            dropped: Some(dropped),
-            message: AssistantMessage {
-                provider: "lifecycle-differential".into(),
-                ..base_assistant()
-            },
-            state: if emit_start {
-                SourceState::Start
-            } else {
-                SourceState::AtGate
-            },
-        })),
-        observations: observations.clone(),
+        observations: source.observations.clone(),
+        source: Mutex::new(Some(source)),
     };
     let models = single_route_collection(Box::new(provider));
     let model = models
@@ -1525,6 +1546,15 @@ fn deferred_poll_snapshot(
     (spans, measurements)
 }
 
+async fn wait_for_deferred_poll_end(recorder: &Recorder, span_index: usize) {
+    bounded(async {
+        while recorder.spans()[span_index].end_sequence.is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
 async fn observe_deferred_wait0() -> Value {
     let (models, backend, handle, _) = deferred_fixture(1, None);
     let recorder = Recorder::default();
@@ -1557,7 +1587,7 @@ async fn observe_deferred_wait0() -> Value {
             .skip(metric_offset)
             .map(|measurement| measurement.definition.name)
             .collect();
-        tokio::task::yield_now().await;
+        wait_for_deferred_poll_end(&recorder, span_offset).await;
 
         let (spans, measurements) =
             deferred_poll_snapshot(&recorder, parent_id, span_offset, metric_offset);
@@ -1615,6 +1645,7 @@ async fn observe_gated_deferred_fetch(scenario: &str, started: bool) -> Value {
         eof_gate: Some(eof_gate),
         dropped: Some(dropped_tx),
         message: ready,
+        terminal_error: None,
         state: SourceState::Start,
     });
     let recorder = Recorder::default();
@@ -1654,9 +1685,7 @@ async fn observe_gated_deferred_fetch(scenario: &str, started: bool) -> Value {
         ..Default::default()
     };
     let mut fetch = std::pin::pin!(async {
-        if scenario == DEFERRED_READY_BEFORE_EOF {
-            models.fetch_deferred_ready(&handle, call).await
-        } else if started {
+        if started {
             models.stream_deferred(&handle, call).start().result().await
         } else {
             models.fetch_deferred(&handle, call).await
@@ -1683,6 +1712,7 @@ async fn observe_gated_deferred_fetch(scenario: &str, started: bool) -> Value {
         };
         steps.push(observe_failure("local-cancel-observed"));
         bounded(dropped_rx).await.expect("source is released");
+        wait_for_deferred_poll_end(&recorder, 1).await;
         steps.push(observe_failure("source-released"));
         steps.push(observe_deferred_refetch(&models, &backend, &handle).await);
         drop(release_terminal);
@@ -1726,6 +1756,7 @@ async fn observe_gated_deferred_fetch(scenario: &str, started: bool) -> Value {
             .await
             .expect("controlled deferred fetch succeeds"),
     };
+    wait_for_deferred_poll_end(&recorder, 1).await;
     if local_cancel.is_some() {
         steps.push(observe("local-cancel-observed", Some(&result)));
     }
@@ -1740,41 +1771,29 @@ async fn observe_gated_deferred_fetch(scenario: &str, started: bool) -> Value {
     })
 }
 
-enum DeferredStreamMode {
-    Direct,
-    DirectStopAfterDone,
-    DirectStopAfterPendingTail,
-    DirectStopAfterEof,
-    DirectCancelAfterDone,
-    Started,
-    DroppedConsumer,
-    StartedAfterDone,
-    ResumeAfterNext(DeferredTailResume),
-}
-
 #[derive(Clone, Copy)]
-enum DeferredTailResume {
-    Result,
-    Started,
-    Detached,
+enum DeferredConsumerStop {
+    AfterDone,
+    AfterEof,
 }
 
-async fn observe_deferred_stream_mode(mode: DeferredStreamMode) -> Vec<Value> {
+async fn observe_deferred_stream_mode(stop_after: Option<DeferredConsumerStop>) -> Vec<Value> {
     let auth_calls = Arc::new(AtomicU32::new(0));
-    let resolver = Arc::new(CountingAuthResolver::new(auth_calls.clone()));
-    let (models, backend, handle, ready) = deferred_fixture(0, Some(resolver));
+    let (models, backend, handle, ready) = deferred_fixture(
+        0,
+        Some(Arc::new(CountingAuthResolver::new(auth_calls.clone()))),
+    );
     let observations = Shared::default();
     let (terminal_gate, terminal_reached, release_terminal) = SourceGate::new();
-    let (mut eof_gate, eof_reached, release_eof) = SourceGate::new();
-    let eof_repolled =
-        matches!(mode, DeferredStreamMode::ResumeAfterNext(_)).then(|| eof_gate.report_repoll());
-    let (dropped_tx, mut dropped_rx) = oneshot::channel();
+    let (eof_gate, eof_reached, release_eof) = SourceGate::new();
+    let (dropped_tx, dropped_rx) = oneshot::channel();
     *backend.gated_source.lock().unwrap() = Some(ControlledSource {
         observations: observations.clone(),
         terminal_gate,
         eof_gate: Some(eof_gate),
         dropped: Some(dropped_tx),
-        message: ready,
+        message: ready.clone(),
+        terminal_error: None,
         state: SourceState::Start,
     });
     let recorder = Recorder::default();
@@ -1783,385 +1802,132 @@ async fn observe_deferred_stream_mode(mode: DeferredStreamMode) -> Vec<Value> {
         .start_span(SpanOptions::new("lifecycle-probe"))
         .expect("start caller span");
     let parent_id = recorder.spans()[0].id;
-    let finish_probe = matches!(
-        mode,
-        DeferredStreamMode::DirectStopAfterDone
-            | DeferredStreamMode::DirectStopAfterPendingTail
-            | DeferredStreamMode::DirectStopAfterEof
-    )
-    .then(|| {
-        Arc::new(TelemetryFault {
-            site: FaultSite::ObservePollFinish,
-            source: observations.clone(),
-            ..Default::default()
-        })
+    let finish_probe = Arc::new(TelemetryFault {
+        site: FaultSite::ObservePollFinish,
+        source: observations.clone(),
+        ..Default::default()
     });
-    let telemetry = match &finish_probe {
-        Some(fault) => TelemetryContext::new(Arc::new(FaultingContext {
-            inner: parent.context(),
-            recorder: recorder.clone(),
-            fault: fault.clone(),
-        })),
-        None => parent.context(),
+    let telemetry = TelemetryContext::new(Arc::new(FaultingContext {
+        inner: parent.context(),
+        recorder: recorder.clone(),
+        fault: finish_probe.clone(),
+    }));
+    let prefix = match stop_after {
+        Some(DeferredConsumerStop::AfterDone) => "stop-after-done-",
+        Some(DeferredConsumerStop::AfterEof) => "stop-after-public-eof-",
+        None => "",
     };
-    let mut steps = Vec::new();
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let prefix = match mode {
-        DeferredStreamMode::DirectStopAfterDone => "stop-after-done-",
-        DeferredStreamMode::DirectStopAfterPendingTail => "stop-after-pending-tail-",
-        DeferredStreamMode::DirectStopAfterEof => "stop-after-public-eof-",
-        DeferredStreamMode::DirectCancelAfterDone => "cancel-after-done-",
-        DeferredStreamMode::ResumeAfterNext(DeferredTailResume::Result) => "resume-result-",
-        DeferredStreamMode::ResumeAfterNext(DeferredTailResume::Started) => "resume-started-",
-        DeferredStreamMode::ResumeAfterNext(DeferredTailResume::Detached) => "resume-detached-",
-        _ => "",
-    };
-    let mut observe = |name, delivery: Value, eof_gate_reached| {
+    let observe = |name, delivery: Value, eof_gate_reached| {
         let (spans, measurements) = deferred_poll_snapshot(&recorder, parent_id, 1, 0);
-        let mut step = json!({
-            "name": format!("{prefix}{name}"), "observed": snapshot(&observations), "eof_gate_reached": eof_gate_reached,
+        json!({
+            "name": format!("{prefix}{name}"),
+            "observed": snapshot(&observations),
+            "eof_gate_reached": eof_gate_reached,
             "auth_calls": auth_calls.load(Ordering::SeqCst),
-            "dispatches": &*backend.dispatches.lock().unwrap(), "delivery": delivery,
+            "dispatches": &*backend.dispatches.lock().unwrap(),
+            "delivery": delivery,
             "remote_cancel_calls": backend.remote_cancel_calls.load(Ordering::Relaxed),
-            "spans": spans, "measurements": measurements,
-        });
-        if let Some(probe) = &finish_probe {
-            step["poll_finish_source_dropped"] = json!(&*probe.attempts.lock().unwrap());
-        }
-        if matches!(
-            mode,
-            DeferredStreamMode::DirectCancelAfterDone | DeferredStreamMode::ResumeAfterNext(_)
-        ) {
-            step["local_cancelled"] = json!(cancel.is_cancelled());
-            step["backend_cancelled"] = json!(
-                backend
-                    .gated_cancel
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .map(|token| token.is_cancelled())
-            );
-        }
-        steps.push(step);
+            "poll_finish_source_dropped": &*finish_probe.attempts.lock().unwrap(),
+            "spans": spans,
+            "measurements": measurements,
+        })
     };
-    let done = |item| {
-        let Some(Ok(AssistantStreamEvent::Done { reason, message })) = item else {
-            panic!("expected one successful Done");
-        };
-        json!({"kind": "done", "reason": reason.as_str(), "message": deferred_result_snapshot(&message)})
-    };
-    let stream = models.stream_deferred(
+    let mut stream = models.stream_deferred(
         &handle,
         DeferredFetchCall {
-            cancel: cancel.clone(),
             telemetry_context: Some(telemetry),
             ..Default::default()
         },
     );
-    match mode {
-        DeferredStreamMode::Started => {
-            let mut stream = stream.start();
-            bounded(terminal_reached)
-                .await
-                .expect("started source reaches terminal gate before consumption");
-            assert!(matches!(
-                bounded(stream.next()).await,
-                Some(Ok(AssistantStreamEvent::Start { .. }))
-            ));
-            observe(
-                "started-terminal-gate-held",
-                json!({"kind": "start"}),
-                !eof_reached.is_empty(),
-            );
-            release_terminal.send(()).expect("release terminal gate");
-            bounded(eof_reached)
-                .await
-                .expect("started source reaches the EOF gate");
-            let delivery = done(
-                stream
-                    .next()
-                    .now_or_never()
-                    .expect("started Done is available while source EOF is held"),
-            );
-            observe("started-done-observed", delivery, true);
-            assert!(stream.next().now_or_never().is_none());
-            observe(
-                "started-next-eof-gate-held",
-                json!({"kind": "pending"}),
-                true,
-            );
-            release_eof.send(()).expect("release source EOF");
-            assert!(bounded(stream.next()).await.is_none());
-            observe("started-public-eof-observed", json!({"kind": "eof"}), true);
-            let result = bounded(stream.result())
-                .await
-                .expect("started stream result");
-            observe(
-                "started-result-observed",
-                json!({"kind": "result", "message": deferred_result_snapshot(&result)}),
-                true,
-            );
-        }
-        DeferredStreamMode::DroppedConsumer => {
-            let stream = stream.start();
-            bounded(terminal_reached)
-                .await
-                .expect("started source reaches the terminal gate");
-            drop(stream);
-            release_terminal
-                .send(())
-                .expect("release terminal gate after consumer Drop");
-            bounded(eof_reached)
-                .await
-                .expect("detached source reaches the EOF gate");
-            observe(
-                "consumer-dropped-eof-gate-held",
-                json!({"kind": "detached"}),
-                true,
-            );
-            release_eof.send(()).expect("release source EOF");
-            // The current-thread worker finishes the poll in the same turn as source Drop.
-            bounded(dropped_rx)
-                .await
-                .expect("detached source is released");
-            observe(
-                "consumer-dropped-source-released",
-                json!({"kind": "detached"}),
-                true,
-            );
-        }
-        DeferredStreamMode::StartedAfterDone => {
-            let mut stream = stream;
-            release_terminal.send(()).expect("release terminal gate");
-            assert!(matches!(
-                bounded(stream.next()).await,
-                Some(Ok(AssistantStreamEvent::Start { .. }))
-            ));
-            let delivery = done(bounded(stream.next()).await);
-            observe(
-                "before-start-done-observed",
-                delivery,
-                !eof_reached.is_empty(),
-            );
 
-            let mut stream = stream.start();
-            bounded(eof_reached)
-                .await
-                .expect("started collector drives its retained source");
-            assert!(stream.next().now_or_never().is_none());
-            observe(
-                "cached-terminal-eof-gate-held",
-                json!({"kind": "pending"}),
-                true,
-            );
-            release_eof.send(()).expect("release source EOF");
-            assert!(bounded(stream.next()).await.is_none());
-            observe(
-                "cached-terminal-public-eof-observed",
-                json!({"kind": "eof"}),
-                true,
-            );
-            let result = bounded(stream.result())
-                .await
-                .expect("cached terminal result");
-            observe(
-                "cached-terminal-result-observed",
-                json!({"kind": "result", "message": deferred_result_snapshot(&result)}),
-                true,
-            );
-        }
-        DeferredStreamMode::Direct
-        | DeferredStreamMode::DirectStopAfterDone
-        | DeferredStreamMode::DirectStopAfterPendingTail
-        | DeferredStreamMode::DirectStopAfterEof
-        | DeferredStreamMode::DirectCancelAfterDone
-        | DeferredStreamMode::ResumeAfterNext(_) => {
-            let mut stream = stream;
-            assert!(matches!(
-                bounded(stream.next()).await,
-                Some(Ok(AssistantStreamEvent::Start { .. }))
-            ));
-            assert!(stream.next().now_or_never().is_none());
-            bounded(terminal_reached)
-                .await
-                .expect("source reaches terminal gate");
-            observe(
-                "terminal-gate-held",
-                json!({"kind": "start"}),
-                !eof_reached.is_empty(),
-            );
-            release_terminal.send(()).expect("release terminal gate");
-            let delivery = done(bounded(stream.next()).await);
-            observe("done-observed", delivery, !eof_reached.is_empty());
-            if matches!(
-                mode,
-                DeferredStreamMode::DirectStopAfterDone
-                    | DeferredStreamMode::DirectStopAfterPendingTail
-            ) {
-                let tail_polled = matches!(mode, DeferredStreamMode::DirectStopAfterPendingTail);
-                if tail_polled {
-                    assert!(futures_util::poll!(stream.next()).is_pending());
-                    bounded(eof_reached)
-                        .await
-                        .expect("tail is held before Drop");
-                    observe("next-eof-gate-held", json!({"kind": "pending"}), true);
-                }
-                drop(stream);
-                assert_eq!(dropped_rx.try_recv(), Ok(()), "Drop releases the source");
-                assert!(!cancel.is_cancelled());
-                observe("consumer-stopped", json!({"kind": "stopped"}), tail_polled);
-                assert!(
-                    release_eof.send(()).is_err(),
-                    "source EOF gate is gone after consumer Drop"
-                );
-                observe("after-eof-release", json!({"kind": "stopped"}), tail_polled);
-            } else if let DeferredStreamMode::ResumeAfterNext(resume) = mode {
-                observe_deferred_tail_resumption(
-                    stream,
-                    resume,
-                    eof_reached,
-                    eof_repolled.expect("resume control observes the next source poll"),
-                    release_eof,
-                    dropped_rx,
-                    |name, delivery| observe(name, delivery, true),
-                )
-                .await;
-            } else {
-                let mut next_eof = stream.next();
-                assert!(
-                    futures_util::poll!(&mut next_eof).is_pending(),
-                    "direct iteration waits for the retained source tail"
-                );
-                bounded(eof_reached)
-                    .await
-                    .expect("final next reaches source EOF gate");
-                observe("next-eof-gate-held", json!({"kind": "pending"}), true);
-                let held_eof = if matches!(mode, DeferredStreamMode::DirectCancelAfterDone) {
-                    cancel.cancel();
-                    Some(release_eof)
-                } else {
-                    release_eof.send(()).expect("release source EOF");
-                    None
-                };
-                assert!(bounded(next_eof).await.is_none());
-                observe("public-eof-observed", json!({"kind": "eof"}), true);
-                if let Some(gate) = held_eof {
-                    assert!(
-                        gate.send(()).is_err(),
-                        "local cancel releases the held source"
-                    );
-                }
-                if matches!(mode, DeferredStreamMode::DirectStopAfterEof) {
-                    drop(stream);
-                    bounded(dropped_rx)
-                        .await
-                        .expect("source is already released");
-                    observe("consumer-stopped", json!({"kind": "stopped"}), true);
-                } else {
-                    assert!(bounded(stream.next()).await.is_none());
-                    let result = bounded(stream.result())
-                        .await
-                        .expect("cached direct result");
-                    observe(
-                        "source-released",
-                        json!({"kind": "result", "message": deferred_result_snapshot(&result)}),
-                        true,
-                    );
-                }
-            }
-        }
+    // Auth and dispatch run before the consumer polls anything.
+    bounded(terminal_reached)
+        .await
+        .expect("source reaches the terminal gate");
+    assert!(matches!(
+        bounded(stream.next()).await,
+        Some(Ok(AssistantStreamEvent::Start { .. }))
+    ));
+    let mut steps = vec![observe(
+        "terminal-gate-held",
+        json!({"kind": "start"}),
+        false,
+    )];
+    release_terminal.send(()).expect("release the terminal");
+    let Some(Ok(AssistantStreamEvent::Done { reason, message })) = bounded(stream.next()).await
+    else {
+        panic!("expected one successful Done");
+    };
+    assert_eq!(message, ready);
+    bounded(eof_reached)
+        .await
+        .expect("source reaches the EOF gate");
+    steps.push(observe(
+        "done-observed",
+        json!({
+            "kind": "done", "reason": reason.as_str(), "message": deferred_result_snapshot(&message)
+        }),
+        true,
+    ));
+
+    if !matches!(stop_after, Some(DeferredConsumerStop::AfterDone)) {
+        assert!(
+            bounded(stream.next()).await.is_none(),
+            "public EOF while the source is still held"
+        );
+        steps.push(observe("public-eof-observed", json!({"kind": "eof"}), true));
     }
+    if stop_after.is_some() {
+        drop(stream);
+        steps.push(observe(
+            "consumer-stopped",
+            json!({"kind": "stopped"}),
+            true,
+        ));
+        release_eof
+            .send(())
+            .expect("background worker still owns the source");
+        bounded(dropped_rx)
+            .await
+            .expect("worker releases the source");
+        steps.push(observe(
+            "after-eof-release",
+            json!({"kind": "stopped"}),
+            true,
+        ));
+    } else {
+        let mut joined = std::pin::pin!(stream.result_after_cleanup());
+        assert!(futures_util::poll!(joined.as_mut()).is_pending());
+        steps.last_mut().unwrap()["cleanup_join_pending"] = json!(true);
+        release_eof.send(()).expect("release the source EOF");
+        let result = bounded(joined).await.expect("join the deferred fetch");
+        bounded(dropped_rx)
+            .await
+            .expect("worker releases the source");
+        assert_eq!(result, message);
+        steps.push(observe(
+            "source-released",
+            json!({
+                "kind": "result", "message": deferred_result_snapshot(&result)
+            }),
+            true,
+        ));
+    }
+
     parent.finish(None).expect("finish caller span");
     steps
 }
 
-async fn observe_deferred_tail_resumption(
-    mut stream: ChatStream,
-    resume: DeferredTailResume,
-    eof_reached: oneshot::Receiver<()>,
-    eof_repolled: oneshot::Receiver<()>,
-    release_eof: oneshot::Sender<()>,
-    dropped: oneshot::Receiver<()>,
-    mut observe: impl FnMut(&'static str, Value),
-) {
-    {
-        let mut next = stream.next();
-        // Completion needs to wake the next owner of the stream.
-        let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
-        assert!(Pin::new(&mut next).poll(&mut cx).is_pending());
-    }
-    bounded(eof_reached)
-        .await
-        .expect("abandoned next reaches the source EOF gate");
-    assert!(eof_repolled.is_empty());
-    observe("next-dropped-eof-gate-held", json!({"kind": "pending"}));
-    let repolled = async {
-        bounded(eof_repolled)
-            .await
-            .expect("new consumer polls the same EOF gate before release");
-    };
-    let result = match resume {
-        DeferredTailResume::Result => {
-            let result = tokio::spawn(stream.result());
-            repolled.await;
-            assert!(!result.is_finished());
-            observe("resumed-eof-gate-held", json!({"kind": "pending"}));
-            release_eof.send(()).expect("release source EOF");
-            Some(
-                bounded(result)
-                    .await
-                    .expect("result task joins")
-                    .expect("cached direct result"),
-            )
-        }
-        DeferredTailResume::Started => {
-            let mut started = stream.start();
-            repolled.await;
-            assert!(started.next().now_or_never().is_none());
-            observe("resumed-eof-gate-held", json!({"kind": "pending"}));
-            release_eof.send(()).expect("release source EOF");
-            assert!(bounded(started.next()).await.is_none());
-            observe("public-eof-observed", json!({"kind": "eof"}));
-            Some(
-                bounded(started.result())
-                    .await
-                    .expect("cached started result"),
-            )
-        }
-        DeferredTailResume::Detached => {
-            drop(stream.start());
-            repolled.await;
-            observe("resumed-eof-gate-held", json!({"kind": "detached"}));
-            release_eof.send(()).expect("release source EOF");
-            None
-        }
-    };
-    bounded(dropped).await.expect("resumed source is released");
-    let delivery = match result {
-        Some(message) => json!({"kind": "result", "message": deferred_result_snapshot(&message)}),
-        None => json!({"kind": "detached"}),
-    };
-    observe("source-released", delivery);
-}
-
 async fn observe_deferred_stream_source_cleanup() -> Value {
     let mut steps = Vec::new();
-    for mode in [
-        DeferredStreamMode::Direct,
-        DeferredStreamMode::Started,
-        DeferredStreamMode::DroppedConsumer,
-        DeferredStreamMode::StartedAfterDone,
-        DeferredStreamMode::DirectStopAfterDone,
-        DeferredStreamMode::DirectStopAfterPendingTail,
-        DeferredStreamMode::DirectStopAfterEof,
-        DeferredStreamMode::DirectCancelAfterDone,
-        DeferredStreamMode::ResumeAfterNext(DeferredTailResume::Result),
-        DeferredStreamMode::ResumeAfterNext(DeferredTailResume::Started),
-        DeferredStreamMode::ResumeAfterNext(DeferredTailResume::Detached),
+    for stop_after in [
+        None,
+        Some(DeferredConsumerStop::AfterDone),
+        Some(DeferredConsumerStop::AfterEof),
     ] {
-        steps.extend(observe_deferred_stream_mode(mode).await);
+        steps.extend(observe_deferred_stream_mode(stop_after).await);
     }
-    json!({"schemaVersion": 3, "runtime": "rust", "scenario": DEFERRED_STREAM_SOURCE_CLEANUP, "steps": steps})
+    json!({"schemaVersion": 4, "runtime": "rust", "scenario": DEFERRED_STREAM_SOURCE_CLEANUP, "steps": steps})
 }
 
 const DEFERRED_REMOTE_CANCEL: &str = "models-deferred-remote-cancel-then-fetch";
@@ -2202,6 +1968,7 @@ async fn observe_deferred_remote_cancel() -> Value {
         )
     };
     let pending = bounded(fetch()).await.expect("the first fetch is pending");
+    wait_for_deferred_poll_end(&recorder, 1).await;
     let mut pending_step = observe("pending");
     pending_step["result"] = deferred_result_snapshot(&pending);
 
@@ -2223,6 +1990,9 @@ async fn observe_deferred_remote_cancel() -> Value {
         .await
         .expect_err("a cancelled handle fails on explicit refetch");
     assert!(matches!(failure.cause(), ProviderError::Config(_)));
+    assert_eq!(failure.message().provider, handle.provider);
+    assert_eq!(failure.message().model, handle.model_id);
+    wait_for_deferred_poll_end(&recorder, 2).await;
     let mut failed_step = observe("refetch-failed");
     failed_step["result"] = deferred_result_snapshot(failure.message());
     failed_step["result_delivery"] = json!("typed-err");
@@ -2284,6 +2054,7 @@ async fn observe_deferred_auth_setup_failure() -> Value {
 
     let failure = bounded(fetch).await.expect_err("the auth resolver fails");
     assert!(matches!(failure.cause(), ProviderError::AuthFailed(_)));
+    wait_for_deferred_poll_end(&recorder, 1).await;
     let mut failed = observe("fetch-failed");
     failed["result"] = deferred_result_snapshot(failure.message());
     failed["result_delivery"] = json!("typed-err");
@@ -2343,7 +2114,7 @@ async fn observe_deferred_positive_wait() -> Value {
         release.send(()).expect("provider waits for release");
 
         let result = bounded(fetch).await.expect("controlled fetch succeeds");
-        tokio::task::yield_now().await;
+        wait_for_deferred_poll_end(&recorder, span_offset).await;
         steps.push(observe(outcome, Some(&result)));
     }
     assert_eq!(backend.backend.fetch_count(), 2);
@@ -2490,6 +2261,7 @@ async fn observe_deferred_handle_checks(scenario: &str) -> Value {
                 Some(extract_diagnostic_error(failure.cause()).name),
             ),
         };
+        wait_for_deferred_poll_end(&recorder, span_offset).await;
         let (spans, measurements) =
             deferred_poll_snapshot(&recorder, parent_id, span_offset, metric_offset);
         let mut step = json!({
@@ -2524,6 +2296,10 @@ async fn main() {
         TERMINAL_AND_SPAN_BEFORE_EOF => observe_terminal_and_span().await,
         RESULT_ATTRIBUTE_WRITE_FAILURE => observe_result_attribute_failure(false).await,
         FIRST_CHUNK_WRITE_FAILURE => observe_first_chunk_failure().await,
+        model_error::FIRST_CHUNK => model_error::observe(model_error::Site::FirstChunk).await,
+        model_error::RESULT_ATTRIBUTES => {
+            model_error::observe(model_error::Site::ResultAttributes).await
+        }
         HISTOGRAM_CREATION_FAILURE => observe_histogram_creation_failure().await,
         REQUEST_SPAN_START_FAILURE => observe_request_span_start_failure().await,
         FIRST_CHUNK_DURATION_FAILURE => observe_first_chunk_duration_failure().await,
@@ -2599,6 +2375,19 @@ mod tests {
             assert_eq!(released["observed"]["source_eof"], false);
             assert_eq!(released["observed"]["source_dropped"], true);
             assert_eq!(released["spans"][0]["settled"], true);
+        }
+    }
+
+    #[tokio::test]
+    async fn deferred_wait0_exposes_each_result_before_poll_settlement() {
+        let trace = observe_deferred_wait0().await;
+        for step in trace["steps"].as_array().unwrap() {
+            assert_eq!(step["settled_at_result"], json!([false]));
+            assert_eq!(
+                step["metric_names_at_result"],
+                json!(["pi.ai.first_chunk.duration"])
+            );
+            assert_eq!(step["spans"][0]["settled"], true);
         }
     }
 

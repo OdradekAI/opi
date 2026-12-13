@@ -166,9 +166,9 @@ async fn codex_terminal_frames_share_status_and_metadata_on_sse_and_websocket() 
             println!("codex_terminal {observed}");
             let is_error = row["stop"] == "error";
             let mut expected_events = if content == "text" {
-                vec!["text_start", "text_delta", "text_end"]
+                vec!["start", "text_start", "text_delta", "text_end"]
             } else {
-                vec!["toolcall_start", "toolcall_delta", "toolcall_end"]
+                vec!["start", "toolcall_start", "toolcall_delta", "toolcall_end"]
             };
             expected_events.push(if is_error { "error" } else { "done" });
             let expected_tools = if content == "tool" {
@@ -261,6 +261,10 @@ async fn prepared_codex_sse_closes_body_at_terminal_before_peer_eof() {
     }));
     let mut source = provider.stream_prepared(call, auth("fixture", None, Some("acct-1".into())));
     tokio::time::timeout(Duration::from_secs(2), async {
+        assert!(matches!(
+            source.next().await,
+            Some(Ok(AssistantStreamEvent::Start { .. }))
+        ));
         assert!(matches!(
             source.next().await,
             Some(Ok(AssistantStreamEvent::Done { .. }))

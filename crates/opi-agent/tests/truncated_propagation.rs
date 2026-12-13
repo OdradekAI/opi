@@ -9,9 +9,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use opi_agent::event::{AgentEvent, AgentEventSink};
-use opi_agent::hooks::{
-    AgentHooks, BeforeToolCallContext, BeforeToolCallResult, ShouldStopAfterTurnContext,
-};
+use opi_agent::hooks::{AgentHooks, BeforeToolCallContext, BeforeToolCallResult};
 use opi_agent::loop_types::{
     AgentError, AgentLoopConfig, AgentLoopContext, InferenceConfig, ModelSelection, NextTurnState,
 };
@@ -73,13 +71,6 @@ impl AgentHooks for AllowHooks {
                 _ => None,
             })
             .collect())
-    }
-
-    fn should_stop_after_turn(
-        &self,
-        _: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
-        Box::pin(async { false })
     }
 
     fn before_tool_call(

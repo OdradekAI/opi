@@ -11,12 +11,16 @@ use futures_util::{FutureExt, StreamExt};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::auth::ResolvedAuth;
-use crate::http::HttpClient;
+use crate::http::{HttpClient, RedirectPolicy};
 use crate::provider::{ProviderError, ProviderErrorSummary};
 use crate::schema::ecma_number::{js_to_number, js_trim, js_value_to_string};
 
 type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
 type Refresh = Shared<BoxFuture<'static, Result<Token, ProviderError>>>;
+
+pub(crate) const OAUTH_API_BETA: &str = "oauth-2025-04-20";
+// The pinned Anthropic SDK passes its client identity to the grant provider.
+const EXCHANGE_USER_AGENT: &str = "Anthropic/JS 0.129.0";
 
 const FIELDS: [&str; 5] = [
     "ANTHROPIC_FEDERATION_RULE_ID",
@@ -50,6 +54,11 @@ impl Config {
         if !secure || url.host_str().is_none() {
             return Err(config_error(
                 "Federation requires HTTPS or a loopback HTTP API base",
+            ));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(config_error(
+                "Federation API base must not contain user information",
             ));
         }
         let values = FIELDS.map(|name| auth.env.get(name).cloned());
@@ -104,6 +113,7 @@ struct State {
 pub(crate) struct FederationEntry {
     config: Config,
     client: Arc<HttpClient>,
+    messages: reqwest::Client,
     clock: Clock,
     state: Mutex<State>,
 }
@@ -158,6 +168,10 @@ impl FederationCache {
         let entry = Arc::new(FederationEntry {
             config,
             client: client.clone(),
+            messages: client
+                .federation_messages_client()
+                .map_err(|_| config_error("Federation HTTP client could not be configured"))?
+                .clone(),
             clock: self.clock.clone(),
             state: Mutex::new(State::default()),
         });
@@ -167,6 +181,10 @@ impl FederationCache {
 }
 
 impl FederationEntry {
+    pub(crate) fn messages_client(&self) -> &reqwest::Client {
+        &self.messages
+    }
+
     /// A 401 invalidates only this binding. The current generation request is
     /// never resent here; a subsequent call must exchange a fresh assertion.
     pub(crate) fn invalidate(&self) {
@@ -211,10 +229,11 @@ impl FederationEntry {
         let generation = state.generation;
         let owner = Arc::downgrade(self);
         let config = self.config.clone();
-        let client = self.client.client().clone();
+        let client = self.client.federation_grant_client().clone();
+        let redirects = self.client.redirect_policy();
         let clock = self.clock.clone();
         let refresh = async move {
-            let result = exchange(&config, &client, &clock).await;
+            let result = exchange(&config, &client, redirects, &clock).await;
             if advisory && let Err(error) = &result {
                 tracing::debug!(error = %error, "Anthropic federation advisory refresh failed; serving cached token");
             }
@@ -260,6 +279,7 @@ fn auth_error(message: &'static str) -> ProviderError {
 async fn exchange(
     config: &Config,
     client: &reqwest::Client,
+    redirects: RedirectPolicy,
     clock: &Clock,
 ) -> Result<Token, ProviderError> {
     let bytes = tokio::fs::read(config.value(2))
@@ -286,28 +306,12 @@ async fn exchange(
             body[field] = config.value(index).into();
         }
     }
-    let response = client
-        .post(format!(
-            "{}/v1/oauth/token",
-            config.base.trim_end_matches('/')
-        ))
-        .header("content-type", "application/json")
-        .header(
-            "anthropic-beta",
-            "oauth-2025-04-20,oidc-federation-2026-04-01",
-        )
-        .header(
-            "user-agent",
-            concat!(
-                "opi-ai/",
-                env!("CARGO_PKG_VERSION"),
-                " oidcFederationProvider"
-            ),
-        )
-        .json(&body)
-        .send()
-        .await
-        .map_err(|_| auth_error("Federation token endpoint could not be reached"))?;
+    let endpoint = url::Url::parse(&format!(
+        "{}/v1/oauth/token",
+        config.base.trim_end_matches('/')
+    ))
+    .map_err(|_| config_error("Invalid federation token endpoint"))?;
+    let response = send_exchange(client, endpoint, redirects, &body).await?;
     let status = response.status().as_u16();
     let request_id = response
         .headers()
@@ -370,6 +374,66 @@ async fn exchange(
         value: token.into(),
         expires_at: clock() + ttl,
     })
+}
+
+async fn send_exchange(
+    client: &reqwest::Client,
+    mut endpoint: url::Url,
+    redirects: RedirectPolicy,
+    body: &serde_json::Value,
+) -> Result<reqwest::Response, ProviderError> {
+    use reqwest::{Method, StatusCode, header};
+
+    let origin = endpoint.origin();
+    let mut method = Method::POST;
+    let mut followed = 0;
+    let beta = format!("{OAUTH_API_BETA},oidc-federation-2026-04-01");
+    loop {
+        let mut request = client
+            .request(method.clone(), endpoint.clone())
+            .header("anthropic-beta", &beta)
+            .header("user-agent", EXCHANGE_USER_AGENT);
+        if method == Method::POST {
+            request = request.json(body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|_| auth_error("Federation token endpoint could not be reached"))?;
+        let rewrite = match response.status() {
+            StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND | StatusCode::SEE_OTHER => true,
+            StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT => false,
+            _ => return Ok(response),
+        };
+        let (RedirectPolicy::Limited(limit), Some(location)) =
+            (redirects, response.headers().get(header::LOCATION))
+        else {
+            return Ok(response);
+        };
+        if followed >= limit {
+            return Err(auth_error(
+                "Federation token endpoint redirect limit reached",
+            ));
+        }
+        let location = location
+            .to_str()
+            .ok()
+            .and_then(|location| endpoint.join(location).ok())
+            .ok_or_else(|| auth_error("Federation token endpoint redirect location is invalid"))?;
+        // Redirects can replay the JSON assertion or exchange it for a
+        // different issuer's token. The original origin owns both actions.
+        if location.origin() != origin
+            || !location.username().is_empty()
+            || location.password().is_some()
+        {
+            return Err(auth_error("Federation token endpoint redirect refused"));
+        }
+        if rewrite {
+            method = Method::GET;
+        }
+        endpoint = location;
+        followed += 1;
+    }
 }
 
 fn number(value: Option<&serde_json::Value>) -> Option<f64> {

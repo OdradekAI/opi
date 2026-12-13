@@ -1,378 +1,261 @@
-//! The source compiler's structural and reference-function walk.
-//!
-//! Function cache hits preserve their preceding resolver side effects. A
-//! function's reference bindings and structural children are frozen here;
-//! instance-dependent traversal cannot rebuild a different reference frame.
-//! Repeated source prefixes are rejected only after a symbolic replay proves
-//! that every URI decision and cache query will repeat forever.
+//! Build a finite, immutable plan for each reached schema node.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use serde_json::Value;
 
-use super::SchemaError;
-use super::guards;
-use super::ir::{PlanChild, PlanId, PlanNode, RefBinding, RegexSlot, schema_children};
-use super::proof::{FunctionKey, ProofContext};
-use super::pump::PathPump;
-use super::refs::RefStack;
+use super::ir::{
+    DynamicAnchors, PlanChild, PlanId, PlanNode, Plans, RefBinding, RegexSlot, SchemaPath,
+    render_path, schema_children,
+};
+use super::refs::{Resolved, Resolver, resolve_uri};
+use super::{Draft, SchemaError, UnresolvedRefs};
 
-#[derive(Clone, Copy)]
 enum Visit<'a> {
-    Enter {
-        schema: &'a Value,
-        plan: PlanId,
-        function: bool,
-    },
-    Leave(&'a Value),
-    LeaveFunction(&'a Value),
-    Reference {
-        owner: &'a Value,
-        plan: PlanId,
-        reference: &'a str,
-        kind: usize,
-    },
-}
-
-impl Visit<'_> {
-    fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (
-                Self::Enter {
-                    schema: a,
-                    plan: ap,
-                    function: af,
-                },
-                Self::Enter {
-                    schema: b,
-                    plan: bp,
-                    function: bf,
-                },
-            ) => std::ptr::eq(*a, *b) && ap == bp && af == bf,
-            (Self::Leave(a), Self::Leave(b)) | (Self::LeaveFunction(a), Self::LeaveFunction(b)) => {
-                std::ptr::eq(*a, *b)
-            }
-            (
-                Self::Reference {
-                    owner: a,
-                    plan: ap,
-                    reference: ar,
-                    kind: ak,
-                },
-                Self::Reference {
-                    owner: b,
-                    plan: bp,
-                    reference: br,
-                    kind: bk,
-                },
-            ) => std::ptr::eq(*a, *b) && ap == bp && ar == br && ak == bk,
-            _ => false,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
-struct ReferenceKey {
-    owner: *const Value,
-    target: *const Value,
-    kind: usize,
-}
-
-#[derive(Clone)]
-struct Machine<'a> {
-    root: &'a Value,
-    refs: RefStack<'a>,
-    work: Vec<Visit<'a>>,
-    functions: HashMap<FunctionKey, PlanId>,
-    plans: Vec<PlanNode>,
-    active_functions: HashMap<*const Value, usize>,
-    regexes: &'a HashMap<*const Value, RegexSlot>,
-    locations: &'a HashMap<*const Value, usize>,
-    proof: Option<Rc<ProofContext>>,
-}
-
-impl<'a> Machine<'a> {
-    fn plan(&mut self, schema: &'a Value) -> Result<PlanId, SchemaError> {
-        let schema_location =
-            *self
-                .locations
-                .get(&(schema as *const Value))
-                .ok_or(SchemaError::Internal(
-                    "admission schema location is missing",
-                ))?;
-        let id = self.plans.len();
-        self.plans.push(PlanNode {
-            schema_location,
-            children: Vec::new(),
-            refs: std::array::from_fn(|_| RefBinding::Unresolved),
-        });
-        Ok(id)
-    }
-
-    fn child(
-        &mut self,
+    Enter(&'a Value, PlanId, Rc<str>),
+    Child {
         parent: PlanId,
         keyword: &'static str,
         schema: &'a Value,
-    ) -> Result<Visit<'a>, SchemaError> {
-        let plan = self.plan(schema)?;
-        self.plans[parent].children.push(PlanChild {
-            keyword,
-            schema: schema as *const Value,
-            plan,
-        });
-        Ok(Visit::Enter {
-            schema,
-            plan,
-            function: false,
-        })
+        base: Rc<str>,
+    },
+    Reference {
+        parent: PlanId,
+        reference: &'a str,
+        base: Rc<str>,
+        dynamic: bool,
+    },
+}
+
+pub(super) struct SchemaIndex<'a> {
+    pub(super) regexes: &'a HashMap<*const Value, RegexSlot>,
+    pub(super) locations: &'a HashMap<*const Value, usize>,
+    pub(super) paths: &'a [SchemaPath],
+}
+
+struct Admission<'a, 'index> {
+    resolver: &'index mut Resolver<'a>,
+    draft: Draft,
+    unresolved_refs: UnresolvedRefs,
+    reject_legacy_recursion: bool,
+    index: SchemaIndex<'index>,
+    work: Vec<Visit<'a>>,
+    admitted: HashMap<*const Value, PlanId>,
+    plans: Vec<PlanNode>,
+    scopes: HashSet<Rc<str>>,
+    anchor_names: HashSet<String>,
+    anchors: DynamicAnchors,
+}
+
+impl<'a> Admission<'a, '_> {
+    fn invalid_schema(&self, schema: &Value) -> SchemaError {
+        SchemaError::InvalidSchema {
+            path: render_path(
+                self.index.paths,
+                self.index.locations[&(schema as *const Value)],
+            ),
+        }
     }
 
-    fn step(&mut self) -> Result<Option<ReferenceKey>, SchemaError> {
-        let Some(visit) = self.work.pop() else {
-            return Ok(None);
-        };
-        match visit {
-            Visit::Leave(schema) => self.refs.pop(schema),
-            Visit::LeaveFunction(schema) => {
-                let key = schema as *const Value;
-                let count = self
-                    .active_functions
-                    .get_mut(&key)
-                    .ok_or(SchemaError::Internal("admission function is not active"))?;
-                *count -= 1;
-                if *count == 0 {
-                    self.active_functions.remove(&key);
-                }
-            }
-            Visit::Enter {
-                schema,
-                plan,
-                function,
-            } => {
-                if schema.is_null() || schema.is_number() || schema.is_string() {
-                    return Err(SchemaError::InvalidSchema {
-                        path: schema_path(self.root, schema)?,
+    fn plan(&mut self, schema: &'a Value, base: Rc<str>) -> Result<PlanId, SchemaError> {
+        let pointer = schema as *const Value;
+        if let Some(plan) = self.admitted.get(&pointer) {
+            return Ok(*plan);
+        }
+        if !schema.is_object() && !schema.is_boolean() {
+            return Err(self.invalid_schema(schema));
+        }
+        let base = self.resolver.base_for(schema, base);
+        let scope = self
+            .resolver
+            .resource(&base)
+            .filter(|root| std::ptr::eq(*root, schema))
+            .map(|_| {
+                self.scopes.insert(Rc::clone(&base));
+                base.to_string()
+            });
+        let plan = self.plans.len();
+        self.admitted.insert(pointer, plan);
+        self.plans.push(PlanNode {
+            schema_location: self.index.locations[&pointer],
+            children: Vec::new(),
+            scope,
+            refs: [RefBinding::Unresolved, RefBinding::Unresolved],
+        });
+        self.work.push(Visit::Enter(schema, plan, base));
+        Ok(plan)
+    }
+
+    fn run(&mut self) -> Result<(), SchemaError> {
+        while let Some(step) = self.work.pop() {
+            match step {
+                Visit::Enter(schema, plan, base) => self.enter(schema, plan, base)?,
+                Visit::Child {
+                    parent,
+                    keyword,
+                    schema,
+                    base,
+                } => {
+                    let plan = self.plan(schema, base)?;
+                    self.plans[parent].children.push(PlanChild {
+                        keyword,
+                        schema: schema as *const Value,
+                        plan,
                     });
                 }
-                if function {
-                    *self
-                        .active_functions
-                        .entry(schema as *const Value)
-                        .or_default() += 1;
-                    self.work.push(Visit::LeaveFunction(schema));
-                }
-                self.refs.push(schema);
-                self.work.push(Visit::Leave(schema));
-                if let Some(slot) = self.regexes.get(&(schema as *const Value)) {
-                    slot.admit(schema)?;
-                }
-                let (before, after) = schema_children(schema);
-                for (keyword, child) in after.into_iter().rev() {
-                    let visit = self.child(plan, keyword, child)?;
-                    self.work.push(visit);
-                }
-                for (keyword, kind) in [("$dynamicRef", 2), ("$recursiveRef", 1), ("$ref", 0)] {
-                    if let Some(reference) = guards::get_str(schema, keyword) {
-                        self.work.push(Visit::Reference {
-                            owner: schema,
-                            plan,
-                            reference,
-                            kind,
-                        });
+                Visit::Reference {
+                    parent,
+                    reference,
+                    base,
+                    dynamic,
+                } => {
+                    let resolved = match self.resolver.resolve(reference, &base) {
+                        Ok(resolved) => resolved,
+                        Err(_) if self.unresolved_refs == UnresolvedRefs::Reject => continue,
+                        Err(error) => return Err(error),
+                    };
+                    let target = self.plan(resolved.schema, Rc::clone(&resolved.base))?;
+                    // A dynamic reference only uses the runtime scope when
+                    // its original URI ends at a matching dynamic anchor.
+                    let anchor = if dynamic {
+                        let uri = resolve_uri(reference, &base);
+                        uri.split_once('#')
+                            .map(|(_, name)| name)
+                            .filter(|name| !name.is_empty() && !name.starts_with('/'))
+                            .filter(|name| {
+                                resolved
+                                    .schema
+                                    .get("$dynamicAnchor")
+                                    .and_then(Value::as_str)
+                                    == Some(*name)
+                            })
+                            .map(str::to_owned)
+                    } else {
+                        None
+                    };
+                    if let Some(anchor) = &anchor {
+                        self.anchor_names.insert(anchor.clone());
                     }
-                }
-                for (keyword, child) in before.into_iter().rev() {
-                    let visit = self.child(plan, keyword, child)?;
-                    self.work.push(visit);
-                }
-            }
-            Visit::Reference {
-                owner,
-                plan,
-                reference,
-                kind,
-            } => {
-                let target = match kind {
-                    0 => self.refs.apply_ref(reference),
-                    1 => self.refs.apply_recursive_ref(reference),
-                    _ => self.refs.apply_dynamic_ref(reference),
-                };
-                let target = match target {
-                    // The source's nullish fallback is the false schema. Keep
-                    // resolver effects, but do not build the null target.
-                    Ok(Some(Value::Null)) => return Ok(None),
-                    Ok(Some(target)) => target,
-                    Ok(None) => return Ok(None),
-                    Err(error) => {
-                        self.plans[plan].refs[kind] = RefBinding::Error(error);
-                        return Ok(None);
-                    }
-                };
-                let base = match self.refs.lexical_url() {
-                    Ok(base) => base,
-                    Err(error) => {
-                        self.plans[plan].refs[kind] = RefBinding::Error(error);
-                        return Ok(None);
-                    }
-                };
-                let key = (target as *const Value, base.to_string());
-                let existing = self.functions.get(&key).copied();
-                if let Some(proof) = &self.proof {
-                    proof.query(target as *const Value, &base, existing.is_some());
-                }
-                let target_plan = match existing {
-                    Some(plan) => plan,
-                    None => {
-                        let plan = self.plan(target)?;
-                        self.functions.insert(key, plan);
-                        self.work.push(Visit::Enter {
-                            schema: target,
-                            plan,
-                            function: true,
-                        });
-                        plan
-                    }
-                };
-                self.plans[plan].refs[kind] = RefBinding::Target(target_plan);
-                if existing.is_none()
-                    && self
-                        .active_functions
-                        .contains_key(&(target as *const Value))
-                {
-                    return Ok(Some(ReferenceKey {
-                        owner: owner as *const Value,
-                        target: target as *const Value,
-                        kind,
-                    }));
+                    let scope = (anchor.is_none() && resolved.base != base).then(|| {
+                        self.scopes.insert(Rc::clone(&resolved.base));
+                        resolved.base.to_string()
+                    });
+                    self.plans[parent].refs[usize::from(dynamic)] = RefBinding::Target {
+                        plan: target,
+                        scope,
+                        anchor,
+                    };
                 }
             }
         }
-        Ok(None)
+        Ok(())
     }
-}
 
-fn schema_path(root: &Value, target: &Value) -> Result<String, SchemaError> {
-    let mut work = vec![(root, String::new())];
-    while let Some((value, path)) = work.pop() {
-        if std::ptr::eq(value, target) {
-            return Ok(path);
-        }
-        match value {
-            Value::Object(fields) => {
-                for (key, child) in fields {
-                    let token = key.replace('~', "~0").replace('/', "~1");
-                    work.push((child, format!("{path}/{token}")));
-                }
+    fn enter(&mut self, schema: &'a Value, plan: PlanId, base: Rc<str>) -> Result<(), SchemaError> {
+        let reference = schema.get("$ref").and_then(Value::as_str);
+        if self.draft.ref_only(schema) {
+            if let Some(reference) = reference {
+                self.work.push(Visit::Reference {
+                    parent: plan,
+                    reference,
+                    base,
+                    dynamic: false,
+                });
             }
-            Value::Array(items) => {
-                for (index, child) in items.iter().enumerate() {
-                    work.push((child, format!("{path}/{index}")));
-                }
-            }
-            _ => {}
+            return Ok(());
         }
-    }
-    Err(SchemaError::Internal("invalid schema location is missing"))
-}
-
-fn proves_infinite(before: &Machine<'_>, after: &Machine<'_>, steps: usize) -> bool {
-    let Some(top) = before.work.last() else {
-        return false;
-    };
-    let Some(next_top) = after.work.last() else {
-        return false;
-    };
-    if !matches!(top, Visit::Enter { function: true, .. })
-        || !matches!(next_top, Visit::Enter { function: true, .. })
-    {
-        return false;
-    }
-    let prefix_len = before.work.len() - 1;
-    if after.work.len() <= prefix_len
-        || !before.work[..prefix_len]
-            .iter()
-            .zip(&after.work)
-            .all(|(a, b)| a.same(b))
-    {
-        return false;
-    }
-    let (Ok(left), Ok(right)) = (before.refs.lexical_url(), after.refs.lexical_url()) else {
-        return false;
-    };
-    let Some(pump) = PathPump::from_pair(left.actual(), right.actual()) else {
-        return false;
-    };
-    let context = ProofContext::new(pump);
-    let Some(refs) = before.refs.proof_replay(&after.refs, context.clone()) else {
-        return false;
-    };
-    let mut replay = before.clone();
-    replay.refs = refs;
-    replay.proof = Some(context.clone());
-    // This is the measured length of an already executed prefix, not fuel.
-    // Failure to certify any step resumes the ordinary source builder.
-    for _ in 0..steps {
-        if replay.work.len() <= prefix_len || replay.step().is_err() || context.failed() {
-            return false;
+        if self.reject_legacy_recursion && schema.get("$recursiveRef").is_some() {
+            return Err(SchemaError::UnsupportedRecursiveRef);
         }
-        if !before.work[..prefix_len]
-            .iter()
-            .zip(&replay.work)
-            .all(|(a, b)| a.same(b))
+        if let Some(slot) = self.index.regexes.get(&(schema as *const Value)) {
+            slot.admit(schema)?;
+        }
+        let (before, after) = schema_children(schema, self.draft);
+        let child = |(keyword, schema)| Visit::Child {
+            parent: plan,
+            keyword,
+            schema,
+            base: Rc::clone(&base),
+        };
+        self.work.extend(after.into_iter().rev().map(child));
+        if self.draft != Draft::Draft7
+            && let Some(reference) = schema.get("$dynamicRef").and_then(Value::as_str)
         {
-            return false;
+            self.work.push(Visit::Reference {
+                parent: plan,
+                reference,
+                base: Rc::clone(&base),
+                dynamic: true,
+            });
         }
+        if let Some(reference) = reference {
+            self.work.push(Visit::Reference {
+                parent: plan,
+                reference,
+                base: Rc::clone(&base),
+                dynamic: false,
+            });
+        }
+        self.work.extend(before.into_iter().rev().map(child));
+        Ok(())
     }
-    replay.work.len() == after.work.len()
-        && replay.work.iter().zip(&after.work).all(|(a, b)| a.same(b))
-        && replay.refs.proof_closed()
-        && context.cache_stable(&before.functions.keys().cloned().collect())
+
+    fn bind_dynamic_anchors(&mut self) -> Result<(), SchemaError> {
+        while !self.anchor_names.is_empty() {
+            // Only admitted resource scopes can be entered by the evaluator.
+            // Compiling an anchor may load further registered resources.
+            let candidates: Vec<_> = self
+                .resolver
+                .dynamic
+                .iter()
+                .filter(|((base, name), _)| {
+                    self.anchor_names.contains(name)
+                        && !self
+                            .anchors
+                            .get(base.as_ref())
+                            .is_some_and(|anchors| anchors.contains_key(name))
+                        && self.scopes.contains(base)
+                })
+                .map(|((base, name), schema)| (Rc::clone(base), name.clone(), *schema))
+                .collect();
+            if candidates.is_empty() {
+                break;
+            }
+            for (base, name, schema) in candidates {
+                let plan = self.plan(schema, Rc::clone(&base))?;
+                self.anchors
+                    .entry(base.to_string())
+                    .or_default()
+                    .insert(name, plan);
+                self.run()?;
+            }
+        }
+        Ok(())
+    }
 }
 
-pub(super) fn admit(
-    root: &Value,
-    regexes: &HashMap<*const Value, RegexSlot>,
-    locations: &HashMap<*const Value, usize>,
-) -> Result<Vec<PlanNode>, SchemaError> {
-    let context = serde_json::Map::new();
-    let refs = RefStack::new(&context, root);
-    let root_base = refs.lexical_base_url()?;
-    let mut machine = Machine {
-        root,
-        refs,
+pub(super) fn admit<'a>(
+    resolver: &mut Resolver<'a>,
+    options: super::ir::AdmissionOptions,
+    index: SchemaIndex<'_>,
+    entry: Resolved<'a>,
+) -> Result<Plans, SchemaError> {
+    let mut builder = Admission {
+        resolver,
+        draft: options.draft,
+        unresolved_refs: options.unresolved_refs,
+        reject_legacy_recursion: options.reject_legacy_recursion,
+        index,
         work: Vec::new(),
-        functions: HashMap::new(),
+        admitted: HashMap::new(),
         plans: Vec::new(),
-        active_functions: HashMap::new(),
-        regexes,
-        locations,
-        proof: None,
+        scopes: HashSet::new(),
+        anchor_names: HashSet::new(),
+        anchors: HashMap::new(),
     };
-    let root_plan = machine.plan(root)?;
-    machine
-        .functions
-        .insert((root as *const Value, root_base), root_plan);
-    machine.work.push(Visit::Enter {
-        schema: root,
-        plan: root_plan,
-        function: true,
-    });
-    let mut checkpoints: HashMap<ReferenceKey, (u128, Machine<'_>)> = HashMap::new();
-    let mut count = 0_u128;
-    while !machine.work.is_empty() {
-        let key = machine.step()?;
-        count += 1;
-        if let Some(key) = key {
-            if let Some((old_count, before)) = checkpoints.get(&key)
-                && let Ok(steps) = usize::try_from(count - old_count)
-                && proves_infinite(before, &machine, steps)
-            {
-                return Err(SchemaError::NoProgress);
-            }
-            checkpoints.insert(key, (count, machine.clone()));
-        }
-    }
-    Ok(machine.plans)
+    builder.plan(entry.schema, entry.base)?;
+    builder.run()?;
+    builder.bind_dynamic_anchors()?;
+    Ok((builder.plans, builder.anchors))
 }

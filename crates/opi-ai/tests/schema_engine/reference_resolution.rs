@@ -17,9 +17,10 @@ fn local_pointer_refs_and_sibling_keywords() {
 }
 
 #[test]
-fn unresolved_refs_are_invalid_not_errors() {
-    assert!(!valid(json!({"$ref": "urn:probe:absent"}), json!(1)));
-    assert!(!valid(json!({"$ref": "#/missing"}), json!(1)));
+fn pi_1_6_1_missing_refs_fail_direct_compilation() {
+    for reference in ["urn:probe:absent", "#/missing"] {
+        assert!(compile(json!({"$ref": reference})).is_err(), "{reference}");
+    }
 }
 
 #[test]
@@ -77,7 +78,7 @@ fn encoded_pointer_targets_preserve_selected_resource_identity() {
                     "$ref": "#/$defs/selected"
                 }
             },
-            "metadata": {
+            "$defs": {
                 "left": {"$id": "https://offline.invalid/left/leaf", "const": "left"},
                 "right": {"$id": "https://offline.invalid/right/leaf", "const": "right"},
                 "root": {"$id": "https://offline.invalid/root/leaf", "const": "root"}
@@ -92,32 +93,29 @@ fn encoded_pointer_targets_preserve_selected_resource_identity() {
         ],
     );
 
-    assert_outcomes(
-        json!({
-            "$id": "https://offline.invalid/root/",
-            "$defs": {"unknown": {"const": "root"}},
-            "type": "object",
-            "required": ["selected"],
-            "properties": {
-                "selected": {
-                    "$id": "https://offline.invalid/left/",
-                    "$defs": {"present": {"const": "left"}},
-                    "$ref": "#/$defs/unknown"
-                }
-            },
-            "metadata": {
-                "other": {
-                    "$id": "https://offline.invalid/right/",
-                    "$defs": {"unknown": {"const": "right"}}
-                }
+    let missing_local = json!({
+        "$id": "https://offline.invalid/root/",
+        "$defs": {"unknown": {"const": "root"}},
+        "type": "object",
+        "required": ["selected"],
+        "properties": {
+            "selected": {
+                "$id": "https://offline.invalid/left/",
+                "$defs": {"present": {"const": "left"}},
+                "$ref": "#/$defs/unknown"
             }
-        }),
-        &[
-            (json!({"selected": "left"}), false),
-            (json!({"selected": "root"}), false),
-            (json!({"selected": "right"}), false),
-        ],
-    );
+        },
+        "metadata": {
+            "other": {
+                "$id": "https://offline.invalid/right/",
+                "$defs": {"unknown": {"const": "right"}}
+            }
+        }
+    });
+    assert!(matches!(
+        compile(missing_local),
+        Err(SchemaError::UnresolvedRef { reference }) if reference == "#/$defs/unknown"
+    ));
 }
 
 #[test]
@@ -128,12 +126,17 @@ fn anchor_refs_resolve_by_url_identity() {
 }
 
 #[test]
-fn absolute_id_refs_reach_embedded_metadata_resources() {
-    let schema = json!({
+fn only_an_explicit_pointer_reaches_an_unnamed_metadata_resource() {
+    let mut schema = json!({
         "$id": "https://offline.invalid/root",
         "x-meta": {"$id": "https://offline.invalid/target", "type": "integer", "minimum": 2},
         "$ref": "https://offline.invalid/target"
     });
+    assert!(matches!(
+        compile(schema.clone()),
+        Err(SchemaError::UnresolvedRef { .. })
+    ));
+    schema["$ref"] = json!("#/x-meta");
     assert!(valid(schema.clone(), json!(3)));
     assert!(!valid(schema, json!(0)));
 }
@@ -183,7 +186,7 @@ fn unchanged_instance_self_recursion_is_a_typed_failure() {
 }
 
 #[test]
-fn dynamic_ref_resolves_the_nearest_dynamic_anchor() {
+fn dynamic_ref_uses_the_indexed_anchor_inside_the_same_resource() {
     let schema = json!({
         "$defs": {
             "inner": {
@@ -203,39 +206,22 @@ fn dynamic_ref_resolves_the_nearest_dynamic_anchor() {
 }
 
 #[test]
-fn recursive_ref_uses_the_recursive_anchor_root() {
-    let schema = json!({
-        "$recursiveAnchor": true,
-        "type": "object",
-        "properties": {"child": {"$recursiveRef": "#"}}
-    });
-    assert!(valid(schema.clone(), json!({"child": {"child": {}}})));
-}
-
-#[test]
 fn integer_index_keys_enumerate_first_in_numeric_order() {
-    // additionalProperties sees keys in JavaScript order: "1", "2", "10",
-    // then insertion-order strings. Observable through additionalProperties
-    // with an order-sensitive... the acceptance only depends on set
-    // membership, so exercise the order through a recording pattern: use
-    // patternProperties with two patterns where later patterns override the
-    // earlier evaluation order visibility via oneOf counting.
-    // Simplest observable: duplicate $id resolution uses enumeration order.
     let schema = json!({
         "$id": "https://x.invalid/root",
         "definitions": {
-            "dup": {"$id": "https://x.invalid/first", "const": 1},
-            "b": {"$id": "https://x.invalid/second", "const": 2}
+            "10": {"$id": "https://x.invalid/dup", "const": 10},
+            "2": {"$id": "https://x.invalid/dup", "const": 2}
         },
-        "$ref": "https://x.invalid/first"
+        "$ref": "https://x.invalid/dup"
     });
-    assert!(valid(schema.clone(), json!(1)));
+    assert!(valid(schema.clone(), json!(10)));
     assert!(!valid(schema, json!(2)));
 }
 
 #[test]
 fn duplicate_ids_last_occurrence_wins_in_enumeration_order() {
-    // FromObject/FromArray keep the LAST match in source enumeration order.
+    // The resource index updates a duplicate name in source enumeration order.
     let schema = json!({
         "$defs": {
             "x": {"$id": "https://x.invalid/dup", "const": 10},

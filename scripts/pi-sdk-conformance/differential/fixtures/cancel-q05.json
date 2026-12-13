@@ -1,0 +1,26 @@
+{
+  "reference_sha256": "290e741ffe302f683d1456c042f67db2092aae0638a0a033eba49f0f76b02699",
+  "node": "v24.13.0",
+  "profiles": {
+    "faux_factory": [],
+    "openai_chat_sse": ["provider-openai-chat"]
+  },
+  "concurrencies": [1, 8, 32],
+  "preflight_rounds": 3,
+  "warmup_batches": 5,
+  "paired_batches": 40,
+  "requests_per_batch": 1024,
+  "clock_units_minimum": 100,
+  "bootstrap_resamples": 20000,
+  "bootstrap_seed": 16106,
+  "confidence": 0.95,
+  "pi_multiplier": 1.10,
+  "p99_floor_ns": 100000000,
+  "single_sample_limit_ns": 1000000000,
+  "factory_timer_ms": 60000,
+  "api_key": "synthetic-q05-cancel",
+  "prompt": "q05 cancel",
+  "prefix": "held prefix",
+  "max_tokens": 128,
+  "sse": "data: {\"id\":\"cancel-q05\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"held prefix\"},\"finish_reason\":null}]}\n\n"
+}

@@ -1,4 +1,4 @@
-//! Hugging Face's fixed Pi 1.5 catalog and OpenAI Completions dispatch.
+//! Hugging Face's fixed Pi 1.6.1 catalog and OpenAI Completions dispatch.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -17,7 +17,7 @@ use wiremock::{
 
 const PROVIDER: &str = "huggingface";
 const FIXTURE_KEY: &str = "fixture-huggingface-token";
-const PUBLISHED_COUNT: usize = 78;
+const PUBLISHED_COUNT: usize = 108;
 
 fn builtin_models(overrides: &BuiltinOverrides) -> Models {
     let mut models = Models::new();
@@ -188,8 +188,8 @@ async fn builtin_huggingface_retires_models_before_dispatch() {
 
     for retired in [
         "Qwen/Qwen3-Next-80B-A3B-Thinking",
+        "Qwen/Qwen3-235B-A22B",
         "XiaomiMiMo/MiMo-V2-Flash",
-        "zai-org/GLM-4.5",
     ] {
         assert!(
             catalog

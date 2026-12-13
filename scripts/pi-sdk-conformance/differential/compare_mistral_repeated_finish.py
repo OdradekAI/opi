@@ -41,6 +41,21 @@ def normalized(value: dict) -> dict:
     }
 
 
+def start_differences(pi: dict, rust: dict) -> list[str]:
+    def starts(trace: dict) -> list[bool]:
+        observed = []
+        for row in trace["cases"]:
+            events = row["event_types"]
+            has_start = events[:1] == ["start"]
+            require(events.count("start") == int(has_start), f"{row['route']} Start order")
+            observed.append(has_start)
+        return observed
+
+    if starts(pi) == starts(rust):
+        return []
+    return ["The observed native Start event differs between the paired SDK traces."]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, required=True)
@@ -95,9 +110,7 @@ def main() -> None:
         "expected": fixture_value["expected"],
         "pi_runs": pi_runs,
         "rust_runs": rust_runs,
-        "differences": [
-            "Pi emits a start event for the native API; Rust's provider stream preserves the existing projection seam and exposes normalized block/terminal events without a synthetic start.",
-        ],
+        "differences": start_differences(pi, rust_trace),
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

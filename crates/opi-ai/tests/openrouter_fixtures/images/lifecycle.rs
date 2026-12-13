@@ -107,18 +107,37 @@ async fn images_explicit_retry_reuses_frozen_payload() {
         max_retry_delay_ms: None,
     });
 
+    let statuses = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = statuses.clone();
+    let callbacks = opi_ai::callbacks::RequestCallbacks::new().with_on_response(
+        std::sync::Arc::new(move |status, headers| {
+            if status == 429 {
+                assert!(
+                    headers
+                        .iter()
+                        .any(|(name, value)| name == "retry-after-ms" && value == "5")
+                );
+            }
+            observed.lock().unwrap().push(status);
+            Ok(())
+        }),
+    );
     let result = models
         .generate_images_native(
             record,
             ImagesContext {
                 input: vec![ImagesInput::Text { text: "hi".into() }],
             },
-            images_call(),
+            ImagesCall {
+                callbacks,
+                ..images_call()
+            },
             native,
         )
         .await;
 
     assert_eq!(result.stop_reason, ImagesStopReason::Stop);
+    assert_eq!(*statuses.lock().unwrap(), [429, 200]);
     assert_eq!(
         result.output,
         vec![ImagesOutput::Image {

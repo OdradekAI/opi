@@ -12,6 +12,7 @@ use opi_agent::diagnostic::{SOURCE_SESSION, code};
 use opi_agent::message::AgentMessage;
 use opi_agent::session::{MessageEntry, SessionEntry, SessionHeader, SessionReader, SessionWriter};
 use opi_agent::session_event::ThinkingLevel;
+use opi_ai::codex_resources::{CleanupHandle, SessionResourceOwner};
 use opi_ai::message::{
     AssistantContent, InputContent, Message, OutputContent, ToolCall, ToolResultMessage,
     UserMessage,
@@ -1191,6 +1192,7 @@ fn historical_tool_pair(
             id: id.into(),
             name: "write".into(),
             arguments,
+            namespace: None,
             arguments_error: None,
             signature: None,
         },
@@ -1558,6 +1560,7 @@ async fn session_restore_recompiles_unicode_declaration_for_authorized_next_call
             id: "historical-unicode".into(),
             name: declaration.name.clone(),
             arguments: historical_raw.clone(),
+            namespace: None,
             arguments_error: None,
             signature: None,
         },
@@ -1768,8 +1771,10 @@ fn session_coordinator_redacts_assistant_tool_call_arguments() {
             arguments:
                 r#"{"command":"echo OPI_SESSION_TOOL_ARGS_SECRET_CANARY","cwd":"C:\\Users\\private"}"#
                     .into(),
-                    signature: None,
-                    arguments_error: None,},
+            namespace: None,
+            arguments_error: None,
+            signature: None,
+        },
     });
 
     let messages = vec![AgentMessage::Llm(Message::Assistant(assistant))];
@@ -2196,6 +2201,374 @@ async fn phase14_session_affinity_tracks_new_resume_and_fork() {
     );
     drop(calls);
     clear_sessions_dir();
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SessionShutdownStep {
+    Enter(opi_agent::extension::SessionShutdownEvent),
+    Finish,
+    Cleanup(Option<String>),
+}
+
+#[derive(Clone, Default)]
+struct SessionCleanupScopes(Arc<Mutex<Vec<SessionShutdownStep>>>);
+
+impl SessionResourceOwner for SessionCleanupScopes {
+    fn new_namespace(&self) -> Arc<dyn SessionResourceOwner> {
+        Arc::new(self.clone())
+    }
+
+    fn cleanup_session_resources(&self, session: Option<&str>) -> CleanupHandle {
+        self.0
+            .lock()
+            .unwrap()
+            .push(SessionShutdownStep::Cleanup(session.map(str::to_owned)));
+        CleanupHandle::from_future(async { Ok(Default::default()) })
+    }
+}
+
+struct SessionCleanupProvider {
+    inner: MockProvider,
+    scopes: SessionCleanupScopes,
+}
+
+impl Provider for SessionCleanupProvider {
+    fn id(&self) -> &str {
+        self.inner.id()
+    }
+
+    fn models(&self) -> &[opi_ai::ModelInfo] {
+        self.inner.models()
+    }
+
+    fn session_resources(&self) -> Option<&dyn SessionResourceOwner> {
+        Some(&self.scopes)
+    }
+
+    fn stream_prepared(&self, request: Request, auth: opi_ai::ResolvedAuth) -> EventStream {
+        self.inner.stream_prepared(request, auth)
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn tui_fork_and_resume_release_the_outgoing_session() {
+    use opi_agent::extension::{
+        Extension, ExtensionError, ExtensionRegistry, SessionShutdownEvent, SessionShutdownReason,
+    };
+    use opi_coding_agent::credential_store::{FakeKeyringBackend, KeychainCredentialStore};
+    use opi_coding_agent::interactive::{install_interactive_tui_test_driver, run_interactive_tui};
+    use opi_coding_agent::policy::ToolSelection;
+    use opi_coding_agent::project_trust::TrustDecision;
+    use tokio::sync::Notify;
+
+    struct ShutdownObserver {
+        scopes: SessionCleanupScopes,
+        gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    }
+
+    impl Extension for ShutdownObserver {
+        fn name(&self) -> &str {
+            if self.gate.is_some() {
+                "first"
+            } else {
+                "second"
+            }
+        }
+
+        fn on_session_shutdown(
+            &self,
+            event: &SessionShutdownEvent,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), ExtensionError>> + Send + '_>,
+        > {
+            let event = event.clone();
+            Box::pin(async move {
+                if let Some((entered, release)) = &self.gate {
+                    self.scopes
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(SessionShutdownStep::Enter(event.clone()));
+                    if event.reason == SessionShutdownReason::Fork {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    return Err(ExtensionError::Other("fixture shutdown error".into()));
+                }
+                self.scopes
+                    .0
+                    .lock()
+                    .unwrap()
+                    .push(SessionShutdownStep::Finish);
+                Ok(())
+            })
+        }
+    }
+
+    let _lock = session_lock();
+    let workspace = tempfile::tempdir().unwrap();
+    let sessions = tempfile::tempdir().unwrap();
+    set_sessions_dir(sessions.path());
+    let scopes = SessionCleanupScopes::default();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let mut extensions = ExtensionRegistry::new();
+    for gate in [Some((entered.clone(), release.clone())), None] {
+        extensions
+            .register(Box::new(ShutdownObserver {
+                scopes: scopes.clone(),
+                gate,
+            }))
+            .unwrap();
+    }
+    let mut harness = CodingHarness::builder(
+        Box::new(SessionCleanupProvider {
+            inner: MockProvider::new("mock", vec![test_support::text_response("reply")]),
+            scopes: scopes.clone(),
+        }),
+        "mock:mock-model".to_owned(),
+        OpiConfig::default(),
+        workspace.path().to_path_buf(),
+        TrustDecision::Trusted,
+    )
+    .credential_store(Arc::new(KeychainCredentialStore::new(
+        Box::new(FakeKeyringBackend::new()),
+        workspace.path().to_path_buf(),
+    )))
+    .extension_registry(extensions)
+    .tool_selection(ToolSelection::Disabled)
+    .build();
+    harness.prompt("persisted turn").await.unwrap();
+    let original = harness.session().unwrap().session_id().to_owned();
+    let original_file = harness.session().unwrap().session_path().to_path_buf();
+    harness
+        .set_session_name("selected original".into())
+        .unwrap();
+    let driver = install_interactive_tui_test_driver([
+        "/fork",
+        "/name selected child",
+        "/session",
+        "selected original",
+        "<escape>",
+    ])
+    .unwrap();
+    let result = {
+        let run = run_interactive_tui(
+            harness,
+            "mock:mock-model".to_owned(),
+            "default",
+            opi_tui::Keybindings::default(),
+        );
+        tokio::pin!(run);
+        tokio::select! {
+            _ = entered.notified() => {
+                assert!(matches!(
+                    scopes.0.lock().unwrap().as_slice(),
+                    [SessionShutdownStep::Enter(_)]
+                ), "fork must await the first extension before releasing resources");
+                release.notify_one();
+                run.await
+            }
+            result = &mut run => {
+                clear_sessions_dir();
+                panic!("TUI returned before the fork's shutdown handler was called: {result:?}");
+            }
+        }
+    };
+    clear_sessions_dir();
+    result.unwrap();
+
+    let listed = opi_coding_agent::session_cli::list_sessions(sessions.path()).unwrap();
+    let child = listed
+        .iter()
+        .find(|session| session.name.as_deref() == Some("selected child"))
+        .unwrap();
+    assert_ne!(child.id, original);
+    let child_session =
+        opi_coding_agent::session_cli::resume_session(sessions.path(), &child.id).unwrap();
+    assert_eq!(
+        child_session.header.parent_session.as_deref(),
+        Some(original.as_str())
+    );
+    assert!(
+        driver
+            .capture()
+            .system_messages
+            .iter()
+            .any(|message| message.contains(&format!("session resumed: {original},")))
+    );
+    let mut expected = Vec::new();
+    for (reason, id, file, destination) in [
+        (
+            SessionShutdownReason::Fork,
+            &original,
+            &original_file,
+            Some(child_session.path.clone()),
+        ),
+        (
+            SessionShutdownReason::Resume,
+            &child.id,
+            &child_session.path,
+            Some(original_file.clone()),
+        ),
+        (SessionShutdownReason::Quit, &original, &original_file, None),
+    ] {
+        expected.extend([
+            SessionShutdownStep::Enter(SessionShutdownEvent::new(
+                reason,
+                Some((id.clone(), file.clone())),
+                destination,
+            )),
+            SessionShutdownStep::Finish,
+            SessionShutdownStep::Cleanup(Some(id.clone())),
+        ]);
+    }
+    assert_eq!(*scopes.0.lock().unwrap(), expected);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn tui_fork_exit_leaves_the_outgoing_credential_write_with_its_store() {
+    use opi_ai::auth::{AuthResolver, AuthScheme, StaticAuthResolver};
+    use opi_ai::{BoxAuthFuture, Credential, CredentialMutationOp, CredentialStore};
+    use opi_coding_agent::credential_store::{FakeKeyringBackend, KeychainCredentialStore};
+    use opi_coding_agent::interactive::{
+        install_interactive_tui_test_driver_with_abort_readiness, run_interactive_tui,
+    };
+    use opi_coding_agent::policy::ToolSelection;
+    use opi_coding_agent::project_trust::TrustDecision;
+    use tokio::sync::{Notify, Semaphore};
+
+    struct RotateOnNextCall {
+        store: Arc<KeychainCredentialStore>,
+        operation: Mutex<Option<CredentialMutationOp>>,
+        auth: StaticAuthResolver,
+    }
+
+    impl AuthResolver for RotateOnNextCall {
+        fn resolve(&self) -> BoxAuthFuture<'_, Result<opi_ai::ResolvedAuth, ProviderError>> {
+            let operation = self.operation.lock().unwrap().take();
+            Box::pin(async move {
+                if let Some(operation) = operation {
+                    self.store.modify("fixture", operation).await.unwrap();
+                }
+                self.auth.resolve().await
+            })
+        }
+    }
+
+    let _lock = session_lock();
+    let workspace = tempfile::tempdir().unwrap();
+    let sessions = tempfile::tempdir().unwrap();
+    set_sessions_dir(sessions.path());
+    let store = Arc::new(KeychainCredentialStore::new(
+        Box::new(FakeKeyringBackend::new()),
+        workspace.path().to_path_buf(),
+    ));
+    let resolver = Arc::new(RotateOnNextCall {
+        store: store.clone(),
+        operation: Mutex::new(None),
+        auth: StaticAuthResolver::new(AuthScheme::ApiKey, "fixture".into()),
+    });
+    let scopes = SessionCleanupScopes::default();
+    let mut harness = CodingHarness::builder(
+        Box::new(SessionCleanupProvider {
+            inner: MockProvider::new("mock", vec![test_support::text_response("reply")]),
+            scopes: scopes.clone(),
+        }),
+        "mock:mock-model".to_owned(),
+        OpiConfig::default(),
+        workspace.path().to_path_buf(),
+        TrustDecision::Trusted,
+    )
+    .credential_store(store.clone())
+    .auth_resolver(resolver.clone())
+    .tool_selection(ToolSelection::Disabled)
+    .build();
+    harness.prompt("persisted turn").await.unwrap();
+    let original = harness.session().unwrap().session_id().to_owned();
+
+    let ready = Arc::new(Semaphore::new(0));
+    let release = Arc::new(Notify::new());
+    *resolver.operation.lock().unwrap() = Some(CredentialMutationOp::Update(Box::new({
+        let ready = ready.clone();
+        let release = release.clone();
+        move |_, _| {
+            Box::pin(async move {
+                ready.add_permits(1);
+                release.notified().await;
+                Ok(opi_ai::MutationDecision::Write(Credential::OAuthToken {
+                    access: "rotated-access".into(),
+                    refresh: "rotated-refresh".into(),
+                    expires_at: None,
+                    base_url: None,
+                    account_id: None,
+                    client_id: None,
+                    enterprise_domain: None,
+                    available_model_ids: None,
+                    available_classifier_model_ids: None,
+                    scopes: None,
+                }))
+            })
+        }
+    })));
+    let driver = install_interactive_tui_test_driver_with_abort_readiness(
+        [
+            "rotate",
+            "<abort>",
+            "/fork",
+            "/name replacement",
+            "<escape>",
+        ],
+        ready,
+    )
+    .unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        run_interactive_tui(
+            harness,
+            "mock:mock-model".to_owned(),
+            "default",
+            opi_tui::Keybindings::default(),
+        ),
+    )
+    .await;
+    clear_sessions_dir();
+
+    let barrier = store.mutation_barrier();
+    let write_pending_at_exit = !barrier.report().is_complete();
+    release.notify_one();
+    let settled = tokio::time::timeout(Duration::from_secs(3), barrier.wait())
+        .await
+        .unwrap();
+    result
+        .expect("replacement must exit with the outgoing credential write still held")
+        .unwrap();
+    assert!(write_pending_at_exit);
+    assert!(matches!(
+        settled.captured.as_slice(),
+        [opi_ai::mutation::BarrierEntry::Settled(receipt)]
+            if matches!(receipt.outcome, opi_ai::MutationOutcome::Written { .. })
+    ));
+    assert!(matches!(
+        store.read("fixture").await.unwrap(),
+        Some(Credential::OAuthToken { .. })
+    ));
+    assert!(
+        driver
+            .capture()
+            .system_messages
+            .iter()
+            .any(|message| { message.contains("replacement") })
+    );
+    assert!(matches!(
+        scopes.0.lock().unwrap().as_slice(),
+        [
+            SessionShutdownStep::Cleanup(Some(outgoing)),
+            SessionShutdownStep::Cleanup(Some(current))
+        ] if outgoing == &original && current != outgoing
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -3031,6 +3404,7 @@ async fn multi_assistant_turn_accumulates_all_assistant_usages() {
         id: "tc-1".into(),
         name: "noop".into(),
         arguments: "{}".into(),
+        namespace: None,
         arguments_error: None,
         signature: None,
     };

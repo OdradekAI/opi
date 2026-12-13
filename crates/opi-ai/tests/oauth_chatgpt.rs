@@ -349,6 +349,7 @@ async fn chatgpt_refresh_reuses_stored_client_id_and_resource_and_revalidates() 
         scopes: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
     };
 
     let refreshed = flow.refresh(&cred).await.expect("refresh");
@@ -403,6 +404,7 @@ async fn chatgpt_refresh_reuses_stored_client_id_and_resource_and_revalidates() 
         client_id: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
         ..cred
     };
     let error = flow.refresh(&cred).await.expect_err("typed");

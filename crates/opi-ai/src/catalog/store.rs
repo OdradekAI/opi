@@ -46,6 +46,74 @@ struct StoreInner {
     invalidated_sources: BTreeSet<String>,
 }
 
+impl StoreInner {
+    fn snapshot(&self) -> StoreSnapshot {
+        StoreSnapshot {
+            revision: self.revision,
+            catalogs: self.catalogs.clone(),
+            invalidated_sources: self.invalidated_sources.clone(),
+        }
+    }
+}
+
+/// Share process-local dynamic catalogs between SDK collections. Clone this
+/// handle to inspect acknowledged refreshes or restore them into another
+/// collection. Each independent provider update advances the revision.
+#[derive(Clone, Default)]
+pub struct InMemoryModelsStore {
+    inner: Arc<Mutex<StoreInner>>,
+}
+
+impl InMemoryModelsStore {
+    /// Start with an empty catalog and revision zero.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of acknowledged store mutations.
+    pub fn revision(&self) -> u64 {
+        self.inner.lock().expect("store poisoned").revision
+    }
+
+    /// Copy the last acknowledged catalogs without waiting on provider work.
+    pub fn snapshot(&self) -> StoreSnapshot {
+        self.inner.lock().expect("store poisoned").snapshot()
+    }
+
+    pub(crate) fn begin_snapshot(
+        &self,
+        token: CancellationToken,
+    ) -> (
+        RefreshGuard,
+        StoreSnapshot,
+        HashMap<String, CatalogPublisher>,
+    ) {
+        begin_snapshot(&self.inner, None, Some(token))
+    }
+
+    /// Apply an already validated provider edit without rewriting other catalogs.
+    pub(crate) fn write_provider(
+        &self,
+        id: &str,
+        update: Option<&(ModelsStoreEntry, CatalogPublisher)>,
+        token: &CancellationToken,
+    ) -> bool {
+        let mut inner = self.inner.lock().expect("store poisoned");
+        if token.is_cancelled() {
+            return false;
+        }
+        if let Some((entry, publisher)) = update {
+            inner.catalogs.insert(id.to_owned(), entry.clone());
+            inner.publishers.insert(id.to_owned(), publisher.clone());
+            inner.revision += 1;
+        } else if inner.catalogs.remove(id).is_some() {
+            inner.publishers.remove(id);
+            inner.revision += 1;
+        }
+        true
+    }
+}
+
 /// Handle to the persisted dynamic-catalog store. Cloning shares one inner
 /// state, so guards created from any clone validate against the same
 /// revision.
@@ -116,14 +184,7 @@ impl ModelsStore {
         &self,
     ) -> (StoreSnapshot, HashMap<String, CatalogPublisher>) {
         let inner = self.inner.lock().expect("store poisoned");
-        (
-            StoreSnapshot {
-                revision: inner.revision,
-                catalogs: inner.catalogs.clone(),
-                invalidated_sources: inner.invalidated_sources.clone(),
-            },
-            inner.publishers.clone(),
-        )
+        (inner.snapshot(), inner.publishers.clone())
     }
 
     /// Persistently withdraw the cached records last published by `source_id`.
@@ -153,21 +214,7 @@ impl ModelsStore {
         StoreSnapshot,
         HashMap<String, CatalogPublisher>,
     ) {
-        let inner = self.inner.lock().expect("store poisoned");
-        (
-            RefreshGuard {
-                inner: Arc::clone(&self.inner),
-                path: self.path.clone(),
-                guard_revision: inner.revision,
-                token,
-            },
-            StoreSnapshot {
-                revision: inner.revision,
-                catalogs: inner.catalogs.clone(),
-                invalidated_sources: inner.invalidated_sources.clone(),
-            },
-            inner.publishers.clone(),
-        )
+        begin_snapshot(&self.inner, Some(self.path.clone()), token)
     }
 
     /// Begin a refresh attempt at the current revision. The returned guard
@@ -186,11 +233,33 @@ impl ModelsStore {
         let guard_revision = self.revision();
         RefreshGuard {
             inner: Arc::clone(&self.inner),
-            path: self.path.clone(),
+            path: Some(self.path.clone()),
             guard_revision,
             token,
         }
     }
+}
+
+fn begin_snapshot(
+    inner: &Arc<Mutex<StoreInner>>,
+    path: Option<PathBuf>,
+    token: Option<CancellationToken>,
+) -> (
+    RefreshGuard,
+    StoreSnapshot,
+    HashMap<String, CatalogPublisher>,
+) {
+    let state = inner.lock().expect("store poisoned");
+    (
+        RefreshGuard {
+            inner: Arc::clone(inner),
+            path,
+            guard_revision: state.revision,
+            token,
+        },
+        state.snapshot(),
+        state.publishers.clone(),
+    )
 }
 
 /// Right to publish one revision, created at [`ModelsStore::begin`] time.
@@ -200,7 +269,7 @@ impl ModelsStore {
 /// nothing.
 pub struct RefreshGuard {
     inner: Arc<Mutex<StoreInner>>,
-    path: PathBuf,
+    path: Option<PathBuf>,
     guard_revision: u64,
     token: Option<CancellationToken>,
 }
@@ -263,24 +332,23 @@ impl RefreshGuard {
                 invalidated_sources.remove(id);
             }
         }
-        let document = wire::encode_store_document(
-            self.guard_revision + 1,
-            &ordered,
-            &publishers,
-            &invalidated_sources,
-        );
-        let bytes = serde_json::to_vec_pretty(&document)
-            .map_err(|error| ModelsStoreError::Corrupt {
-                message: format!("store document failed to encode: {error}"),
-            })?
-            .to_owned();
-
-        let temp_path = self.path.with_extension("json.committing");
-        std::fs::write(&temp_path, &bytes).map_err(ModelsStoreError::Io)?;
-        // Rename within the same directory is atomic on the supported
-        // platforms; a crash before the rename leaves only the temp file and
-        // the previously published revision intact.
-        std::fs::rename(&temp_path, &self.path).map_err(ModelsStoreError::Io)?;
+        if let Some(path) = self.path {
+            let document = wire::encode_store_document(
+                self.guard_revision + 1,
+                &ordered,
+                &publishers,
+                &invalidated_sources,
+            );
+            let bytes = serde_json::to_vec_pretty(&document).map_err(|error| {
+                ModelsStoreError::Corrupt {
+                    message: format!("store document failed to encode: {error}"),
+                }
+            })?;
+            let temp_path = path.with_extension("json.committing");
+            std::fs::write(&temp_path, &bytes).map_err(ModelsStoreError::Io)?;
+            // A crash before the atomic rename leaves the prior revision intact.
+            std::fs::rename(&temp_path, &path).map_err(ModelsStoreError::Io)?;
+        }
         inner.revision += 1;
         inner.catalogs = ordered.into_iter().collect();
         inner.publishers = publishers;

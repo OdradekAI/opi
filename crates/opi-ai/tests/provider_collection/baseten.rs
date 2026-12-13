@@ -62,7 +62,7 @@ async fn builtin_baseten_lists_the_published_chat_records_across_sdk_entries() {
             CatalogRecord::from(info)
         })
         .collect();
-    assert_eq!(expected.len(), 14);
+    assert_eq!(expected.len(), 18);
     assert_eq!(
         models.get_models_of_type(CatalogOperation::Chat, Some(PROVIDER)),
         expected

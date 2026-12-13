@@ -114,6 +114,7 @@ async fn node5_pi_terminal_error_preserves_final_accounting_and_context_envelope
 async fn node5_pi_toolcall_end_overrides_delta_arguments() {
     for (delta, preview) in [
         (None, serde_json::json!({})),
+        (Some("{\"q\":"), serde_json::json!({})),
         (Some("{\"q\":\"draft\"}"), serde_json::json!({"q":"draft"})),
         (Some("{\"flag\":true"), serde_json::json!({"flag":true})),
     ] {
@@ -126,7 +127,13 @@ async fn node5_pi_toolcall_end_overrides_delta_arguments() {
             events
                 .push(serde_json::json!({"type":"toolcall_delta","contentIndex":0,"delta":delta}));
         }
-        events.extend([serde_json::json!({"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"call-1","name":"lookup","arguments":{"q":"final"},"thoughtSignature":"opaque"}}),node5_pi_terminal("done")]);
+        let malformed = delta == Some("{\"q\":");
+        let mut end = serde_json::json!({"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"call-1","name":"lookup","arguments":{"q":"final"},"namespace":"fixture","thoughtSignature":"opaque"}});
+        if malformed {
+            end["toolCall"]["arguments"] = serde_json::json!({});
+            end["toolCall"]["argumentsError"] = "fixture-only argument contents".into();
+        }
+        events.extend([end, node5_pi_terminal("done")]);
         mount_44(
             &server,
             ResponseTemplate::new(200)
@@ -161,7 +168,20 @@ async fn node5_pi_toolcall_end_overrides_delta_arguments() {
         };
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&tool_call.arguments).unwrap(),
-            serde_json::json!({"q":"final"})
+            if malformed {
+                serde_json::json!({})
+            } else {
+                serde_json::json!({"q":"final"})
+            }
+        );
+        assert_eq!(tool_call.namespace.as_deref(), Some("fixture"));
+        assert_eq!(tool_call.arguments_error.is_some(), malformed);
+        assert!(
+            !tool_call
+                .arguments_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("fixture-only")
         );
         assert_eq!(tool_call.signature.as_deref(), Some("opaque"));
     }

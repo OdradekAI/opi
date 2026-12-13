@@ -27,6 +27,8 @@ mod adc_native;
 mod errors;
 #[path = "auth_contracts/fixtures.rs"]
 mod fixtures;
+#[path = "auth_contracts/get_auth.rs"]
+mod get_auth;
 #[path = "auth_contracts/mutations.rs"]
 mod mutations;
 #[path = "auth_contracts/resolution.rs"]

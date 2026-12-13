@@ -1,4 +1,4 @@
-"""Verify repaired Chat terminal boundaries against frozen Pi; retain cancellation differences."""
+"""Replay the historical Pi 1.5.0 phase-5 Chat terminal receipt."""
 from __future__ import annotations
 
 import argparse
@@ -70,8 +70,8 @@ def compare(pi: list, opi: list, fixture: dict) -> dict:
                 require(held["events"] == row["final"]["events"], f"{side} events changed after terminal: {name}")
             else:
                 require([e["kind"] for e in held["events"]] == prefix, f"{side} blocks ended before natural EOF: {name}")
-            # Pi's transport abort unwinds the iterator before closing blocks.
-            # Opi retains cancellation priority and never synthesizes block ends.
+            # At the frozen Rust revision Pi closed blocks on abort and Opi
+            # suppressed those ends. The 1.6.1 provider replay checks current events.
             closes = tail != "error" and (side == "Pi" or tail != "cancel")
             kinds = prefix + (["text_end", "toolcall_end"] if closes else []) + ["error" if tail in ("error", "cancel") else "done"]
             require([e["kind"] for e in row["final"]["events"]] == kinds, f"{side} terminal event sequence: {name}")

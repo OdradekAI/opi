@@ -20,9 +20,9 @@
 //! * opi never performs an automatic login and never extends an expired
 //!   token (no static-stability stretching for SSO credentials).
 //!
-//! All sends run on the injected [`AwsSourceTransport`] seam; cache-file
-//! access happens only through injected directories (never ambient home
-//! discovery inside this module).
+//! All sends run on the injected [`AwsSourceTransport`] seam. The token
+//! cache uses the explicitly supplied directory or the selected context's
+//! standard AWS cache directory.
 
 use std::path::{Path, PathBuf};
 
@@ -37,9 +37,9 @@ use crate::auth::aws::cache::{
     CacheIdentity, OwnedRefreshError, REFRESH_WINDOW, SourceCacheValue, SsoRefreshMaterial,
     SsoTokenSnapshot,
 };
-use crate::auth::aws::endpoint::{oidc_endpoint_url, sso_endpoint_url};
+use crate::auth::aws::endpoint::{oidc_endpoint_url, service_override, sso_endpoint_url};
 use crate::auth::aws::local::{
-    AwsLocalChainInput, CredentialResolutionError, CredentialSource, TerminalReason,
+    AwsLocalChainInput, CredentialResolutionError, CredentialSource, TerminalReason, shared_home,
 };
 use crate::auth::aws::source_http::{AwsSourceTransport, SourceHttpMethod, SourceHttpRequest};
 
@@ -66,12 +66,12 @@ impl SsoProfileConfig {
     }
 
     /// Standard SSO cache key: the session name for modern profiles, the
-    /// upper-cased start URL for legacy profiles. The file name is the
+    /// exact start URL for legacy profiles. The file name is the
     /// SHA-1 hex of this key (standard cache-name compatibility).
     pub fn cache_key(&self) -> String {
         match &self.session {
             Some(session) => session.clone(),
-            None => self.start_url.to_uppercase(),
+            None => self.start_url.clone(),
         }
     }
 }
@@ -192,7 +192,7 @@ pub(crate) async fn sso_oidc_refresh(
         timeout: Some(std::time::Duration::from_secs(1)),
     };
     let response = transport
-        .send(request)
+        .send_service(request)
         .await
         .map_err(|_| SsoExchangeError::Transport)?;
     if response.status != 200 {
@@ -310,7 +310,7 @@ pub(crate) async fn sso_get_role_credentials(
         timeout: Some(std::time::Duration::from_secs(1)),
     };
     let response = transport
-        .send(request)
+        .send_service(request)
         .await
         .map_err(|_| SsoExchangeError::Transport)?;
     if response.status != 200 {
@@ -362,14 +362,32 @@ pub async fn resolve_sso_source(
     };
     let now = input.clock.now();
     let cache_key = config.cache_key();
+    let discovered = if input.sso_cache_dir.is_none() {
+        shared_home(input.ambient)
+            .map_err(|_| terminal(TerminalReason::InvalidSsoToken))?
+            .map(|home| home.join(".aws").join("sso").join("cache"))
+    } else {
+        None
+    };
+    let cache_dir = input.sso_cache_dir.or(discovered.as_deref());
     let identity = CacheIdentity::SsoToken {
-        cache_key: cache_key.clone(),
+        cache_key: match &discovered {
+            Some(path) => {
+                // A changed home must not borrow another home's in-memory token.
+                let directory = Sha256::digest(path.as_os_str().as_encoded_bytes());
+                format!("{}:{cache_key}", hex::encode(directory))
+            }
+            None => cache_key.clone(),
+        },
     };
     if let Some((SourceCacheValue::SsoToken(snapshot), revision)) =
         cache.peek_versioned(&identity, now)
     {
-        maybe_passive_refresh(input, &identity, &snapshot, revision, now, config);
-        return federation_credentials(input, config, &snapshot, profile).await;
+        maybe_passive_refresh(
+            input, &identity, &snapshot, revision, now, config, cache_dir,
+        );
+        return federation_credentials(input, config, &snapshot, profile, &identity, cache_dir)
+            .await;
     }
 
     let guard = cache.refresh_lock(&identity).await;
@@ -384,15 +402,15 @@ pub async fn resolve_sso_source(
             revision,
             input.clock.now(),
             config,
+            cache_dir,
         );
-        return federation_credentials(input, config, &snapshot, profile).await;
+        return federation_credentials(input, config, &snapshot, profile, &identity, cache_dir)
+            .await;
     }
     let (mut snapshot, revision) = match cache.source_snapshot(&identity) {
         Some((SourceCacheValue::SsoToken(snapshot), revision)) => (snapshot, revision),
         _ => {
-            let dir = input
-                .sso_cache_dir
-                .ok_or_else(|| terminal(TerminalReason::InvalidSsoToken))?;
+            let dir = cache_dir.ok_or_else(|| terminal(TerminalReason::InvalidSsoToken))?;
             let file = read_sso_token_file(dir, &cache_key)
                 .map_err(|()| terminal(TerminalReason::InvalidSsoToken))?
                 .ok_or_else(|| terminal(TerminalReason::InvalidSsoToken))?;
@@ -414,8 +432,10 @@ pub async fn resolve_sso_source(
             revision,
             input.clock.now(),
             config,
+            cache_dir,
         );
-        return federation_credentials(input, config, &snapshot, profile).await;
+        return federation_credentials(input, config, &snapshot, profile, &identity, cache_dir)
+            .await;
     }
     if snapshot.refresh.is_none() {
         return Err(terminal(TerminalReason::InvalidSsoToken));
@@ -427,14 +447,21 @@ pub async fn resolve_sso_source(
         .passive_clock()
         .ok_or_else(|| terminal(TerminalReason::SourceRefreshOwnerUnavailable))?;
     let generation = cache.generation(&identity);
-    let endpoint = oidc_endpoint_url(&config.region, input.oidc_endpoint).to_owned();
-    let cache_dir = input.sso_cache_dir.map(Path::to_path_buf);
+    let oidc = service_override(
+        input.ambient,
+        "AWS_ENDPOINT_URL_SSO_OIDC",
+        input.oidc_endpoint,
+    )
+    .map_err(|()| terminal(TerminalReason::SsoTransport))?;
+    let endpoint = oidc_endpoint_url(&config.region, oidc.as_deref());
+    let refresh_dir = cache_dir.map(Path::to_path_buf);
     let publisher = cache.clone();
     let refresh_identity = identity.clone();
+    let refresh_key = cache_key.clone();
     let refresh_source = source.clone();
     drop(guard);
     snapshot = cache
-        .run_owned_refresh(identity, move || async move {
+        .run_owned_refresh(identity.clone(), move || async move {
             let terminal = |reason| CredentialResolutionError::Terminal {
                 credential_source: refresh_source.clone(),
                 reason,
@@ -473,8 +500,8 @@ pub async fn resolve_sso_source(
                     revision,
                     SourceCacheValue::SsoToken(refreshed.clone()),
                     || {
-                        if let Some(dir) = &cache_dir {
-                            let _ = write_sso_token_file(dir, &cache_key, &retained);
+                        if let Some(dir) = &refresh_dir {
+                            let _ = write_sso_token_file(dir, &refresh_key, &retained);
                         }
                     },
                 )
@@ -490,7 +517,7 @@ pub async fn resolve_sso_source(
             OwnedRefreshError::Cancelled => terminal(TerminalReason::SourceRefreshCancelled),
             OwnedRefreshError::Unknown => terminal(TerminalReason::SourceRefreshOutcomeUnknown),
         })?;
-    federation_credentials(input, config, &snapshot, profile).await
+    federation_credentials(input, config, &snapshot, profile, &identity, cache_dir).await
 }
 
 /// Register one passive near-expiry OIDC refresh with the mutation owner
@@ -503,6 +530,7 @@ fn maybe_passive_refresh(
     expected_revision: u64,
     now: OffsetDateTime,
     config: &SsoProfileConfig,
+    cache_dir: Option<&Path>,
 ) {
     let Some(material) = &snapshot.refresh else {
         return;
@@ -514,10 +542,17 @@ fn maybe_passive_refresh(
     let Some(cache) = input.source_cache else {
         return;
     };
-    let endpoint = oidc_endpoint_url(&config.region, input.oidc_endpoint).to_owned();
+    let Ok(oidc) = service_override(
+        input.ambient,
+        "AWS_ENDPOINT_URL_SSO_OIDC",
+        input.oidc_endpoint,
+    ) else {
+        return;
+    };
+    let endpoint = oidc_endpoint_url(&config.region, oidc.as_deref());
     let cache_key = config.cache_key();
     let material = material.clone();
-    let cache_dir = input.sso_cache_dir.map(Path::to_path_buf);
+    let cache_dir = cache_dir.map(Path::to_path_buf);
     let refreshed_identity = identity.clone();
     let publisher = cache.clone();
     let transport = cache.passive_transport();
@@ -579,6 +614,8 @@ async fn federation_credentials(
     config: &SsoProfileConfig,
     snapshot: &SsoTokenSnapshot,
     profile: Option<&str>,
+    token_identity: &CacheIdentity,
+    cache_dir: Option<&Path>,
 ) -> Result<(AwsSigV4Credentials, String), CredentialResolutionError> {
     let source = CredentialSource::Sso {
         profile: profile.map(str::to_owned),
@@ -595,15 +632,11 @@ async fn federation_credentials(
     // Fresh federation credentials from a prior exchange are reused; a
     // near-expiry bundle still in its validity is returned (the token
     // refresh above governs renewal).
-    let endpoint = sso_endpoint_url(&config.region, input.sso_endpoint);
+    let sso = service_override(input.ambient, "AWS_ENDPOINT_URL_SSO", input.sso_endpoint)
+        .map_err(|()| terminal(TerminalReason::SsoTransport))?;
+    let endpoint = sso_endpoint_url(&config.region, sso.as_deref());
     let cache = input.source_cache.expect("SSO requires a source cache");
-    let token_identity = CacheIdentity::SsoToken {
-        cache_key: config.cache_key(),
-    };
-    let cache_dir = input
-        .sso_cache_dir
-        .map(|path| path.to_string_lossy())
-        .unwrap_or_default();
+    let cache_dir = cache_dir.map(Path::to_string_lossy).unwrap_or_default();
     let mut source_digest = Sha256::new();
     for component in [
         config.start_url.as_str(),
@@ -617,7 +650,7 @@ async fn federation_credentials(
         source_digest.update(component.len().to_be_bytes());
         source_digest.update(component.as_bytes());
     }
-    source_digest.update(cache.revision(&token_identity).to_be_bytes());
+    source_digest.update(cache.revision(token_identity).to_be_bytes());
     let temporary_identity = CacheIdentity::Temporary {
         source: format!("sso:{}", hex::encode(source_digest.finalize())),
         account: Some(config.account_id.clone()),
@@ -714,13 +747,13 @@ mod tests {
         assert_eq!(sso_cache_file_name("my-session").len(), 40);
 
         let legacy = SsoProfileConfig {
-            start_url: "https://start.example".to_owned(),
+            start_url: "https://start.example/Start".to_owned(),
             region: "us-east-1".to_owned(),
             account_id: "123".to_owned(),
             role_name: "r".to_owned(),
             session: None,
         };
-        assert_eq!(legacy.cache_key(), "HTTPS://START.EXAMPLE");
+        assert_eq!(legacy.cache_key(), "https://start.example/Start");
         assert_ne!(
             sso_cache_file_name(&legacy.cache_key()),
             sso_cache_file_name(&modern.cache_key())

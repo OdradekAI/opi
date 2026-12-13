@@ -1,0 +1,197 @@
+{
+  "tools": {
+    "lookup": {"name":"lookup","description":"lookup v1","parameters":{"type":"object","properties":{}}},
+    "lookup2": {"name":"lookup","description":"lookup v2","parameters":{"type":"object","properties":{}}},
+    "retire": {"name":"retire","description":"retire v1","parameters":{"type":"object","properties":{}}},
+    "late": {"name":"late","description":"late v1","parameters":{"type":"object","properties":{}}}
+  },
+  "histories": {
+    "chronology": {
+      "systemPrompt":"Base policy",
+      "tools":["lookup","retire"],
+      "messages":[
+        {"role":"user","content":"first question"},
+        {"role":"system","content":"First addendum","sections":{"scope":"scope one","tone":"quiet"}},
+        {"role":"user","content":"second question"},
+        {"role":"system","content":"Second addendum","sections":{"scope":"scope two","tone":null},"remove":["retire","lookup"],"add":["lookup2"]},
+        {"role":"user","content":"third question"},
+        {"role":"system","content":"Third addendum","sections":{"format":"列表"},"add":["late"]},
+        {"role":"user","content":"final question"}
+      ]
+    },
+    "foreign": {
+      "systemPrompt":"Base policy",
+      "tools":["lookup","retire"],
+      "messages":[
+        {"role":"user","content":"check both"},
+        {"role":"assistant","api":"openai-responses","provider":"openai","model":"gpt-4o-mini","stopReason":"toolUse","content":[
+          {"type":"thinking","thinking":"private trace"},
+          {"type":"thinking","thinking":"","thinkingSignature":"{\"type\":\"reasoning\",\"id\":\"rs_pair\",\"summary\":[],\"encrypted_content\":\"opaque\"}"},
+          {"type":"text","text":"I will look.","textSignature":"msg_original"},
+          {"type":"toolCall","id":"shared|fc_a","name":"lookup","arguments":{"n":1},"thoughtSignature":"YQ=="},
+          {"type":"toolCall","id":"shared|fc_b","name":"retire","arguments":{"n":2}}
+        ]},
+        {"role":"system","content":"After this tool batch","remove":["retire"]},
+        {"role":"toolResult","toolCallId":"shared|fc_b","toolName":"retire","content":[{"type":"text","text":"second result"}]},
+        {"role":"toolResult","toolCallId":"shared|fc_a","toolName":"lookup","content":[{"type":"text","text":"first result"}]},
+        {"role":"user","content":"summarize"}
+      ]
+    },
+    "noHead": {
+      "messages":[
+        {"role":"user","content":"before guidance"},
+        {"role":"system","content":"Native guidance","sections":{"format":"列表"},"add":["late"]},
+        {"role":"assistant","api":"openai-responses","provider":"openai","model":"gpt-4o-mini","stopReason":"stop","content":[{"type":"thinking","thinking":"foreign only"}]},
+        {"role":"user","content":"after empty reply"}
+      ]
+    },
+    "redefineOnly": {
+      "systemPrompt":"Base policy",
+      "tools":["lookup","retire"],
+      "messages":[
+        {"role":"user","content":"initial version"},
+        {"role":"system","content":"Change definition","remove":["lookup"],"add":["lookup2"]},
+        {"role":"user","content":"updated version"}
+      ]
+    },
+    "responses": {
+      "tools":["lookup"],
+      "messages":[
+        {"role":"user","content":"one lookup"},
+        {"role":"assistant","api":"openai-responses","provider":"openai","model":"gpt-4o-mini","stopReason":"toolUse","content":[
+          {"type":"thinking","thinking":"","thinkingSignature":"{\"type\":\"reasoning\",\"id\":\"rs_same\",\"summary\":[],\"encrypted_content\":\"opaque\"}"},
+          {"type":"text","text":"on it"},
+          {"type":"toolCall","id":"call_one|fc_one","name":"lookup","namespace":"fixture","arguments":{"n":1}}
+        ]},
+        {"role":"toolResult","toolCallId":"call_one|fc_one","toolName":"lookup","content":[{"type":"text","text":"found"}]},
+        {"role":"user","content":"now answer"}
+      ]
+    },
+    "anthropic": {
+      "tools":["lookup"],
+      "messages":[
+        {"role":"user","content":"one lookup"},
+        {"role":"assistant","api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5","stopReason":"toolUse","content":[
+          {"type":"thinking","thinking":"","thinkingSignature":"signed-empty"},
+          {"type":"thinking","thinking":"","thinkingSignature":"opaque-redacted","redacted":true},
+          {"type":"thinking","thinking":" ﻿ "},
+          {"type":"text","text":"on it"},
+          {"type":"toolCall","id":"toolu_one","name":"lookup","arguments":{"n":1}}
+        ]},
+        {"role":"toolResult","toolCallId":"toolu_one","toolName":"lookup","content":[{"type":"text","text":"found"}]},
+        {"role":"user","content":"now answer"}
+      ]
+    },
+    "responsesWrong": {
+      "tools":["lookup"],
+      "messages":[
+        {"role":"user","content":"one lookup"},
+        {"role":"assistant","api":"openai-responses","provider":"openai","model":"gpt-4o-mini","stopReason":"toolUse","content":[
+          {"type":"toolCall","id":"call_wrong|ctc_wrong","name":"lookup","arguments":{}}
+        ]},
+        {"role":"toolResult","toolCallId":"call_wrong|ctc_wrong","toolName":"lookup","content":[{"type":"text","text":"found"}]}
+      ]
+    },
+    "gemini": {
+      "tools":["lookup"],
+      "messages":[
+        {"role":"user","content":"one lookup"},
+        {"role":"assistant","api":"google-generative-ai","provider":"google","model":"gemini-3-pro-preview","stopReason":"toolUse","content":[
+          {"type":"thinking","thinking":"internal google","thinkingSignature":"YQ=="},
+          {"type":"text","text":"on it","textSignature":"Yg=="},
+          {"type":"toolCall","id":"call_google","name":"lookup","arguments":{"n":1},"thoughtSignature":"Yw=="}
+        ]},
+        {"role":"toolResult","toolCallId":"call_google","toolName":"lookup","content":[{"type":"text","text":"found"}]},
+        {"role":"user","content":"now answer"}
+      ]
+    },
+    "missing": {
+      "tools":["lookup"],
+      "messages":[
+        {"role":"user","content":"one lookup"},
+        {"role":"assistant","api":"openai-completions","provider":"openai","model":"gpt-4o-mini","stopReason":"toolUse","content":[
+          {"type":"toolCall","id":"pending","name":"lookup","arguments":{"n":1}}
+        ]},
+        {"role":"system","content":"After the pending batch"},
+        {"role":"user","content":"try again"}
+      ]
+    },
+    "aborted": {
+      "messages":[
+        {"role":"user","content":"first question"},
+        {"role":"assistant","api":"openai-completions","provider":"openai","model":"gpt-4o-mini","stopReason":"aborted","content":[{"type":"text","text":"unfinished"}]},
+        {"role":"assistant","api":"openai-completions","provider":"openai","model":"gpt-4o-mini","stopReason":"error","content":[{"type":"thinking","thinking":"failed trace"}]},
+        {"role":"user","content":"retry"}
+      ]
+    },
+    "orphan": {
+      "messages":[
+        {"role":"user","content":"first question"},
+        {"role":"toolResult","toolCallId":"unbound","toolName":"lookup","content":[{"type":"text","text":"orphan result"}]},
+        {"role":"user","content":"retry"}
+      ]
+    },
+    "duplicate": {
+      "tools":["lookup"],
+      "messages":[
+        {"role":"user","content":"one lookup"},
+        {"role":"assistant","api":"openai-completions","provider":"openai","model":"gpt-4o-mini","stopReason":"toolUse","content":[
+          {"type":"toolCall","id":"repeat","name":"lookup","arguments":{"n":1}},
+          {"type":"toolCall","id":"repeat","name":"lookup","arguments":{"n":2}}
+        ]},
+        {"role":"toolResult","toolCallId":"repeat","toolName":"lookup","content":[{"type":"text","text":"result"}]}
+      ]
+    },
+    "errorImages": {
+      "tools":["lookup"],
+      "messages":[
+        {"role":"user","content":"one lookup"},
+        {"role":"assistant","api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5","stopReason":"toolUse","content":[
+          {"type":"toolCall","id":"toolu_image","name":"lookup","arguments":{}}
+        ]},
+        {"role":"toolResult","toolCallId":"toolu_image","toolName":"lookup","isError":true,"content":[
+          {"type":"text","text":"before"},{"type":"image","mimeType":"image/png","data":"YQ=="},
+          {"type":"image","mimeType":"image/png","data":"Yg=="},{"type":"text","text":"between"},
+          {"type":"image","mimeType":"image/png","data":"Yw=="},{"type":"text","text":"after"}
+        ]},
+        {"role":"user","content":"summarize"}
+      ]
+    }
+  },
+  "cases": [
+    {"id":"chat-collapse","route":"chat","history":"chronology"},
+    {"id":"chat-additions","route":"chat","history":"chronology","mode":"additions"},
+    {"id":"responses-collapse","route":"responses","history":"chronology"},
+    {"id":"responses-changes","route":"responses","history":"chronology","mode":"changes"},
+    {"id":"responses-search","route":"responses","history":"chronology","mode":"search"},
+    {"id":"anthropic-collapse","route":"anthropic","history":"chronology"},
+    {"id":"anthropic-native","route":"anthropic","history":"chronology","mode":"changes"},
+    {"id":"anthropic-no-initial-tools","route":"anthropic","history":"noHead","mode":"changes"},
+    {"id":"anthropic-guidance-only","route":"anthropic","history":"chronology","mode":"guidance"},
+    {"id":"gemini-collapse","route":"gemini","history":"chronology"},
+    {"id":"foreign-chat","route":"chat","history":"foreign","mode":"additions"},
+    {"id":"foreign-anthropic","route":"anthropic","history":"foreign","mode":"changes"},
+    {"id":"foreign-gemini","route":"gemini","history":"foreign"},
+    {"id":"same-responses","route":"responses","history":"responses"},
+    {"id":"different-model-responses","route":"responses","history":"responses","model":"gpt-4.1-mini"},
+    {"id":"wrong-item-type-responses","route":"responses","history":"responsesWrong"},
+    {"id":"same-anthropic","route":"anthropic","history":"anthropic"},
+    {"id":"same-gemini","route":"gemini","history":"gemini"},
+    {"id":"signed-gemini-to-chat","route":"chat","history":"gemini"},
+    {"id":"missing-chat","route":"chat","history":"missing","mode":"additions"},
+    {"id":"aborted-chat","route":"chat","history":"aborted"},
+    {"id":"anthropic-error-images","route":"anthropic","history":"errorImages"},
+    {"id":"anthropic-text-only","route":"anthropic","history":"errorImages","textOnly":true,"rejected":true},
+    {"id":"strict-temporal","route":"gemini","history":"chronology","strict":"temporal","rejected":true},
+    {"id":"strict-additions","route":"chat","history":"chronology","mode":"additions","strict":"temporal","rejected":true},
+    {"id":"strict-notice-removal","route":"responses","history":"chronology","mode":"changes","strict":"temporal","rejected":true},
+    {"id":"strict-redefinition","route":"responses","history":"redefineOnly","mode":"changes","strict":"temporal"},
+    {"id":"strict-thinking","route":"chat","history":"foreign","strict":"replay","rejected":true},
+    {"id":"strict-missing","route":"chat","history":"missing","mode":"additions","strict":"replay","rejected":true},
+    {"id":"strict-images","route":"anthropic","history":"errorImages","strict":"replay","textOnly":true,"rejected":true},
+    {"id":"strict-aborted","route":"chat","history":"aborted","strict":"replay","rejected":true},
+    {"id":"strict-lossless","route":"responses","history":"responses","strict":"both"},
+    {"id":"orphan-result","route":"chat","history":"orphan","rejected":true},
+    {"id":"duplicate-id","route":"chat","history":"duplicate","rejected":true}
+  ]
+}

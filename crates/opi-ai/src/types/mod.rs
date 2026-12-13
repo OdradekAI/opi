@@ -16,4 +16,5 @@ pub mod tools;
 pub mod transcript;
 pub mod usage;
 pub use chat::ChatModelRecord;
+pub(crate) use chat::RequestedRoute;
 pub use identity::{ApiId, ApiKind};

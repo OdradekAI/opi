@@ -5,8 +5,86 @@
 //! A snapshot is an independent JSON value, not permission to execute a tool.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
-use serde_json::{Map, Number, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{Number, Value};
+
+mod preview;
+pub(crate) mod text;
+
+#[cfg(feature = "provider-openai-responses-shared")]
+pub(crate) use preview::DecodedStringField;
+pub(crate) use preview::{ArgumentPreview, MappedPreview, StringFieldTransform};
+use preview::{ParsedText, PreviewValue};
+
+/// A member key or a zero-based array index in a streamed JSON value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum JsonPathSegment {
+    Key(String),
+    Index(usize),
+}
+
+/// Path from the root, with the empty path denoting the root itself.
+pub type JsonPath = Vec<JsonPathSegment>;
+
+/// A display change emitted by one append. The change owns its data.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JsonChange {
+    /// Replace the value at the given path.
+    Set { path: JsonPath, value: Value },
+    /// Add text to the existing string at the given path.
+    Append { path: JsonPath, text: String },
+}
+
+/// An incremental JSON parser for consumers that maintain a display value.
+///
+/// Use one parser per input. `append` reports ordered changes to the value.
+/// Strings start with a set and grow through appends. Containers start empty.
+/// Numbers and literals emit a change once a delimiter completes the token.
+/// Containers at path depth 32 emit their complete subtree on close.
+///
+/// `snapshot` also shows provisional scalars when possible and may keep the
+/// prior value while a large open container earns copy credit. Paths and
+/// values must be representable in Rust Unicode and finite JSON numbers.
+/// Changes wait for both halves of a Unicode surrogate pair. Snapshots and
+/// collapsed subtrees are limited to 128 nested containers. Use the original
+/// text and final validation for tool execution.
+#[derive(Debug)]
+pub struct StreamingJsonParser {
+    parser: Parser,
+}
+
+impl Default for StreamingJsonParser {
+    fn default() -> Self {
+        Self {
+            parser: Parser {
+                changes: Some(Box::default()),
+                ..Parser::default()
+            },
+        }
+    }
+}
+
+impl StreamingJsonParser {
+    /// Start an empty parser.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Read a fragment and return its ordered path changes.
+    pub fn append(&mut self, fragment: &str) -> Vec<JsonChange> {
+        self.parser.append(fragment);
+        std::mem::take(&mut self.parser.changes.as_mut().unwrap().entries)
+    }
+
+    /// Return an owned preview, or `None` until a value can be shown.
+    pub fn snapshot(&mut self) -> Option<Value> {
+        self.parser.snapshot().map(PreviewValue::to_value)
+    }
+}
 
 /// Incremental preview of one tool's textual arguments.
 ///
@@ -91,7 +169,22 @@ impl ToolCallArgumentsStream {
     /// or dropping this owner cannot mutate a retained value; caller edits to
     /// that value cannot mutate this owner.
     pub fn snapshot(&mut self) -> Value {
-        self.parser.snapshot()
+        self.parser
+            .snapshot()
+            .map_or_else(|| Value::Object(Default::default()), PreviewValue::to_value)
+    }
+
+    pub(crate) fn update_preview(&mut self) {
+        self.parser.snapshot();
+    }
+
+    pub(crate) fn preview(&self) -> ArgumentPreview {
+        static EMPTY: OnceLock<Arc<PreviewValue>> = OnceLock::new();
+        let preview =
+            self.parser.cached.as_ref().unwrap_or_else(|| {
+                EMPTY.get_or_init(|| Arc::new(PreviewValue::Object(Vec::new())))
+            });
+        ArgumentPreview::Json(preview.clone())
     }
 
     /// Strictly finalize the complete raw text, returning `(text, error)` under
@@ -108,7 +201,8 @@ type NodeId = usize;
 #[derive(Debug)]
 enum Node {
     Scalar(Scalar),
-    String(Vec<u16>),
+    Key(Vec<u16>),
+    String(ParsedText),
     Object(Members),
     Array(Vec<NodeId>),
 }
@@ -181,7 +275,42 @@ struct OpenString {
     escape: Vec<u16>,
 }
 
+const MAX_REPORTED_DEPTH: usize = 32;
+
+#[derive(Debug, Default)]
+struct ChangeLog {
+    entries: Vec<JsonChange>,
+    container_paths: Vec<Option<JsonPath>>,
+    string: Option<StringChange>,
+}
+
 #[derive(Debug)]
+struct StringChange {
+    path: JsonPath,
+    opened_in_fragment: bool,
+    text: String,
+}
+
+impl ChangeLog {
+    fn flush_string(&mut self) {
+        let Some(string) = self.string.as_mut() else {
+            return;
+        };
+        if std::mem::take(&mut string.opened_in_fragment) {
+            self.entries.push(JsonChange::Set {
+                path: string.path.clone(),
+                value: Value::String(std::mem::take(&mut string.text)),
+            });
+        } else if !string.text.is_empty() {
+            self.entries.push(JsonChange::Append {
+                path: string.path.clone(),
+                text: std::mem::take(&mut string.text),
+            });
+        }
+    }
+}
+
+#[derive(Debug, Default)]
 struct Parser {
     nodes: Vec<Node>,
     root: Option<NodeId>,
@@ -193,25 +322,8 @@ struct Parser {
     credit: usize,
     dirty: bool,
     done: bool,
-    cached: Value,
-}
-
-impl Default for Parser {
-    fn default() -> Self {
-        Self {
-            nodes: Vec::new(),
-            root: None,
-            stack: Vec::new(),
-            string: None,
-            scalar: Vec::new(),
-            scalar_slot: None,
-            path_cost: 0,
-            credit: 0,
-            dirty: false,
-            done: false,
-            cached: Value::Object(Map::new()),
-        }
-    }
+    cached: Option<Arc<PreviewValue>>,
+    changes: Option<Box<ChangeLog>>,
 }
 
 impl Parser {
@@ -243,6 +355,25 @@ impl Parser {
             }
             self.structural(unit);
         }
+        if let Some(changes) = self.changes.as_mut() {
+            changes.flush_string();
+        }
+    }
+
+    fn reported_path(&self, slot: Option<&Slot>) -> Option<JsonPath> {
+        let changes = self.changes.as_ref()?;
+        let segment = match slot? {
+            Slot::Root => return Some(Vec::new()),
+            Slot::Member(_, key) => JsonPathSegment::Key(String::from_utf16(key).ok()?),
+            Slot::Element(_, index) => JsonPathSegment::Index(*index),
+        };
+        let parent = changes.container_paths.last()?.as_ref()?;
+        if parent.len() == MAX_REPORTED_DEPTH {
+            return None;
+        }
+        let mut path = parent.clone();
+        path.push(segment);
+        Some(path)
     }
 
     fn new_node(&mut self, node: Node) -> NodeId {
@@ -303,8 +434,19 @@ impl Parser {
                         && matches!(frame.phase, Phase::Key | Phase::Comma)
                 });
                 let slot = if key { None } else { self.value_slot() };
+                if let Some(path) = self.reported_path(slot.as_ref()) {
+                    self.changes.as_mut().unwrap().string = Some(StringChange {
+                        path,
+                        opened_in_fragment: true,
+                        text: String::new(),
+                    });
+                }
                 let visible = slot.is_some();
-                let node = self.new_node(Node::String(Vec::new()));
+                let node = self.new_node(if key {
+                    Node::Key(Vec::new())
+                } else {
+                    Node::String(ParsedText::default())
+                });
                 self.place(slot, node);
                 self.string = Some(OpenString {
                     node,
@@ -316,6 +458,20 @@ impl Parser {
             0x7b | 0x5b => {
                 let slot = self.value_slot();
                 let object = unit == 0x7b;
+                let path = self.reported_path(slot.as_ref());
+                if let Some(changes) = self.changes.as_mut() {
+                    if let Some(path) = &path {
+                        changes.entries.push(JsonChange::Set {
+                            path: path.clone(),
+                            value: if object {
+                                Value::Object(Default::default())
+                            } else {
+                                Value::Array(Vec::new())
+                            },
+                        });
+                    }
+                    changes.container_paths.push(path);
+                }
                 let node = self.new_node(if object {
                     Node::Object(Members::default())
                 } else {
@@ -339,6 +495,22 @@ impl Parser {
                     };
                     self.path_cost -= size + 1;
                     self.dirty = true;
+                    if let Some(path) = self
+                        .changes
+                        .as_mut()
+                        .and_then(|changes| changes.container_paths.pop().flatten())
+                        .filter(|path| path.len() == MAX_REPORTED_DEPTH)
+                        && let Some(value) = self.materialize(frame.node, path.len(), None)
+                    {
+                        self.changes
+                            .as_mut()
+                            .unwrap()
+                            .entries
+                            .push(JsonChange::Set {
+                                path,
+                                value: value.to_value(),
+                            });
+                    }
                     self.value_ended();
                 }
             }
@@ -376,10 +548,17 @@ impl Parser {
     }
 
     fn string_units(&mut self, open: &OpenString, units: &[u16]) {
-        let Node::String(text) = &mut self.nodes[open.node] else {
-            unreachable!()
-        };
-        text.extend_from_slice(units);
+        match &mut self.nodes[open.node] {
+            Node::Key(text) => text.extend_from_slice(units),
+            Node::String(text) => text.append(
+                units,
+                self.changes
+                    .as_mut()
+                    .and_then(|changes| changes.string.as_mut())
+                    .map(|change| &mut change.text),
+            ),
+            _ => unreachable!("open string has a string node"),
+        }
         self.dirty |= open.visible;
     }
 
@@ -428,7 +607,7 @@ impl Parser {
         match unit {
             0x22 => {
                 if open.key {
-                    let Node::String(text) = &mut self.nodes[open.node] else {
+                    let Node::Key(text) = &mut self.nodes[open.node] else {
                         unreachable!()
                     };
                     if let Some(frame) = self.stack.last_mut() {
@@ -436,6 +615,10 @@ impl Parser {
                         frame.phase = Phase::Colon;
                     }
                 } else {
+                    if let Some(changes) = self.changes.as_mut() {
+                        changes.flush_string();
+                        changes.string = None;
+                    }
                     self.value_ended();
                 }
                 false
@@ -455,59 +638,78 @@ impl Parser {
         let token = std::mem::take(&mut self.scalar);
         let slot = self.scalar_slot.take();
         if let Some(value) = scalar_value(&token, false) {
+            if let Some(path) = self.reported_path(slot.as_ref())
+                && let Some(value) = value.json()
+            {
+                self.changes
+                    .as_mut()
+                    .unwrap()
+                    .entries
+                    .push(JsonChange::Set {
+                        path,
+                        value: value.clone(),
+                    });
+            }
             let node = self.new_node(Node::Scalar(value));
             self.place(slot, node);
         }
         self.value_ended();
     }
 
-    fn snapshot(&mut self) -> Value {
+    fn snapshot(&mut self) -> Option<&PreviewValue> {
         if self.dirty {
-            let pending = self.scalar_slot.as_ref().and_then(|slot| {
-                (self.scalar.len() <= 64)
-                    .then(|| scalar_value(&self.scalar, true))
-                    .flatten()
-                    .map(|value| (slot, value))
-            });
+            let pending = match self.scalar_slot.as_ref() {
+                Some(slot) if self.scalar.len() <= 64 => {
+                    scalar_value(&self.scalar, true).map(|value| (slot, value))
+                }
+                _ => None,
+            };
             let cost = self.path_cost + usize::from(pending.is_some());
             if cost <= self.credit {
                 self.credit -= cost;
                 self.dirty = false;
-                if let Some(value) = self.materialize(pending) {
-                    self.cached = if value.is_object() {
-                        value
-                    } else {
-                        Value::Object(Map::new())
-                    };
+                let value = match (self.root, pending) {
+                    (_, Some((Slot::Root, value))) => {
+                        value.json().cloned().map(PreviewValue::Scalar)
+                    }
+                    (Some(root), pending) => self.materialize(root, 0, pending),
+                    (None, _) => None,
+                };
+                if let Some(value) = value {
+                    self.cached = Some(Arc::new(match value {
+                        object @ PreviewValue::Object(_) => object,
+                        value if self.changes.is_some() => value,
+                        _ => PreviewValue::Object(Vec::new()),
+                    }));
                 }
             }
         }
-        self.cached.clone()
+        self.cached.as_deref()
     }
 
     // An explicit traversal avoids recursion through the mutable parser arena.
     // Only reachable nodes are copied; superseded values do not add copy cost.
-    fn materialize(&self, pending: Option<(&Slot, Scalar)>) -> Option<Value> {
-        if let Some((Slot::Root, value)) = &pending {
-            return Some(value.json()?.clone());
-        }
-        let Some(root) = self.root else {
-            return Some(Value::Object(Map::new()));
-        };
+    fn materialize(
+        &self,
+        root: NodeId,
+        depth: usize,
+        pending: Option<(&Slot, Scalar)>,
+    ) -> Option<PreviewValue> {
         enum Work {
             Visit(NodeId, usize),
             Pending(Scalar),
             Object(Vec<String>),
             Array(NodeId, usize),
         }
-        let mut work = vec![Work::Visit(root, 0)];
+        let mut work = vec![Work::Visit(root, depth)];
         let mut values = Vec::new();
         while let Some(item) = work.pop() {
             match item {
                 Work::Visit(id, depth) => match &self.nodes[id] {
-                    Node::Scalar(value) => values.push(value.json()?.clone()),
+                    Node::Scalar(value) => values.push(PreviewValue::Scalar(value.json()?.clone())),
+                    Node::Key(_) => unreachable!("object keys are not values"),
                     Node::String(text) => {
-                        values.push(Value::String(String::from_utf16(text).ok()?))
+                        values.push(PreviewValue::String(text.prefix()?));
                     }
                     Node::Object(members) => {
                         if depth == 128 {
@@ -550,11 +752,12 @@ impl Parser {
                         work.extend(items.iter().rev().map(|node| Work::Visit(*node, depth + 1)));
                     }
                 },
-                Work::Pending(value) => values.push(value.json()?.clone()),
+                Work::Pending(value) => values.push(PreviewValue::Scalar(value.json()?.clone())),
                 Work::Object(keys) => {
                     let children = values.split_off(values.len() - keys.len());
-                    let members: Map<_, _> = keys.into_iter().zip(children).collect();
-                    values.push(Value::Object(members));
+                    values.push(PreviewValue::Object(
+                        keys.into_iter().zip(children).collect(),
+                    ));
                 }
                 Work::Array(id, count) => {
                     let mut children = values.split_off(values.len() - count);
@@ -562,12 +765,12 @@ impl Parser {
                         && *parent == id
                     {
                         if *index == children.len() {
-                            children.push(value.json()?.clone());
+                            children.push(PreviewValue::Scalar(value.json()?.clone()));
                         } else {
-                            children[*index] = value.json()?.clone();
+                            children[*index] = PreviewValue::Scalar(value.json()?.clone());
                         }
                     }
-                    values.push(Value::Array(children));
+                    values.push(PreviewValue::Array(children));
                 }
             }
         }

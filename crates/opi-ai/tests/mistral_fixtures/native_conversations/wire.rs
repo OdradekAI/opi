@@ -348,14 +348,18 @@ async fn tools_unannotated_schema_is_unconverted() {
 }
 
 #[tokio::test]
-async fn tools_explicit_require_remains_strict() {
+async fn model_opt_in_allows_strict_tools() {
     let server = MockServer::start().await;
     mount_native(&server, sse_ok_native()).await;
-    let provider = provider_native(
-        Some(&server.uri()),
-        model_native(SMALL_NATIVE, false, false),
-        MistralOptions::default(),
-    );
+    let model = model_native(SMALL_NATIVE, false, false)
+        .with_compat(opi_ai::WireCompat::MistralConversationsConfigured(
+            opi_ai::model_info::MistralConversationsCompat {
+                supports_strict_mode: Some(true),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    let provider = provider_native(Some(&server.uri()), model, MistralOptions::default());
     let mut request = req_native("go");
     request.context = opi_ai::transcript::normalize_context(opi_ai::transcript::Context {
         system_prompt: None,
@@ -625,7 +629,8 @@ async fn tool_calls_accumulate_by_index_and_derive_ids() {
 #[tokio::test]
 async fn trailing_literal_preview_does_not_validate_incomplete_final() {
     let frames = [
-        serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"abcdefghi","function":{"name":"lookup","arguments":"{\"flag\":true"}}]}}]}),
+        serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"abcdefghi","function":{"name":"lookup","arguments":"{\"flag\":"}}]}}]}),
+        serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"true"}}]}}]}),
         serde_json::json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
     ];
     let sse = frames
@@ -654,14 +659,19 @@ async fn trailing_literal_preview_does_not_validate_incomplete_final() {
             _ => None,
         })
         .collect();
-    assert_eq!(deltas.len(), 1);
-    let AssistantContent::ToolCall { tool_call } = &deltas[0].content[0] else {
-        panic!("partial tool call")
-    };
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&tool_call.arguments).unwrap(),
-        serde_json::json!({"flag":true})
-    );
+    assert_eq!(deltas.len(), 2);
+    for (delta, preview) in deltas
+        .iter()
+        .zip([serde_json::json!({}), serde_json::json!({"flag":true})])
+    {
+        let AssistantContent::ToolCall { tool_call } = &delta.content[0] else {
+            panic!("partial tool call")
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&tool_call.arguments).unwrap(),
+            preview
+        );
+    }
     let final_message = done_message_native(&events).await;
     let AssistantContent::ToolCall { tool_call } = &final_message.content[0] else {
         panic!("final tool call")

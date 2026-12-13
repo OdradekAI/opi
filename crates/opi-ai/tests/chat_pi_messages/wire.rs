@@ -392,7 +392,8 @@ async fn context_projects_pi_wire_json() {
     assert_eq!(
         assistant["usage"],
         serde_json::json!({
-            "input": 4, "output": 2, "cacheRead": 1, "cacheWrite": 0, "totalTokens": 6
+            "input": 4, "output": 2, "cacheRead": 1, "cacheWrite": 0, "totalTokens": 6,
+            "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0}
         })
     );
 

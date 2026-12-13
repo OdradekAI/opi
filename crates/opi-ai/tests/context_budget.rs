@@ -131,8 +131,10 @@ fn initial_context_counts_system_images_and_tool_schemas() {
         input_schema: serde_json::json!({"type":"object"}),
         constrained_sampling: None,
     }];
-    let schema_tokens = estimate_text_tokens(&serde_json::to_string(&tools).unwrap());
     let estimate = estimate_context_tokens(Some("abcdefgh"), &[image], &tools);
+    let schema_tokens = estimate_text_tokens(
+        r#"[{"name":"read","description":"Read a file","parameters":{"type":"object"}}]"#,
+    );
     assert_eq!(estimate.tokens, 1_372 + 3 + schema_tokens);
     assert_eq!(estimate.last_usage_index, None);
     assert_eq!(estimate_text_tokens("🙂🙂🙂"), 2);
@@ -245,7 +247,8 @@ fn message_granularity_rounding_aggregates_before_ceil() {
                 tool_call: opi_ai::message::ToolCall {
                     id: "t".into(),
                     name: "n".into(),
-                    arguments: "".into(),
+                    arguments: "{}".into(),
+                    namespace: None,
                     arguments_error: None,
                     signature: None,
                 },
@@ -268,7 +271,7 @@ fn message_granularity_rounding_aggregates_before_ceil() {
 
         deferred: None,
     });
-    assert_eq!(estimate_message_tokens(&three_blocks), 1);
+    assert_eq!(estimate_message_tokens(&three_blocks), 2);
 
     assert_eq!(estimate_text_tokens(""), 0);
     assert_eq!(estimate_text_tokens("abcdefg"), 2);
@@ -295,19 +298,16 @@ fn system_message_rounds_prompt_sections_and_tool_lists_separately() {
         timestamp_ms: 0,
     });
     let body_and_sections = estimate_text_tokens("a\n\na");
-    let added = estimate_text_tokens(&serde_json::to_string(&system_tools_added(&system)).unwrap());
-    let removed =
-        estimate_text_tokens(&serde_json::to_string(&system_tools_removed(&system)).unwrap());
+    let added_tools = r#"[{"name":"tool","description":"tool","parameters":{"type":"object"}}]"#;
+    let removed_tools = r#"[{"name":"gone"}]"#;
+    let added = estimate_text_tokens(added_tools);
+    let removed = estimate_text_tokens(removed_tools);
     let expected = body_and_sections + added + removed;
     assert_eq!(estimate_message_tokens(&system), expected);
     // Separate rounding must not collapse into one round over the raw sum:
     // the rendered body and the added-tool JSON each leave unused capacity, so
     // their separate ceils exceed the single ceil over the concatenation.
-    let combined = estimate_text_tokens(&format!(
-        "a\n\na{}{}",
-        serde_json::to_string(&system_tools_added(&system)).unwrap(),
-        serde_json::to_string(&system_tools_removed(&system)).unwrap(),
-    ));
+    let combined = estimate_text_tokens(&format!("a\n\na{added_tools}{removed_tools}"));
     assert_ne!(estimate_message_tokens(&system), combined);
 }
 
@@ -329,18 +329,43 @@ fn trailing_system_message_after_anchor_counts_separately() {
     assert_eq!(estimate.tokens, 673);
 }
 
-fn system_tools_added(message: &Message) -> &Vec<ToolDef> {
-    match message {
-        Message::System(system) => &system.tools_added,
-        _ => unreachable!(),
-    }
-}
+#[test]
+fn estimates_compact_tool_arguments_and_redacted_placeholder_without_changing_history() {
+    use opi_ai::message::ToolCall;
 
-fn system_tools_removed(message: &Message) -> &Vec<ToolReference> {
-    match message {
-        Message::System(system) => &system.tools_removed,
-        _ => unreachable!(),
+    let Message::Assistant(mut reply) = assistant(1) else {
+        unreachable!();
+    };
+    for (raw, error, expected) in [
+        (
+            r#"{ "🧪": "\u0041", "n": 1.0, "v": 1e-6, "z": -0.0 }"#,
+            None,
+            12,
+        ),
+        (r#"{"x": "unfinished"#, Some("invalid final object"), 2),
+    ] {
+        let content = vec![AssistantContent::ToolCall {
+            tool_call: ToolCall {
+                id: "fixture".into(),
+                name: "test".into(),
+                arguments: raw.into(),
+                namespace: None,
+                arguments_error: error.map(str::to_owned),
+                signature: None,
+            },
+        }];
+        reply.content.clone_from(&content);
+        let message = Message::Assistant(reply.clone());
+        assert_eq!(estimate_message_tokens(&message), expected);
+        let Message::Assistant(estimated) = message else {
+            unreachable!();
+        };
+        assert_eq!(estimated.content, content);
     }
+    reply.content = vec![AssistantContent::RedactedThinking {
+        data: "x".repeat(350),
+    }];
+    assert_eq!(estimate_message_tokens(&Message::Assistant(reply)), 6);
 }
 
 mod numeric_claude_context {

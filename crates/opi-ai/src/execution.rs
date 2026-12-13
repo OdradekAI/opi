@@ -1,22 +1,32 @@
 //! Private ownership of independently executing chat calls.
 
-use std::future::Future;
+mod delivery;
+
+use std::future::{Future, poll_fn};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 
 use futures_core::Stream;
-use futures_util::StreamExt;
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::task::coop;
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::message::AssistantMessage;
 use crate::provider::{ProviderError, ProviderErrorSummary};
 use crate::stream::{AssistantStreamEvent, CallFailure, ProducerSnapshot};
 use crate::telemetry::SharedAiRequestObserver;
+use crate::types::RequestedRoute;
 
 type Event = Result<AssistantStreamEvent, CallFailure>;
 type Outcome = Result<AssistantMessage, CallFailure>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalDelivery {
+    AfterCleanup,
+    ResultAtTerminal,
+    EofAtTerminal,
+}
 
 /// The consumer of a chat call scheduled on a Tokio runtime.
 ///
@@ -43,24 +53,31 @@ type Outcome = Result<AssistantMessage, CallFailure>;
 ///
 /// The underlying call's first-terminal absorption and single final result
 /// are preserved, including for calls partially consumed before `start`.
-/// Terminals ordinarily follow source release. A deferred fetch caches and
-/// forwards a successful `Done` before draining its source. Public EOF and
-/// `result` wait for source release and poll settlement. Provider-owned tasks
-/// retain their own cleanup and timeout policies.
+/// A call started by `Models::stream` and its ordinary variants publishes the
+/// terminal event and outcome when the first terminal is accepted. Its task
+/// drains the source and settles request telemetry in the background. Public
+/// EOF and [`result_after_cleanup`](Self::result_after_cleanup) join that work.
+/// A deferred fetch also closes public iteration as soon as its first terminal
+/// is delivered. Its drain can be joined with `result_after_cleanup`.
+/// Provider-owned tasks retain their own cleanup and timeout policies.
 ///
 /// Provider panics use Tokio's panic hook and are resumed when this handle
 /// joins the task. Runtime cancellation yields a typed stream failure with
-/// the latest produced partial, or the cached successful `Done` of a
-/// deferred fetch. Joining that cancelled tail settles the existing poll
-/// observer with the cached outcome after source release.
+/// the latest produced partial until a terminal outcome is committed.
+/// Joining a cancelled tail settles the existing observer with the committed
+/// outcome after source release.
 pub struct StartedChatStream {
-    events: Option<UnboundedReceiver<Event>>,
+    events: Option<delivery::Receiver>,
     execution: Option<JoinHandle<Outcome>>,
     terminal: Option<Outcome>,
     progress: ProducerSnapshot,
     abort_requested: bool,
     observer: Option<SharedAiRequestObserver>,
-    committed_success: Option<Arc<OnceLock<AssistantMessage>>>,
+    committed_outcome: Option<Arc<OnceLock<Outcome>>>,
+    early_result: Option<tokio::sync::oneshot::Receiver<()>>,
+    delivery: TerminalDelivery,
+    requested_route: Option<Box<RequestedRoute>>,
+    cancellation_tail: Option<Arc<AtomicBool>>,
 }
 
 impl StartedChatStream {
@@ -72,61 +89,113 @@ impl StartedChatStream {
             progress: ProducerSnapshot::default(),
             abort_requested: false,
             observer: None,
-            committed_success: None,
+            committed_outcome: None,
+            early_result: None,
+            delivery: TerminalDelivery::AfterCleanup,
+            requested_route: None,
+            cancellation_tail: None,
         }
     }
 
     pub(crate) fn spawn<S, F, R>(
-        mut source: S,
+        source: S,
         finish: F,
         progress: ProducerSnapshot,
         observer: Option<SharedAiRequestObserver>,
-        committed_success: Option<Arc<OnceLock<AssistantMessage>>>,
     ) -> Self
     where
         S: Stream<Item = Event> + Send + Unpin + 'static,
         F: FnOnce(S) -> R + Send + 'static,
         R: Future<Output = Outcome> + Send,
     {
-        let (tx, events) = unbounded_channel();
-        let produced = progress.clone();
-        let deferred_success = committed_success.clone();
+        Self::spawn_with_delivery(
+            source,
+            finish,
+            progress,
+            observer,
+            TerminalDelivery::AfterCleanup,
+        )
+    }
+
+    pub(crate) fn spawn_with_delivery<S, F, R>(
+        mut source: S,
+        finish: F,
+        progress: ProducerSnapshot,
+        observer: Option<SharedAiRequestObserver>,
+        delivery: TerminalDelivery,
+    ) -> Self
+    where
+        S: Stream<Item = Event> + Send + Unpin + 'static,
+        F: FnOnce(S) -> R + Send + 'static,
+        R: Future<Output = Outcome> + Send,
+    {
+        let (tx, events) = delivery::channel();
+        let (committed_outcome, mut notify, early_result) = match delivery {
+            TerminalDelivery::AfterCleanup => (None, None, None),
+            TerminalDelivery::ResultAtTerminal | TerminalDelivery::EofAtTerminal => {
+                let (send, receive) = tokio::sync::oneshot::channel();
+                (Some(Arc::new(OnceLock::new())), Some(send), Some(receive))
+            }
+        };
+        let commit = committed_outcome.clone();
         let execution = tokio::spawn(async move {
-            let mut terminal = None;
-            while let Some(event) = source.next().await {
-                match &event {
-                    Ok(event) => {
-                        if let Some(message) = event.latest_partial() {
-                            produced.record(message);
+            let mut delivery_owes_budget = false;
+            let terminal = poll_fn(|cx| {
+                if delivery_owes_budget {
+                    ready!(coop::poll_proceed(cx)).made_progress();
+                    delivery_owes_budget = false;
+                }
+                loop {
+                    let Some(event) = ready!(Pin::new(&mut source).poll_next(cx)) else {
+                        return Poll::Ready(None);
+                    };
+                    if event
+                        .as_ref()
+                        .map_or(true, AssistantStreamEvent::is_terminal)
+                    {
+                        let early = commit.as_ref().and_then(|committed| match &event {
+                            Ok(AssistantStreamEvent::Done { message, .. }) => {
+                                Some((committed, Ok(message.clone())))
+                            }
+                            Err(failure) => Some((committed, Err(failure.clone()))),
+                            _ => None,
+                        });
+                        if let Some((committed, outcome)) = early {
+                            // Publish only after freezing the outcome for abort and result.
+                            committed.get_or_init(|| outcome);
+                            tx.send(event);
+                            if let Some(notify) = notify.take() {
+                                let _ = notify.send(());
+                            }
+                            return Poll::Ready(None);
+                        }
+                        return Poll::Ready(Some(event));
+                    }
+                    if !tx.is_closed() {
+                        tx.send(event);
+                    }
+                    // Charge each forwarded event even for a custom source that
+                    // never yields. Waiting for source readiness uses no budget.
+                    match coop::poll_proceed(cx) {
+                        Poll::Ready(budget) => budget.made_progress(),
+                        Poll::Pending => {
+                            delivery_owes_budget = true;
+                            return Poll::Pending;
                         }
                     }
-                    Err(failure) => produced.record(failure.message()),
                 }
-                if event
-                    .as_ref()
-                    .map_or(true, AssistantStreamEvent::is_terminal)
-                {
-                    if let (Some(committed), Ok(AssistantStreamEvent::Done { message, .. })) =
-                        (&deferred_success, &event)
-                    {
-                        // Commit before publication, including when the queue is closed.
-                        committed.get_or_init(|| message.clone());
-                        let _ = tx.send(event);
-                    } else {
-                        terminal = Some(event);
-                    }
-                    break;
-                }
-                // A closed consumer is not a cancellation request.
-                let _ = tx.send(event);
-                // Also cooperate when a custom source is continuously ready.
-                tokio::task::consume_budget().await;
+            })
+            .await;
+            if delivery == TerminalDelivery::EofAtTerminal && notify.is_none() {
+                // Give the woken consumer a turn before polling a ready tail
+                // or synchronously settling the deferred poll observer.
+                tokio::task::yield_now().await;
             }
             // Reuse the source's terminal cache, including after a terminal
             // was consumed before start(). Completion waits for source release.
             let outcome = finish(source).await;
             if let Some(event) = terminal {
-                let _ = tx.send(event);
+                tx.send(event);
             }
             outcome
         });
@@ -137,16 +206,61 @@ impl StartedChatStream {
             progress,
             abort_requested: false,
             observer,
-            committed_success,
+            committed_outcome,
+            early_result,
+            delivery,
+            requested_route: None,
+            cancellation_tail: None,
         }
+    }
+
+    pub(crate) fn with_attempt_context(
+        mut self,
+        requested_route: Option<RequestedRoute>,
+        cancellation_tail: Option<Arc<AtomicBool>>,
+    ) -> Self {
+        self.requested_route = requested_route.map(Box::new);
+        self.cancellation_tail = cancellation_tail;
+        self
+    }
+
+    /// Whether a prepared adapter has installed a cancellation-aware source.
+    ///
+    /// After cancelling the request token, a consumer may drain this source to
+    /// preserve its cancelled terminal and any display block closures. Use
+    /// [abort](Self::abort) when the source has not opted into cooperative shutdown.
+    pub fn can_drain_cancellation(&self) -> bool {
+        self.cancellation_tail
+            .as_ref()
+            .is_some_and(|ready| ready.load(Ordering::Acquire))
     }
 
     /// Stop retaining events and await the execution's one final outcome.
     ///
-    /// This consumes the event handle, immediately frees queued events on
-    /// first poll, and does not resubmit the request. Dropping this future
-    /// detaches the waiter and the execution continues through source cleanup.
+    /// For ordinary Models calls and deferred fetches, returns once the first
+    /// terminal is accepted.
+    /// The execution continues through source cleanup and telemetry settlement.
+    /// Both result methods release queued events on first poll. Dropping the
+    /// waiter leaves the execution running.
     pub async fn result(mut self) -> Outcome {
+        self.events.take();
+        if self.execution.is_some()
+            && let Some(ready) = self.early_result.take()
+            && ready.await.is_ok()
+        {
+            return self
+                .committed_outcome
+                .as_deref()
+                .and_then(OnceLock::get)
+                .expect("result notification follows terminal commit")
+                .clone();
+        }
+        self.result_after_cleanup().await
+    }
+
+    /// Await the final outcome after joining this execution's source cleanup
+    /// and telemetry settlement. Provider-owned tasks have their own lifecycle.
+    pub async fn result_after_cleanup(mut self) -> Outcome {
         self.events.take();
         match self.execution.take() {
             Some(task) => self.finish_join(task.await, false),
@@ -158,11 +272,11 @@ impl StartedChatStream {
     ///
     /// On first poll, releases buffered events and requests task abortion.
     /// If execution has already finished (or finishes before abortion takes
-    /// effect), returns its original outcome. A deferred fetch also retains
-    /// its cached successful `Done` when abortion stops the tail, even if
-    /// the event was unread. Otherwise returns cancellation with the latest
+    /// effect), returns its original outcome. An accepted ordinary or deferred
+    /// terminal survives abortion of the tail.
+    /// Before a terminal is accepted, returns cancellation with the latest
     /// partial observed by this execution, including unread events.
-    /// Source panics are resumed, just as with [`result`](Self::result).
+    /// Source panics are resumed when joining the task.
     ///
     /// This does not cancel the original request token. Cancel that token too
     /// when other work shares the request. Awaiting this method joins this
@@ -173,8 +287,8 @@ impl StartedChatStream {
     /// outcome.
     ///
     /// The handle retains the task while waiting. Dropping this future after
-    /// its first poll does not undo the abort request; `abort`, `result` or
-    /// iteration can still observe completion through the same handle.
+    /// its first poll does not undo the abort request. Use `abort` again or
+    /// `result_after_cleanup` to join the task through the same handle.
     /// Dropping this future before first poll requests no abortion.
     pub async fn abort(&mut self) -> Outcome {
         self.events.take();
@@ -191,13 +305,14 @@ impl StartedChatStream {
     }
 
     fn finish_join(&mut self, joined: Result<Outcome, JoinError>, aborting: bool) -> Outcome {
-        let committed = self.committed_success.take();
+        let committed = self.committed_outcome.take();
+        let committed = committed.as_deref().and_then(OnceLock::get);
         let observer = self.observer.take();
         let outcome = match joined {
             Ok(outcome) => return outcome,
             Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-            Err(_) => match committed.as_deref().and_then(OnceLock::get) {
-                Some(message) => Ok(message.clone()),
+            Err(_) => match committed {
+                Some(outcome) => outcome.clone(),
                 None => {
                     let cause = if self.abort_requested {
                         ProviderError::Cancelled
@@ -206,32 +321,21 @@ impl StartedChatStream {
                             "chat execution task stopped before completion",
                         ))
                     };
-                    Err(CallFailure::from_partial(
-                        None,
-                        self.progress.failure(cause),
-                    ))
+                    let cause = self.progress.failure(cause);
+                    Err(match &self.requested_route {
+                        Some(route) => CallFailure::from_requested_route(route, cause),
+                        None => CallFailure::from_partial(None, cause),
+                    })
                 }
             },
         };
         if let Some(observer) = observer
-            && (aborting || self.abort_requested || outcome.is_ok())
+            && (aborting || self.abort_requested || committed.is_some())
         {
             let message = outcome.as_ref().unwrap_or_else(|failure| failure.message());
             observer.finish(Some(message));
         }
         outcome
-    }
-
-    pub(crate) async fn await_ready(
-        mut self,
-        ready: tokio::sync::oneshot::Receiver<Outcome>,
-    ) -> Outcome {
-        self.events.take();
-        match ready.await {
-            Ok(outcome) => outcome,
-            // Join to recover interruption or a panic before the notification.
-            Err(_) => self.result().await,
-        }
     }
 }
 
@@ -244,24 +348,26 @@ impl Stream for StartedChatStream {
             return Poll::Ready(None);
         }
         if let Some(events) = &mut this.events {
-            match events.poll_recv(cx) {
-                Poll::Pending => return Poll::Pending,
+            let delivery = events.poll_recv(cx);
+            match &delivery {
+                Poll::Pending => return delivery,
                 Poll::Ready(Some(event)) => {
-                    match &event {
+                    match event {
                         Ok(AssistantStreamEvent::Done { message, .. }) => {
                             this.events.take();
-                            // A deferred Done still needs to join its source drain.
-                            if this.committed_success.is_none() {
+                            if this.delivery != TerminalDelivery::ResultAtTerminal {
                                 this.terminal = Some(Ok(message.clone()));
                             }
                         }
                         Err(failure) => {
                             this.events.take();
-                            this.terminal = Some(Err(failure.clone()));
+                            if this.delivery != TerminalDelivery::ResultAtTerminal {
+                                this.terminal = Some(Err(failure.clone()));
+                            }
                         }
                         _ => {}
                     }
-                    return Poll::Ready(Some(event));
+                    return delivery;
                 }
                 Poll::Ready(None) => {
                     this.events.take();
@@ -273,9 +379,14 @@ impl Stream for StartedChatStream {
             return Poll::Pending;
         };
         this.execution.take();
-        let interrupted = joined.is_err();
+        let interrupted_before_terminal = joined.is_err()
+            && this
+                .committed_outcome
+                .as_deref()
+                .and_then(OnceLock::get)
+                .is_none();
         let outcome = this.finish_join(joined, false);
-        let event = match (&outcome, interrupted) {
+        let event = match (&outcome, interrupted_before_terminal) {
             (Err(failure), true) => Some(Err(failure.clone())),
             _ => None,
         };

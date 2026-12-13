@@ -72,12 +72,15 @@ opi --image screenshot.png "审查这张截图。"
 opi --allow-mutating "更新 README。"
 ```
 
+请将 CLI 选项放在提示词前。如果提示词以 `-` 开头，先写 `--`。
+
 在交互式 TUI 内管理已存储 OAuth 凭据：
 
 ```text
 /login anthropic
 /login github-copilot
 /login openai-codex
+/login openrouter
 /logout <provider>
 ```
 
@@ -93,7 +96,7 @@ opi --allow-mutating "更新 README。"
 | `-s, --system <FILE>` | 把用户系统提示词文件追加到内置编程提示词。 |
 | `--non-interactive` | 强制单次文本模式；仍然需要提示词文本。 |
 | `--json` | 向 stdout 输出 NDJSON session/agent 事件。 |
-| `--json-compact` | 紧凑 `--json`：文本、thinking 和工具调用增量省略冗余累积内容。 |
+| `--json-compact` | 紧凑 `--json`：文本和 thinking 增量省略累积内容。 |
 | `--rpc` | 通过 stdin/stdout 启动双向 JSONL 命令/事件模式。 |
 | `--allow-mutating` | 在交互模式之外允许 `write`、`edit` 和 `bash`。 |
 | `--execution-strategy <fixed\|rules\|model>` | 选择 `command.execute` 路由策略。 |
@@ -104,6 +107,8 @@ opi --allow-mutating "更新 README。"
 | `--no-builtin-tools` | 禁用内置工具；Reference Product 不注册 extension 工具贡献。 |
 | `--image <PATH>` | 给初始提示词附加一张图片；可重复。 |
 | `--list-models` | 列出已配置 Provider 暴露的模型并退出。 |
+| `--offline` | 禁用自动联网刷新模型目录。 |
+| `--refresh-models [--force]` | 刷新公开目录和已配置的 OpenRouter 账号目录。追加 `--force` 可跳过公开目录的四小时间隔。 |
 | `--list-sessions` | 列出已保存会话并退出。 |
 | `--resume <ID>` | 恢复已保存会话。 |
 | `--fork <ID>` | fork 已保存会话为新会话。 |
@@ -123,19 +128,44 @@ opi --allow-mutating "更新 README。"
 
 ## Provider
 
+`opi --refresh-models` 为已配置的 `anthropic`、`openai`、`github-copilot`
+和 `openai-codex` 查询兼容 Pi 1.6.1 的公开目录。命令向 `pi.dev` 发送供应商 ID
+和缓存验证器。目录查询只确认凭据是否已配置，过期登录令牌可留在钥匙串中，
+等实际调用模型时再刷新。
+
+用户配置目录中的 `remote-models.json` 以原子方式更新。终端和 RPC 会话从该缓存启动，
+到期时在后台查公开目录。刷新最多运行 15 秒，并随前台模式结束。会话可选择刷新后发布的
+聊天模型，实际请求使用本地配置的协议、端点和请求头。使用 `--offline` 或设置
+`PI_OFFLINE` 会关闭自动联网查目录，包括 Radius 目录。`--list-models` 和单次提示
+读取本地公开目录，提示仍可发往配置的模型端点。网络故障时继续使用最近可用的目录。
+服务撤下某个供应商目录后，下次列模型或启动会使用内置模型。
+
+OpenRouter 先检查公开分片，再向配置的 API 端点发送 `/models/user` 请求。
+已有钥匙串密钥优先于 `OPENROUTER_API_KEY` 或 `api_key_env` 指定的环境变量。
+在线终端和 RPC 启动时会在后台查询账号目录，终端登录成功后也会触发查询。
+`--offline` 和 `PI_OFFLINE` 会跳过自动查询。每次刷新先不带缓存验证器查询公开分片，
+再请求 `/models/user`。
+
+同一密钥和端点可离线读取该账号的聊天模型、限制和价格。该密钥和端点首次刷新
+成功前，opi 提供内置 OpenRouter 聊天目录。在 OpenRouter 会话中重开模型选择器即可
+选到已发布的模型。更换密钥时，请重开已绑定上一账号的会话。若 `/models/user`
+返回 401、403 或 404，opi 为该密钥和端点
+保存公开目录。其他请求失败及取消会保留之前的快照。
+
 | 前缀 | 后端 | 默认凭据/配置 |
 |------|------|---------------|
 | `anthropic:` | `AnthropicProvider` | `ANTHROPIC_API_KEY` |
 | `openai:` | `OpenAiResponsesProvider` | `OPENAI_API_KEY` |
 | `openai-responses:` | `OpenAiResponsesProvider` | `OPENAI_API_KEY` |
-| `openrouter:` | OpenRouter profile | `OPENROUTER_API_KEY` |
+| `openrouter:` | OpenRouter Chat Completions 和 Messages | [迁入 Pi 密钥](#迁移-pi-openrouter-账号)、`/login openrouter` 或 `OPENROUTER_API_KEY` |
 | `mistral:` | Mistral profile | `MISTRAL_API_KEY` |
 | `google:` | 使用内置 Google 聊天目录的 Gemini | `GEMINI_API_KEY` |
-| `amazon-bedrock:` | 以 canonical id 发布的 `BedrockProvider` | AWS 环境变量或共享 AWS profile/config |
+| `amazon-bedrock:` | 以规范 ID 注册的 `BedrockProvider` | `AWS_BEARER_TOKEN_BEDROCK`、AWS 签名凭据或共享 AWS profile |
 | `azure:` | `AzureCatalogProvider`，支持 Responses 和 Chat Completions | `AZURE_OPENAI_API_KEY`，以及配置的端点或 `AZURE_OPENAI_BASE_URL` / `AZURE_OPENAI_RESOURCE_NAME` |
 | `google-vertex:` | 使用内置聊天目录的 Vertex AI | Express 使用 `GOOGLE_CLOUD_API_KEY`；ADC 或 `VERTEX_ACCESS_TOKEN` 需要配置 project 和 location |
 | `github-copilot:` | opi 内置目录，映射到 Anthropic Messages、OpenAI Chat Completions 与 OpenAI Responses | 通过 `/login github-copilot` 写入 OS keychain |
-| `openai-codex:` | opi 内置目录，使用专用 Codex Responses 路由 | 通过 `/login openai-codex` 写入 OS keychain |
+| `openai-codex:` | opi 内置目录，使用专用 Codex Responses 路由 | [迁入 Pi 账号](#迁移-pi-openai-codex-账号)，或通过 `/login openai-codex` 写入 OS keychain |
+| `radius:` | 通过 Pi Messages 使用网关目录 | [迁移的 Pi 账号](#迁移-pi-radius-配置)、`/login radius` 写入的 OS keychain 凭据或 `RADIUS_API_KEY` |
 | 已配置 profile | OpenAI-compatible profile | profile 自己的 `api_key_env`、`base_url` 和模型列表 |
 
 Provider 凭据环境变量名、base URL 和代理可以在配置中覆盖。
@@ -161,7 +191,7 @@ Vertex 运行工厂和 `--list-models` 共用 13 条内置记录。移除
 `google-vertex:gemini-3.1-pro-preview`。Express 使用 `GOOGLE_CLOUD_API_KEY` 和
 publisher 集合。使用 ADC 或 `VERTEX_ACCESS_TOKEN` 进行 Bearer 认证时，在
 `[providers.google-vertex]` 同时配置 `project` 和 `location`。两种模式都可通过
-`base_url` 指定代理主机或路径前缀。
+`base_url` 指定代理主机或路径前缀。CLI 会为 Bearer 请求追加项目和位置路径。
 
 ### Canonical provider id 与旧引用迁移（任务 20.34）
 
@@ -204,32 +234,159 @@ model `api` 与 `base_url` 覆盖 provider 默认值。model 还可
 `input_tokens_above` 时才应用 pricing tier；Provider 管理的鉴权 header 保持保留。
 subscription-only `openai-codex-responses` wire 不能由自定义 TOML 选择。
 
+通过 coding agent 发出的请求可在 provider 和 model 下各设 `headers` 表。模型值覆盖
+供应商值，调用选项可以在标头转换前覆盖值或用 `null` 移除。标头值
+`tenant-${ACME_TENANT}` 会在每次调用时展开变量。值中可使用 `$NAME` 或 `${NAME}`。
+用 `$$` 表示字面美元符号，用 `$!` 表示字面感叹号。开头的 `!` 按字面文本处理。
+
+`api_key_env` 填写环境中的 API key 变量名。常规查找先尝试已保存的 key，再查该变量。嵌入应用可用
+`Request::with_auth_env` 为一次调用提供环境值，覆盖凭据中的作用域值和环境值。
+显式空值回退到环境查找。缺少标头引用的变量时，请求在发包前失败。重试沿用该调用
+的凭据与展开值。`build_provider` 和 `build_provider_with_resolver` 返回的独立
+适配器使用经过校验的 provider 标头原值。
+
+映射的自定义路由支持用 `Request::with_auth_api_key` 为一次 Models 聊天调用提供 key，
+也可用 `ChatAuthOptions::api_key` 查询同一选择逻辑。显式 key 跳过存储读取，所需标头变量
+由本次调用的环境覆盖值和环境变量提供。显式空 key 使查询返回未配置，聊天调用在发包前失败。
+
+自定义 `openai-responses` 模型默认生成会话亲和信息。可在模型的 `compat` 中将
+`prompt_cache_key_mode` 设为 `auto`、`enabled` 或 `disabled`。`disabled` 省略自动缓存键。
+设置 `send_session_id_header = false` 可同时省略该映射模型的自动缓存键和亲和标头。
+[Responses 亲和格式](../opi-ai/docs/providers.zh.md)
+
+只提供 `openai-responses` 模型的自定义 provider，可在 `headers` 表里配置显式
+`session-id` 或 `x-client-request-id`。用小写名称直接覆盖自动标头值。
+这些覆盖作用于 HTTP 字段，缓存键仍由会话 ID 生成。
+
+只提供 `anthropic-messages` 模型的自定义 provider，可在 `headers` 表中配置
+`anthropic-beta`，以逗号分隔功能名。SDK 的模型和调用选项可以替换或移除它。鉴权和传输字段
+遵循 provider 的准入规则。
+
+自定义 Anthropic Messages 模型的网关支持 thread 字段时，可以在模型的 `compat` 中
+设置 `supports_message_threads = true`。设置 `false` 可关闭线程。
+[Anthropic 消息线程](../opi-ai/docs/providers.zh.md#anthropic-消息线程)
+
+### 迁移 Pi Radius 配置
+
+运行 `opi --list-models` 或启动 opi 即可接入已保存的 `radius` 配置。
+Opi 从用户级 `~/.pi/agent` 或 `PI_CODING_AGENT_DIR` 指定的绝对路径读取 Pi 文件，
+继承 `models.json` 的网关和 `settings.json` 的 Radius 模型选择。
+已有 opi 模型配置和命令行选项优先。
+
+离线列表恢复 Pi 已保存的 Radius 目录，显式空目录也有效。Pi 未保存目录时，
+opi 从旧 OAuth 条目恢复聊天模型并另存一份。以 Radius 为当前模型的长驻会话
+在启动时刷新目录，刷新等待预算为五秒。单次提示可以直接使用缓存中的模型。
+设置 `PI_OFFLINE=1` 可跳过启动刷新。显式发送提示仍需要连通所选模型。
+
+可用的旧 OAuth 账号或字面 API key 会迁入可用的 OS keychain。Opi 首先读取
+`auth.json`，该文件缺失时读取 `oauth.json` 或旧设置中的 API key。
+钥匙串内同一网关的账号优先。凭据和请求端点绑定到该网关的源地址。
+旧 Pi 文件保持原样，迁入完成后的 opi 会使用自己的配置和目录。
+显式退出账号后，重开不会重新导入旧账号。
+
+账号可用时，首次请求无需手动导入或重新登录。账号或刷新令牌被网关撤销时，
+在同一网关使用 `/login radius` 重新登录。OAuth 的持久化需要可用且已解锁的钥匙串。
+Pi 的自定义 Radius 供应商 ID 尚未纳入此迁移。开始在 opi 中轮换凭据后，
+请在 opi 继续使用该账号，避免 Pi 重用旧刷新令牌。
+
+### 迁移 Pi GitHub Copilot 账号
+
+运行 `opi --list-models` 或启动 opi 会话即可接入 Pi 已保存的
+`github-copilot` OAuth 账号。Opi 从用户级 `~/.pi/agent` 或
+`PI_CODING_AGENT_DIR` 指定的绝对路径读取 `auth.json`。只有该文件缺失时，
+才读取旧版的 `oauth.json`。
+
+Opi 将账号及其聊天和分类清单存入系统钥匙串。访问令牌过期时也可离线列模型。
+已有的 opi 账号优先。迁入账号后，在 opi 配置及命令行都未指定模型时，可以沿用
+Pi 保存的 Copilot 模型，或从可用的 Copilot 模型中选择。
+
+首次联网请求按需续期。GitHub 授权仍有效时无需再次登录。授权被撤销时，
+使用 `/login github-copilot` 重新登录。Pi 源文件保持原样。在 opi 主动退出
+后，重开仍保持退出状态。
+
+如果在 Pi 中使用 `COPILOT_GITHUB_TOKEN`，启动 opi 时继续设置该变量即可。
+仅配置 Copilot 时，opi 优先使用 Pi 保存且可选的 Copilot 模型，默认从
+`github-copilot:gpt-6.1-sol` 启动。显式指定的 opi 模型或已有凭据的
+内置 Anthropic 默认线路优先。令牌由进程环境提供，无需 OAuth 登录。
+退出会移除已保存的账号，之后的请求仍可使用环境中的令牌。
+
+### 迁移 Pi OpenAI Codex 账号
+
+运行 `opi --list-models` 或启动 opi 会话，会把 Pi 保存的 `openai-codex`
+OAuth 账号迁入系统钥匙串。源文件位于 `~/.pi/agent/auth.json` 或
+`PI_CODING_AGENT_DIR` 指定的绝对目录。`auth.json` 缺失时读取旧版 `oauth.json`。
+已有的 opi 账号优先。启动时未显式指定模型，且已保存的模型仍在本地目录中，
+opi 会沿用该模型选择。
+
+访问令牌剩余有效期不超过五分钟时，首次请求会先续期。授权有效时无需手动导入或重新登录。
+授权失效或被撤销后，使用 `/login openai-codex` 重新登录。主动退出后，重新启动 opi
+仍保持退出状态。Pi 源文件保持原样。在 opi 首次成功续期后，请在 opi 继续使用这个账号，
+避免两端重复使用同一刷新令牌。
+
+Codex 模型连接和令牌交换使用同一个 HTTP(S) 代理。继续使用进程的 `HTTPS_PROXY` 和
+`NO_PROXY`，或保留 Pi 用户级 `settings.json` 的 `httpProxy`。未设置 HTTPS 代理变量时，
+opi 优先读取该历史设置，再回退到 `HTTP_PROXY`。如果只在操作系统中配置了代理，
+通过 `HTTPS_PROXY` 提供地址。代理透传 TLS 时，官方 Codex 端点可以使用默认信任根。
+[SDK 代理和私有 CA 配置](../opi-ai/docs/transport.zh.md)
+
+### 迁移 Pi OpenRouter 账号
+
+启动 opi 或运行 `opi --list-models`，可将用户级 `auth.json` 中的 OpenRouter OAuth
+凭据或字面 API key 迁入系统钥匙串。`auth.json` 缺失时，也读取旧 `oauth.json` 和
+`settings.json` 的 API 密钥。源目录是 `~/.pi/agent`，也可用 `PI_CODING_AGENT_DIR`
+指定绝对目录。已有 opi 凭据优先。未明确指定模型且 Pi 保存的选择在本地目录可用时，
+opi 会沿用该模型。
+
+有效密钥无需手动导入或重新登录。首次成功联网刷新会生成按密钥和端点隔离的账号目录。
+Pi 按供应商保存的旧目录缺少该缓存所需的账号标识。密钥被撤销后可运行
+`/login openrouter` 换钥匙。浏览器回调会等待交换结果。交换中取消会保留原有凭据，
+登录保存后退出目录刷新则保留新密钥。`/logout openrouter` 会移除本地密钥，并阻止
+旧 Pi 配置再次迁入。Pi 源文件保持原样。对于 Pi 命令或环境变量模板，请配置等效的
+`api_key_env` 或重新登录。
+
 ## 凭据 Store 与 OAuth
 
 `opi-ai` 拥有无 IO 的 `CredentialStore`、`OAuthProvider`、`LoginPresenter` 和
 `AuthResolver` 契约。本 crate 拥有 `KeychainCredentialStore`、
 `CredentialResolver`、环境变量查找、跨进程 `credential.lock` 与 Provider HTTP
 refresh。持久化 API key 和 OAuth envelope 使用 OS keychain；backend 不可用时 API key
-可回退到对应 env source。不会创建 opi 自行管理的明文凭据文件。`opi doctor` 与凭据门控的
-`--list-models` 路径等待无 secret probe，并只格式化已脱敏的
-present/absent/backend-unavailable 状态；无条件静态 GitHub Copilot 与 OpenAI Codex
-subscription catalog 在列表时不执行凭据 probe。
+可回退到对应 env source。不会创建 opi 自行管理的明文凭据文件。`opi doctor` 和供应商
+凭据状态检查使用无密钥探测，报告脱敏的已配置、缺失或后端不可用状态。
+OpenAI Codex 列出本地目录时无需联网或刷新令牌。
 
-生产启动会在任何凭据感知路径构造 entry 前，先在 Windows 上安装 Windows
-Credential Manager、在 macOS 上安装 macOS Keychain Services，或在 Linux 上安装
-Freedesktop Secret Service。
+opi 在打开凭据条目前为当前进程选择系统已有的后端。Windows 使用 Windows
+Credential Manager，macOS 使用 macOS Keychain Services，Linux 使用 Freedesktop
+Secret Service。异步凭据调用在阻塞工作线程上执行。即使调用方停止等待，工作线程
+也会持有凭据锁，直到受保护的操作返回。
 
-`github-copilot` 的模型列表与运行时选择共用 opi-ai 内置目录，按记录路由到
-Anthropic Messages、OpenAI Chat Completions 与 OpenAI Responses。列表读取本地模型
-数据，请求使用已存储的 OAuth 凭据及账户端点。`openai-codex` 的列表和运行时选择
-都使用内置 Codex 目录，专用适配器将请求发送到 `/codex/responses`。
+Windows 上保存的 OpenRouter 密钥等条目按 Windows 用户和供应商归属。
+`APPDATA` 指定 opi 配置目录，`PI_CODING_AGENT_DIR` 指定 Pi 迁移来源。
+同一个 Windows 用户下的不同配置共用 OpenRouter 凭据条目。
+
+`github-copilot` 以内置目录为基线，按记录路由到
+Anthropic Messages、OpenAI Chat Completions 与 OpenAI Responses。CLI 列表、终端
+模型选择器和 RPC 切换离线读取合并后的公开目录，并按当前钥匙串 OAuth 凭据中的
+聊天清单筛选。旧凭据省略聊天清单时，以及仅设置环境令牌时，显示完整目录。
+账号清单为空时，选择器显示零条 Copilot 模型。保存的默认值和显式启动模型
+仍可引用合并目录中的模型。每次请求优先使用当前 OAuth 凭据及账号端点。
+钥匙串中没有凭据或后端无法读取存在标记时，非空白的 `COPILOT_GITHUB_TOKEN`
+作为 Bearer 发往 `https://api.individual.githubcopilot.com`。OAuth 续期失败时，
+当前请求结束。环境令牌被 API 拒绝时，更新变量后可再次请求。
+`openai-codex` 以内置 Codex 目录为
+基线，专用适配器将请求发送到 `/codex/responses`。新会话可选择已缓存的公开目录
+中的聊天模型。
+
+Copilot OAuth 在钥匙串中分别保存账号的聊天选择器与分类模型 ID。缺少分类清单的
+旧 opi 凭据可见本地分类目录，刷新成功后会获得账号清单。
 
 `/login openai-codex` 提供 Browser（默认）和 Device Code。Anthropic 与 Codex
 Browser 是带 callback/manual-paste fallback 的 PKCE flow。GitHub Copilot 与 Codex
 Device Code 调用 `present_device_code`，轮询 provider endpoint，绝不调用
 `await_manual_code`。持久化凭据使用原生 OS keychain。开发期 id `copilot` 与 `codex`
-没有 alias 或凭据迁移；这些开发期条目的用户必须使用规范 id 重新登录。没有已存储凭据时，
-`ANTHROPIC_OAUTH_TOKEN` 是优先于 `ANTHROPIC_API_KEY` 的不可 refresh bearer source。
+没有 alias 或凭据迁移；这些开发期条目的用户必须使用规范 id 重新登录。没有已保存凭据时，
+`ANTHROPIC_AUTH_TOKEN` 直接发送 Bearer 标头，优先于不可续期的订阅令牌
+`ANTHROPIC_OAUTH_TOKEN` 和配置的 API key。Anthropic 离线列表和模型选择使用随附的
+SDK 模型目录，并保留原有模型 ID。
 
 在输出开始前收到 `CredentialNeeded` 后，只有同一 provider 的显式登录成功，outer TUI
 才会对同一待处理轮次精确重试一次，且不追加重复 user message。
@@ -411,6 +568,10 @@ inline 结果；四个导航工具都会在访问 10,000 个条目后停止遍�
 
 ## 运行模式
 
+交互式、单次运行和 RPC 退出时，先等待当前运行收尾，再等待释放该会话的模型资源。
+保存的 JSONL 仍可用于续接。用相同 ID 重开时，Bedrock 和 Anthropic 从配置的
+严格工具偏好开始。
+
 ### 交互式
 
 没有提示词参数时，`opi` 启动 ratatui TUI。Slash 命令包括：
@@ -433,6 +594,15 @@ inline 结果；四个导航工具都会在访问 10,000 个条目后停止遍�
 | `/logout <provider>` | 删除该 Provider 的已存储凭据。 |
 | `exit` / `quit` | 退出。 |
 
+通过 `/session`、`/fork` 或 `/clone` 成功替换会话后，TUI 先等待原会话的
+`session_shutdown`，再释放其模型资源，然后接收下一条提示词。续接同一 ID
+也会关闭原会话。`/branch` 和 `/tree` 在当前会话内导航，保留其资源。TUI
+退出时会等待当前运行时的认证调用已经接纳的凭据写入完成或记录失败。替换后，
+存储可在宿主仍运行时继续原会话已开始的写入。当前写入若排在原写入之后，
+仍须等待同一存储锁释放。当前会话收尾后，交互式 CLI 恢复终端并退出。
+进程退出可能中断原会话尚未完成的写入。强制终止可能中断当前写入，也可能使 CLI
+无法收到其结果。外部 keychain 服务可在 CLI 退出后完成已接纳的写入。
+
 ### 非交互与 JSON
 
 Provider 流失败时，stderr 在原有摘要后追加一行 JSON `DiagnosticPayload`，包含
@@ -441,10 +611,13 @@ Provider 流失败时，stderr 在原有摘要后追加一行 JSON `DiagnosticPa
 诊断中断响应时应同时保存 stderr 与 NDJSON；这不改变重试行为，也不代表部分响应已经完成。
 
 文本模式把助手文本写到 stdout，把诊断写到 stderr。`--json` 会输出 schema header、
-序列化 session/agent 事件，以及最终 `session_summary`，格式为 NDJSON。当前 NDJSON
-schema version 是 `NDJSON_SCHEMA_VERSION = 2`。在 `session_summary` 中，`turns` 统计
+序列化 session/agent 事件，以及最终 `session_summary`，格式为 NDJSON。`session_header.schema_version` 为 `3`，生成工具调用时会逐步输出参数预览。
+在 `session_summary` 中，`turns` 统计
 已接受的用户提示词轮数，而 `provider_turns` 统计 provider 请求/响应周期（`TurnStart`
 事件），因此使用工具的提示词通常 `provider_turns > turns`。
+产品的 NDJSON 和 RPC 中，`MessageStart` 标记助手流开始。直接嵌入
+`opi-agent` 的应用可以在进程内另外订阅输入、工具结果和中止相关的消息事件。
+JSON 和 RPC 都交付完整工具调用和执行事件。
 Token 合计包含每条完成的 assistant 响应，包括失败提示词产生的响应；以恢复的
 已提交用量起算，并在 runner 生命周期内持续累计。失败提示词仍不会成为持久化
 会话轮次。已知价格下的成本估算采用相同的已观察合计，用量或价格未知时成本仍
@@ -462,12 +635,24 @@ Token 合计包含每条完成的 assistant 响应，包括失败提示词产生
 取消需要独立驱动 token，例如 CLI 的多线程运行时；阻塞的写入线程会在系统写入
 返回或进程退出时结束。
 
-`--json-compact` 会在 `text_delta`、`thinking_delta` 和 `tool_call_delta` 更新中
-省略 `assistant_event.partial`。这些更新保留内容块位置与工具标识，清空
-`event.message` 中累积的文本、thinking、不透明数据和工具参数；签名随对应的
-thinking 快照一同省略。增量载荷仍可读取，内容块结束事件和终态
-`Done`/`MessageEnd` 快照保留完整内容。较长的增量流不再于每次更新重复累积载荷。
-默认 `--json`、持久化会话、模型侧续接及 `NDJSON_SCHEMA_VERSION = 2` 保持不变。
+`--json-compact` 在序列化 `text_delta` 和 `thinking_delta` 前省略
+`assistant_event.partial`。这些更新保留内容块位置和增量，清空 `event.message`
+的累积内容，并省略被清空的 thinking 内容对应的签名。事件流仍可读取完整助手消息
+和工具结果。默认 `--json` 写出产品事件投影中的完整快照。
+
+#### 工具参数预览
+
+两种模式都在 `MessageUpdate.assistant_event` 中输出 `tool_call_start`、
+`tool_call_delta` 和 `tool_call_end`。JSON 模式以 `Agent` 行封装 `MessageUpdate`，
+RPC 直接发送 `MessageUpdate`。两端工具更新采用同一紧凑格式，也可与
+`--json-compact` 一起使用。
+
+按每条助手消息内的 `content_index` 跟踪工具。开始事件提供 `id`、`tool_name`、
+可选 `namespace` 和 `arguments` 字符串。每条增量保留当前预览的前 `keep_bytes`
+个 UTF-8 字节，再追加 `delta`。偏移总在字符边界。预览无变化时也可能收到空
+`delta`。参数沿用 Agent 订阅的脱敏规则，未完成的内容可能要等到有可公开预览才会显示。
+`tool_call_end.tool_call` 给出完整的公开调用。用 `MessageEnd` 读取最终助手消息，
+在该消息或本轮运行结束时清除未完成的预览。
 
 退出码：
 
@@ -488,9 +673,17 @@ thinking 快照一同省略。增量载荷仍可读取，内容块结束事件�
 schema version 是 `3`。启动诊断会通过该 ready header 的 `startup_diagnostics`
 字段暴露。
 
+就绪行的 `event_version: 3` 标识与 `--json` 共用的工具参数预览格式。
+
 命令包括 `prompt`、`continue`、`steer`、`follow_up`、`abort`、`set_model`、
 `set_thinking_level`、`compact`、`session_info`、`extension_command`、`trace` 和
 `quit`。
+
+`quit` 的应答先于收尾。收到 `quit` 或输入 EOF 后，RPC 依次等待当前运行、
+`session_shutdown`、模型资源释放和该运行时已经接纳的凭据写入。若关闭开始五秒后
+运行仍未结束，RPC 请求强制中止并等待任务结束。扩展通知和资源释放使用该任务
+最后采用的持久化会话 ID，包括预检期间创建的子会话。RPC 输出写入失败时也会
+完成同一关闭流程，然后返回运行失败。
 
 运行时状态拒绝响应可能包含 `error_code`：`unsupported_trace_request`、`agent_busy`、
 `harness_unavailable`、`compaction_failed` 和 `extension_command_not_handled`。
@@ -615,6 +808,11 @@ adapter。两者都是不稳定的 0.x 契约。安装可执行 package 不等�
 许可它；这些生命周期门彼此独立。Package 是以启动用户的操作系统权限运行的受信任代码，
 package 权限声明只是元数据，不是强制执行的 sandbox 策略。
 
+扩展 adapter 可以在 hook capabilities 中声明 `session_shutdown`。宿主发出
+`hook`，其中 `reason` 为 `quit`、`resume` 或 `fork`，有持久化会话时附带
+原会话的 `session_id` 和 `session_file`，替换时附带 `target_session_file`。
+宿主收到 `hook_result` 后才释放模型资源。钩子失败会产生脱敏警告，关闭仍会继续。
+
 ## 作为库使用
 
 `CodingHarness` 是嵌入入口。它可以直接构建，也可以通过 `CodingHarness::builder`
@@ -624,6 +822,37 @@ metadata 和启动诊断。
 常用方法包括 `prompt`、`prompt_with_content`、`queue_images`、`subscribe`、
 `cancel`、`cancel_token`、`set_model`、`model_picker_items`、`branch_picker_items`、
 `resource_metadata`、`resolve_theme` 和 `session`。
+
+用产品供应商配置构建 `CodingHarness` 后，可以调用
+`available_classifiers(Some(provider))` 离线列出已有凭据的分类模型。内置线路覆盖
+TypeSafe、OpenRouter、OpenCode Zen、Vercel AI Gateway、OpenAI Decisions 和
+Cloudflare Workers AI。已配置的 Radius 网关在会话启动时恢复分类目录。
+Copilot 从本地公开分片恢复已接入的分类记录，再按当前账号的分类清单筛选。
+Copilot 的显式空清单会隐藏所有条目。
+`classifier_model` 按供应商和模型 ID 查询已知记录，独立于可见性筛选。
+
+`classify(provider, id, context, call)` 使用当前凭据运行已知分类模型。
+返回值包含答案、用量和供应商错误。用 `ClassifierCall::cancel` 取消请求，用
+`ClassifierCall::callbacks` 在结果返回前观察请求内容和每次响应头。分类调用
+保留原有聊天历史。
+
+用 `available_images(Some("openrouter"))` 按本地凭据发现图像模型。
+`image_model("openrouter", id)` 查询已知图像模型，退出账号后仍可查询内置条目。
+产品优先读取当前密钥和端点对应的图像目录缓存。OpenRouter 的账号聊天清单和
+个性化聊天价格仅适用于聊天。
+
+调用 `generate_images("openrouter", id, context, call)` 时，使用
+`opi_ai::images::ImagesContext` 按顺序传入文本或参考图。按所选模型的 `input` 和
+`input_limits` 选择参考图。等待结果可获得有序输出、
+响应 ID、用量、已知费用及供应商错误。结果独立于聊天轮次。
+用 `ImagesCall::cancel` 取消请求，用 `ImagesCall::callbacks` 观察载荷和已读取的
+响应。产品入口沿用适配器的默认尝试次数。SDK 使用方可通过
+`Models::generate_images_native` 指定重试选项。
+
+最后一轮结束后，等待 `harness.close_session()`，或在 `NonInteractiveRunner`
+上等待 `runner.close_session()`。方法会消费实例，等待扩展关闭、当前会话的模型
+资源释放，并等待该运行时的认证调用已经接纳的凭据写入完成或记录失败。
+关闭前可以多次调用 `run*`。
 
 `CodingHarness::cancel` 以活跃操作为目标；`cancel_token(&mut self)` 则为下一次 run
 generation 预先 arm，使 awaited preflight 期间观察到的取消继续绑定到该 run。
@@ -638,10 +867,8 @@ generation 预先 arm，使 awaited preflight 期间观察到的取消继续绑�
 - 核心 `opi` 没有原生限制 backend，也不链接 `opi-sandbox`。
 - 生产级子 Agent、plan/todo、MCP，以及 `command.execute` 之外的通用 permission gate
   工作流是 examples/package 模式，不是内置核心工作流。
-- Anthropic、GitHub Copilot 与 OpenAI Codex 之外的 OAuth provider 仍被推迟。其它推迟的
-  产品决策包括已审核的 Copilot 与 Codex 目录之外的 provider catalog、
-  大范围新增 first-class provider 列表（兼容
-  provider 保持为 config-driven 的 OpenAI-compatible profile）、图像生成（图片支持仅为输入侧）、
+- 其余 OAuth 供应商和目录暂缓，大范围新增 first-class provider 列表也暂缓（兼容
+  provider 保持为 config-driven 的 OpenAI-compatible profile）、
   已获批的 Anthropic 与 OpenAI Codex OAuth 登录流程之外的浏览器自动化、面向 package 的 provider 流式 adapter 协议、默认测试中的付费实时
   provider 调用，以及复制 pi 的 provider 专用配置文件格式。按 provider 的代理配置
   （`proxy.url` / `proxy.no_proxy`，环境变量 `HTTPS_PROXY` > `HTTP_PROXY` >

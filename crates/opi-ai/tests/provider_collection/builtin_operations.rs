@@ -54,6 +54,137 @@ async fn classifier_and_image_builtins_register_from_the_catalog() {
 }
 
 #[tokio::test]
+async fn copilot_classifiers_use_the_account_endpoint_and_exact_api() {
+    use opi_ai::classifier::{ClassifierCall, ClassifierContext, ClassifierStopReason};
+    use serde_json::json;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_partial_json, header, method, path},
+    };
+
+    let server = MockServer::start().await;
+    let cases = [
+        (
+            "gpt-6-luna-decisions",
+            "openai-decisions",
+            "/v1/decisions",
+            json!([]),
+        ),
+        (
+            "microsoft-decision-1",
+            "typesafe-system-one",
+            "/v1/systemone",
+            json!({}),
+        ),
+    ];
+    for (id, _, endpoint, answers) in &cases {
+        Mock::given(method("POST"))
+            .and(path(*endpoint))
+            .and(header("authorization", "Bearer fixture-copilot"))
+            .and(body_partial_json(json!({ "model": id })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"answers": answers})))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let credential = Credential::OAuthToken {
+        access: "fixture-copilot".into(),
+        refresh: "fixture-refresh".into(),
+        expires_at: Some(time::OffsetDateTime::now_utc() + time::Duration::hours(1)),
+        base_url: Some(format!("{}/", server.uri())),
+        account_id: None,
+        client_id: None,
+        enterprise_domain: None,
+        available_model_ids: None,
+        available_classifier_model_ids: None,
+        scopes: None,
+    };
+    let mut models = Models::new();
+    models.set_credential_store(Arc::new(FakeStore {
+        entries: Mutex::new(HashMap::from([("github-copilot".into(), credential)])),
+    }));
+    register_builtin(
+        &mut models,
+        map_context(&[]),
+        Arc::new(opi_ai::http::HttpClient::new()),
+        &BuiltinOverrides::default(),
+    )
+    .unwrap();
+    for (id, api, _, _) in cases {
+        let model = models.classifier_model("github-copilot", id).unwrap();
+        assert_eq!(model.api.as_str(), api);
+        assert_eq!(model.base_url, "https://api.individual.githubcopilot.com");
+        let result = models
+            .classify(
+                model,
+                ClassifierContext::default(),
+                ClassifierCall::default(),
+            )
+            .await;
+        assert_eq!(
+            result.stop_reason,
+            ClassifierStopReason::Stop,
+            "{id}: {:?}",
+            result.error
+        );
+    }
+    server.verify().await;
+}
+
+#[test]
+fn copilot_host_classifier_catalog_keeps_local_transport_and_exact_api() {
+    use opi_ai::api::openai_decisions::default_decisions_classifier_record;
+    use opi_ai::catalog::CatalogRecord;
+    use opi_ai::providers::collection::register_copilot_classifiers;
+
+    let mut cached = default_decisions_classifier_record();
+    cached.provider_id = "github-copilot".into();
+    cached.id = "fixture-cached-model".into();
+    cached.context_window = 27_000;
+    cached.base_url = "https://not-the-classifier-endpoint.invalid".into();
+    cached.headers = vec![("x-fixture-shard".into(), Some("metadata".into()))];
+    let mut incompatible = cached.clone();
+    incompatible.id = "microsoft-decision-1".into();
+    let mut foreign = cached.clone();
+    foreign.id = "fixture-foreign".into();
+    foreign.provider_id = "openai".into();
+    let mut models = Models::new();
+    register_copilot_classifiers(
+        &mut models,
+        &opi_ai::http::HttpClient::new(),
+        Arc::new(opi_ai::auth::StaticAuthResolver::new(
+            opi_ai::AuthScheme::Bearer,
+            "synthetic-unused".into(),
+        )),
+        &[
+            CatalogRecord::Classifier(cached),
+            CatalogRecord::Classifier(incompatible),
+            CatalogRecord::Classifier(foreign),
+        ],
+    )
+    .unwrap();
+    let model = models
+        .classifier_model("github-copilot", "fixture-cached-model")
+        .unwrap();
+    assert_eq!(model.context_window, 27_000);
+    assert_eq!(model.api.as_str(), "openai-decisions");
+    assert_eq!(model.base_url, "https://api.individual.githubcopilot.com");
+    let decisions = models
+        .classifier_model("github-copilot", "gpt-6-luna-decisions")
+        .unwrap();
+    assert_eq!(model.headers, decisions.headers);
+    let known = models
+        .classifier_model("github-copilot", "microsoft-decision-1")
+        .unwrap();
+    assert_eq!(known.api.as_str(), "typesafe-system-one");
+    assert!(
+        models
+            .classifier_model("github-copilot", "fixture-foreign")
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn classifier_same_api_keeps_provider_auth_bindings() {
     use opi_ai::api::system_one::{TypesafeSystemOneApi, default_typesafe_classifier_record};
     use opi_ai::classifier::{ClassifierCall, ClassifierContext, ClassifierStopReason};
@@ -413,8 +544,9 @@ async fn builtin_openrouter_classifier_sends_images_before_state() {
         .and(path("/api/v1/systemone"))
         .and(header("authorization", "Bearer fixture-openrouter"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "openrouter-system-one",
             "answers": {"red": {"type": "noul", "noul": 0.92}},
-            "usage": {"input_tokens": 12, "output_tokens": 1},
+            "usage": {"input_tokens": 12, "output_tokens": 1, "cost": 0.012, "is_byok": false},
         })))
         .expect(1)
         .mount(&server)
@@ -474,6 +606,10 @@ async fn builtin_openrouter_classifier_sends_images_before_state() {
         ClassifierAnswer::Bool { probability: 0.92 }
     );
     assert_eq!(result.usage.unwrap().input_tokens, 12);
+    assert_eq!(result.response_id.as_deref(), Some("openrouter-system-one"));
+    let cost = result.cost.unwrap();
+    assert!(cost.total_from_provider);
+    assert_eq!(cost.total, 0.012);
 
     let text_only = models
         .classifier_model("openrouter", "respan/span-01")

@@ -18,7 +18,7 @@ use opi_ai::classifier::{ClassifierCall, ClassifierResult, ClassifierStopReason}
 use opi_ai::http::HttpClient;
 use opi_ai::models::Models;
 use opi_ai::provider::ProviderError;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::fixtures::bool_context;
@@ -128,8 +128,15 @@ pub(super) async fn assert_syntax_failure(protocol: &str) {
     for endpoint in endpoints {
         for retries in [None, Some(0), Some(1), Some(2)] {
             let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .and(path(endpoint))
+            let malformed = Mock::given(method("POST")).and(path(endpoint));
+            // The other cold label requests can be sent concurrently. Count
+            // only the exact tokenization payload that received invalid JSON.
+            let malformed = if endpoint == "/tokenize" {
+                malformed.and(body_partial_json(serde_json::json!({"content": "\nYes"})))
+            } else {
+                malformed
+            };
+            malformed
                 .respond_with(ResponseTemplate::new(200).set_body_string("{incomplete"))
                 .up_to_n_times(1)
                 .mount(&server)
@@ -156,7 +163,8 @@ pub(super) async fn assert_syntax_failure(protocol: &str) {
                             payload_counter.fetch_add(1, AtomicOrdering::SeqCst);
                             Ok(None)
                         }))
-                        .with_on_response(Arc::new(move |_, _| {
+                        .with_on_response(Arc::new(move |status, _| {
+                            assert_eq!(status, 200);
                             response_counter.fetch_add(1, AtomicOrdering::SeqCst);
                             Ok(())
                         })),
@@ -180,13 +188,19 @@ pub(super) async fn assert_syntax_failure(protocol: &str) {
                     .await
                     .unwrap()
                     .iter()
-                    .filter(|request| request.url.path() == endpoint)
+                    .filter(|request| {
+                        request.url.path() == endpoint
+                            && (endpoint != "/tokenize"
+                                || serde_json::from_slice::<serde_json::Value>(&request.body)
+                                    .unwrap()["content"]
+                                    == "\nYes")
+                    })
                     .count(),
                 1
             );
             let observes = u32::from(protocol != "llama" || endpoint == "/completion");
             assert_eq!(payloads.load(AtomicOrdering::SeqCst), observes);
-            assert_eq!(responses.load(AtomicOrdering::SeqCst), 0);
+            assert_eq!(responses.load(AtomicOrdering::SeqCst), observes);
         }
     }
 }

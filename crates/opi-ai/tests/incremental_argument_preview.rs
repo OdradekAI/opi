@@ -2,7 +2,9 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use opi_ai::streaming_json::ToolCallArgumentsStream;
+use opi_ai::streaming_json::{
+    JsonChange, JsonPathSegment, StreamingJsonParser, ToolCallArgumentsStream,
+};
 use serde_json::{Value, json};
 
 const FIXTURE: &str = include_str!("data/incremental-argument-preview.json");
@@ -238,5 +240,42 @@ fn measure_owned_snapshots_at_display_cadences() {
         "\n{}",
         json!({"cadence_observations":rows,
         "scope":"virtual arrivals and owned output volume, including final flush; no actual UI timing, allocator measurement or performance budget"})
+    );
+}
+#[test]
+fn change_path_survives_fragmented_unicode_and_scalar_delimiter() {
+    let mut parser = StreamingJsonParser::new();
+    assert_eq!(parser.snapshot(), None);
+    assert_eq!(
+        parser.append(r#"{"text":"a\uD83D"#),
+        [
+            JsonChange::Set {
+                path: vec![],
+                value: serde_json::json!({})
+            },
+            JsonChange::Set {
+                path: vec![JsonPathSegment::Key("text".into())],
+                value: serde_json::json!("a"),
+            },
+        ]
+    );
+    assert_eq!(
+        parser.append(r#"\uDE42","flag":tru"#),
+        [JsonChange::Append {
+            path: vec![JsonPathSegment::Key("text".into())],
+            text: "🙂".into(),
+        }]
+    );
+    assert_eq!(
+        parser.snapshot(),
+        Some(serde_json::json!({"text":"a🙂","flag":true}))
+    );
+    assert!(parser.append("e").is_empty());
+    assert_eq!(
+        parser.append("}"),
+        [JsonChange::Set {
+            path: vec![JsonPathSegment::Key("flag".into())],
+            value: serde_json::json!(true),
+        }]
     );
 }

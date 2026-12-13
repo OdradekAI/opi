@@ -12,7 +12,9 @@
 //! leading text output, then each `message.images` entry whose URL is a
 //! `data:<mime>;base64,<data>` URL becomes an image output with its encoded
 //! original preserved; non-data URLs, malformed data URLs and later choices
-//! are skipped without failing the call. Usage keeps the provider's cache
+//! are skipped. A malformed image list or nested URL type produces an error
+//! after the response observer, preserving the output parsed up to that point.
+//! Usage keeps the provider's cache
 //! split and pricing uses the record's base rates only (the image path's
 //! base-cost exception; tiers never apply). No URL fetch, file write, pixel
 //! decode or streaming variant exists here.
@@ -20,6 +22,7 @@
 use std::time::Duration;
 
 use secrecy::ExposeSecret;
+use serde_json::Value;
 
 use crate::api::ImageApi;
 use crate::auth::{AuthScheme, ResolvedAuth};
@@ -38,8 +41,7 @@ pub const OPENROUTER_IMAGES_API_ID: &str = "openrouter-images";
 /// Source default endpoint (pi `OPENROUTER_BASE_URL`).
 pub const OPENROUTER_IMAGES_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
-/// Source default per-attempt timeout: OpenAI SDK default 600000 ms covering
-/// the whole nonstream response body read and parse, not only the headers.
+/// Default per-attempt image deadline for successful HTTP acquisition: 600000 ms.
 pub const OPENROUTER_IMAGES_TIMEOUT: Duration = Duration::from_millis(600_000);
 
 /// Source default server-delay cap for retries (pi
@@ -208,7 +210,27 @@ fn validate_image_call(record: &ImageModelRecord, call: &ImagesCall) -> Result<(
     Ok(())
 }
 
+fn transport_failure(error: reqwest::Error) -> AttemptFailure {
+    let error = if error.is_timeout() {
+        ProviderError::Timeout
+    } else {
+        ProviderError::Network(ProviderErrorSummary::sanitized(error.to_string()))
+    };
+    AttemptFailure::local(error)
+}
+
 impl AttemptFailure {
+    fn local(error: ProviderError) -> Self {
+        let message = error.to_string();
+        Self {
+            status: None,
+            x_should_retry: None,
+            server_retry_delay_ms: None,
+            error,
+            message,
+        }
+    }
+
     fn is_retryable(&self) -> bool {
         if let Some(should_retry) = self.x_should_retry {
             return should_retry;
@@ -223,7 +245,31 @@ impl AttemptFailure {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+enum AcquiredResponse {
+    Parsed {
+        body: Value,
+        status: reqwest::StatusCode,
+        headers: reqwest::header::HeaderMap,
+    },
+    Rejected(reqwest::Response),
+}
+
+async fn observe_image_headers(
+    call: &ImagesCall,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> Result<(), ProviderError> {
+    let observed = tokio::select! {
+        biased;
+        _ = call.cancel.cancelled() => Err(ProviderError::Cancelled),
+        result = crate::http::notify_response(&call.callbacks, status, headers) => result,
+    };
+    if call.cancel.is_cancelled() {
+        return Err(ProviderError::Cancelled);
+    }
+    observed
+}
+
 async fn generate_openrouter_images(
     client: reqwest::Client,
     record: ImageModelRecord,
@@ -266,21 +312,18 @@ async fn generate_openrouter_images(
     // telemetry section (AIR-054): the payload observer routes its
     // observation to the frozen parent/Dispatch exactly like the attempt.
     let attempt = async {
-        let mut body = build_request_body(&record, &context);
-        // The payload observer runs once per logical call; an ordinary retry
-        // reuses the frozen body byte-for-byte (the shared callback seam).
-        match call
+        let body = build_request_body(&record, &context);
+        // An ordinary retry reuses the replacement payload byte-for-byte.
+        let body = match call
             .callbacks
-            .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body.clone())
+            .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body)
             .await
         {
-            Ok(replaced) => body = replaced,
+            Ok(replaced) => replaced,
             Err(error) => return failure_from_error(&record, &call, error),
-        }
+        };
 
-        let mut retries_remaining = options.max_retries;
-        let mut attempt_index: u32 = 0;
-        loop {
+        for attempt_index in 0..=options.max_retries {
             let deadline = tokio::time::Instant::now() + timeout;
             let request = client
                 .post(&url)
@@ -290,178 +333,131 @@ async fn generate_openrouter_images(
                 builder.header(name, value)
             });
             let send = async {
-                let response = request.send().await.map_err(|error| {
-                    if error.is_timeout() {
-                        AttemptFailure {
-                            status: None,
-                            x_should_retry: None,
-                            server_retry_delay_ms: None,
-                            error: ProviderError::Timeout,
-                            message: "request timed out".to_owned(),
-                        }
-                    } else {
-                        AttemptFailure {
-                            status: None,
-                            x_should_retry: None,
-                            server_retry_delay_ms: None,
-                            error: ProviderError::Network(ProviderErrorSummary::sanitized(
-                                error.to_string(),
-                            )),
-                            message: error.to_string(),
-                        }
-                    }
-                })?;
+                let response = request.send().await.map_err(transport_failure)?;
                 let status = response.status();
-                let headers = response.headers().clone();
-                let x_should_retry = headers
-                    .get("x-should-retry")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| match value.trim() {
-                        "true" => Some(true),
-                        "false" => Some(false),
-                        _ => None,
-                    });
                 if !status.is_success() {
-                    let summary = ProviderErrorSummary::from_http_response(status.as_u16());
-                    let message = summary.to_string();
-                    return Err(AttemptFailure {
-                        status: Some(status.as_u16()),
-                        x_should_retry,
-                        server_retry_delay_ms: server_retry_delay_ms(&headers),
-                        error: map_status_error(status, &headers, summary),
-                        message,
-                    });
+                    return Ok(AcquiredResponse::Rejected(response));
                 }
-                let observed_headers: Vec<(String, String)> = headers
-                    .iter()
-                    .map(|(name, value)| {
-                        (
-                            name.as_str().to_ascii_lowercase(),
-                            value.to_str().unwrap_or_default().to_string(),
-                        )
-                    })
-                    .collect();
-                let body_text = response.text().await.map_err(|error| AttemptFailure {
-                    status: None,
-                    x_should_retry: None,
-                    server_retry_delay_ms: None,
-                    error: ProviderError::Network(ProviderErrorSummary::sanitized(
-                        error.to_string(),
-                    )),
-                    message: error.to_string(),
-                })?;
-                let parsed: serde_json::Value =
-                    serde_json::from_str(&body_text).map_err(|error| {
+                let headers = response.headers().clone();
+                let text = response.text().await.map_err(transport_failure)?;
+                // The SDK acquires an empty successful response before the
+                // image decoder rejects the missing completion shape.
+                let body = if text.is_empty() {
+                    Value::Null
+                } else {
+                    serde_json::from_str(&text).map_err(|error| {
                         let message = format!("invalid openrouter-images response body: {error}");
-                        AttemptFailure {
-                            status: None,
-                            x_should_retry: None,
-                            server_retry_delay_ms: None,
-                            error: ProviderError::StreamError(ProviderErrorSummary::sanitized(
-                                message.clone(),
-                            )),
-                            message,
-                        }
-                    })?;
-                Ok((parsed, status.as_u16(), observed_headers))
+                        AttemptFailure::local(ProviderError::StreamError(
+                            ProviderErrorSummary::sanitized(message),
+                        ))
+                    })?
+                };
+                Ok(AcquiredResponse::Parsed {
+                    body,
+                    status,
+                    headers,
+                })
             };
-            let attempt_result = tokio::select! {
+            let acquired = tokio::select! {
                 biased;
                 _ = call.cancel.cancelled() => {
-                    return ImagesResult::failure(
-                        &record,
-                        ImagesStopReason::Aborted,
-                        ProviderError::Cancelled,
-                        "Request aborted".to_owned(),
-                    );
+                    return failure_from_error(&record, &call, ProviderError::Cancelled);
                 }
                 result = tokio::time::timeout_at(deadline, send) => result,
             };
-            match attempt_result {
-                Ok(Ok((parsed, status, headers))) => {
-                    // JSON acquisition has handed off successfully. Callback
-                    // time and failures cannot restart a generation attempt.
-                    let mut result = parse_openrouter_images_response(&record, &parsed);
-                    let observed = tokio::select! {
-                        biased;
-                        _ = call.cancel.cancelled() => Err(ProviderError::Cancelled),
-                        result = call.callbacks.notify_response_async(status, &headers) => result,
-                    };
-                    let failure = if call.cancel.is_cancelled() {
-                        Some(ProviderError::Cancelled)
-                    } else {
-                        observed.err()
-                    };
-                    if let Some(error) = failure {
-                        let aborted = matches!(error, ProviderError::Cancelled);
-                        result.stop_reason = if aborted {
+            let failure = match acquired {
+                Ok(Ok(AcquiredResponse::Parsed {
+                    body,
+                    status,
+                    headers,
+                })) => {
+                    // The body has been acquired. Observer failure never retries
+                    // generation and preserves the response facts already read.
+                    let mut result = parse_openrouter_images_response(&record, &body);
+                    if let Err(error) = observe_image_headers(&call, status, &headers).await {
+                        result.stop_reason = if matches!(error, ProviderError::Cancelled) {
                             ImagesStopReason::Aborted
                         } else {
                             ImagesStopReason::Error
                         };
-                        result.error_message = Some(if aborted {
-                            "Request aborted".to_owned()
-                        } else {
-                            error.to_string()
-                        });
+                        result.error_message =
+                            Some(if result.stop_reason == ImagesStopReason::Aborted {
+                                "Request aborted".to_owned()
+                            } else {
+                                error.to_string()
+                            });
                         result.error = Some(error);
                     }
                     return result;
                 }
-                Ok(Err(failure)) => {
-                    if retries_remaining == 0 || !failure.is_retryable() {
-                        return failure_result(&record, &call, failure);
-                    }
-                    retries_remaining -= 1;
-                    let delay_ms =
-                        match retry_delay_ms(&failure, attempt_index, options.max_retry_delay_ms) {
-                            Ok(delay) => delay,
-                            Err(capped) => {
-                                let message = format!(
-                                    "Server requested {}s retry delay (max: {}s). {}",
-                                    capped.div_ceil(1000),
-                                    cap_ms(options.max_retry_delay_ms).div_ceil(1000),
-                                    failure.message
-                                );
-                                return ImagesResult::failure(
-                                    &record,
-                                    ImagesStopReason::Error,
-                                    failure.error,
-                                    message,
-                                );
-                            }
-                        };
-                    let sleep = tokio::time::sleep(Duration::from_millis(delay_ms));
-                    tokio::select! {
-                        biased;
-                        _ = call.cancel.cancelled() => {
-                            return ImagesResult::failure(
-                                &record,
-                                ImagesStopReason::Aborted,
-                                ProviderError::Cancelled,
-                                "Request aborted".to_owned(),
-                            );
+                Ok(Ok(AcquiredResponse::Rejected(response))) => {
+                    let status = response.status();
+                    let headers = response.headers().clone();
+                    if call.callbacks.has_response_observer() {
+                        // OpenAI's client reads the rejected body before notifying.
+                        // Bound the read and keep the known status if it fails.
+                        let remaining =
+                            deadline.saturating_duration_since(tokio::time::Instant::now());
+                        let _ = crate::http::read_bounded_error_body(
+                            response,
+                            &call.cancel,
+                            Some(remaining),
+                        )
+                        .await;
+                        if let Err(error) = observe_image_headers(&call, status, &headers).await {
+                            return failure_from_error(&record, &call, error);
                         }
-                        _ = sleep => {}
                     }
-                    attempt_index += 1;
-                }
-                Err(_elapsed) => {
-                    let failure = AttemptFailure {
-                        status: None,
-                        x_should_retry: None,
-                        server_retry_delay_ms: None,
-                        error: ProviderError::Timeout,
-                        message: "request timed out".to_owned(),
-                    };
-                    if retries_remaining == 0 {
-                        return failure_result(&record, &call, failure);
+                    let summary = ProviderErrorSummary::from_http_response(status.as_u16());
+                    let message = summary.to_string();
+                    AttemptFailure {
+                        status: Some(status.as_u16()),
+                        x_should_retry: headers
+                            .get("x-should-retry")
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|value| match value.trim() {
+                                "true" => Some(true),
+                                "false" => Some(false),
+                                _ => None,
+                            }),
+                        server_retry_delay_ms: server_retry_delay_ms(&headers),
+                        error: map_status_error(status, &headers, summary),
+                        message,
                     }
-                    retries_remaining -= 1;
-                    attempt_index += 1;
                 }
+                Ok(Err(failure)) => failure,
+                Err(_) => AttemptFailure::local(ProviderError::Timeout),
+            };
+            if attempt_index == options.max_retries || !failure.is_retryable() {
+                return failure_result(&record, &call, failure);
+            }
+            let delay_ms = match retry_delay_ms(&failure, attempt_index, options.max_retry_delay_ms)
+            {
+                Ok(delay) => delay,
+                Err(capped) => {
+                    let message = format!(
+                        "Server requested {}s retry delay (max: {}s). {}",
+                        capped.div_ceil(1000),
+                        cap_ms(options.max_retry_delay_ms).div_ceil(1000),
+                        failure.message
+                    );
+                    return ImagesResult::failure(
+                        &record,
+                        ImagesStopReason::Error,
+                        failure.error,
+                        message,
+                    );
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = call.cancel.cancelled() => {
+                    return failure_from_error(&record, &call, ProviderError::Cancelled);
+                }
+                _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
             }
         }
+        unreachable!("the inclusive attempt loop always returns");
     };
 
     match telemetry {
@@ -583,10 +579,7 @@ fn jitter_nanos() -> u64 {
 
 /// Parse the nonstream response: first choice only, ordered text-then-images,
 /// response id, usage split and base-rate cost.
-fn parse_openrouter_images_response(
-    record: &ImageModelRecord,
-    parsed: &serde_json::Value,
-) -> ImagesResult {
+fn parse_openrouter_images_response(record: &ImageModelRecord, parsed: &Value) -> ImagesResult {
     let mut result = ImagesResult {
         api: record.api.as_str().to_owned(),
         provider: record.provider_id.clone(),
@@ -618,42 +611,58 @@ fn parse_openrouter_images_response(
         result.usage = Some(usage);
     }
 
-    let choice = parsed
-        .get("choices")
-        .and_then(|choices| choices.as_array())
-        .and_then(|choices| choices.first());
-    if let Some(message) = choice
-        .and_then(|choice| choice.get("message"))
-        .filter(|message| message.is_object())
+    let Some(choices) = parsed.get("choices").and_then(Value::as_array) else {
+        return invalid_image_response(result, "missing choices array");
+    };
+    let Some(choice) = choices.first().filter(|choice| !choice.is_null()) else {
+        return result;
+    };
+    let Some(message) = choice.get("message").filter(|message| message.is_object()) else {
+        return invalid_image_response(result, "missing first choice message");
+    };
+    if let Some(content) = message.get("content").and_then(|content| content.as_str())
+        && !content.is_empty()
     {
-        if let Some(content) = message.get("content").and_then(|content| content.as_str())
-            && !content.is_empty()
-        {
-            result.output.push(ImagesOutput::Text {
-                text: content.to_owned(),
-            });
+        result.output.push(ImagesOutput::Text {
+            text: content.to_owned(),
+        });
+    }
+    let images = match message.get("images") {
+        Some(Value::Array(images)) => images,
+        // String values are iterable in the source SDK, with no image URLs.
+        None | Some(Value::Null | Value::String(_)) => return result,
+        Some(_) => return invalid_image_response(result, "invalid images list"),
+    };
+    for image in images {
+        if image.is_null() {
+            return invalid_image_response(result, "null image entry");
         }
-        if let Some(images) = message.get("images").and_then(|images| images.as_array()) {
-            for image in images {
-                let image_url = match image.get("image_url") {
-                    Some(serde_json::Value::String(url)) => Some(url.as_str()),
-                    Some(serde_json::Value::Object(object)) => {
-                        object.get("url").and_then(|url| url.as_str())
-                    }
-                    _ => None,
-                };
-                let Some(url) = image_url else { continue };
-                let Some(decoded) = parse_data_url(url) else {
-                    continue;
-                };
-                result.output.push(ImagesOutput::Image {
-                    mime_type: decoded.0,
-                    data: decoded.1,
-                });
-            }
-        }
+        let url = match image.get("image_url") {
+            Some(Value::Object(object)) => object.get("url"),
+            Some(value @ Value::String(_)) => Some(value),
+            _ => None,
+        };
+        let (mime_type, data) = match url {
+            Some(Value::String(url)) => match parse_data_url(url) {
+                Some(decoded) => decoded,
+                None => continue,
+            },
+            None | Some(Value::Null) => continue,
+            Some(_) => return invalid_image_response(result, "invalid image URL type"),
+        };
+        result.output.push(ImagesOutput::Image { mime_type, data });
     }
 
+    result
+}
+
+fn invalid_image_response(mut result: ImagesResult, reason: &str) -> ImagesResult {
+    let message = format!("invalid openrouter-images response: {reason}");
+    result.stop_reason = ImagesStopReason::Error;
+    result.error_message = Some(message.clone());
+    result.error = Some(ProviderError::StreamError(ProviderErrorSummary::sanitized(
+        message,
+    )));
     result
 }
 
@@ -661,10 +670,12 @@ fn parse_openrouter_images_response(
 /// Non-data URLs and malformed entries return `None`.
 fn parse_data_url(url: &str) -> Option<(String, String)> {
     let rest = url.strip_prefix("data:")?;
-    let separator = rest.find(";base64,")?;
-    let mime = &rest[..separator];
-    let payload = &rest[separator + ";base64,".len()..];
-    if mime.is_empty() || payload.is_empty() {
+    let (mime, payload) = rest.split_once(";base64,")?;
+    if mime.is_empty()
+        || mime.contains(';')
+        || payload.is_empty()
+        || payload.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
+    {
         return None;
     }
     Some((mime.to_owned(), payload.to_owned()))

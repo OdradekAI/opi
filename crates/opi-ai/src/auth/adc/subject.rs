@@ -127,7 +127,8 @@ pub(crate) async fn url_subject_token(
         extra_retries: 3,
         no_response: 2,
     };
-    let (response, _sends) = send_with_gaxios_retry(transport, request, &URL_BUDGET).await?;
+    let (response, _sends) =
+        send_with_gaxios_retry(|request| transport.send(request), request, &URL_BUDGET).await?;
     if !is_success(response.status) {
         return Err(AdcResolutionError::SubjectTokenUnavailable {
             reason: format!("credential_source url returned status {}", response.status),
@@ -368,7 +369,12 @@ async fn single_send(
         extra_retries: 0,
         no_response: 0,
     };
-    let (response, _sends) = send_with_gaxios_retry(transport, request, &NO_RETRY).await?;
+    let (response, _sends) = send_with_gaxios_retry(
+        |request| transport.send_metadata(request),
+        request,
+        &NO_RETRY,
+    )
+    .await?;
     Ok(response)
 }
 

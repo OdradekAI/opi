@@ -39,6 +39,7 @@ pub fn radius_token_success() -> serde_json::Value {
         "access_token": "radius-access-1",
         "refresh_token": "radius-refresh-1",
         "expires_in": 3600,
+        "scope": "gateway offline_access",
     })
 }
 
@@ -76,6 +77,16 @@ pub async fn radius_token_requests(server: &MockServer) -> Vec<wiremock::Request
 
 #[allow(dead_code)]
 pub async fn drive_radius_callback(presenter: &ScriptedPresenter, code: &str) {
+    let response = radius_callback_response(presenter, code, &reqwest::Client::new()).await;
+    assert_eq!(response.status(), 200);
+}
+
+#[allow(dead_code)]
+pub async fn radius_callback_response(
+    presenter: &ScriptedPresenter,
+    code: &str,
+    browser: &reqwest::Client,
+) -> reqwest::Response {
     let mut url = None;
     for _ in 0..300 {
         url = presenter.authorize_urls.lock().unwrap().first().cloned();
@@ -88,8 +99,11 @@ pub async fn drive_radius_callback(presenter: &ScriptedPresenter, code: &str) {
     let state = ScriptedPresenter::query_param(&url, "state").unwrap();
     let callback =
         format!("http://127.0.0.1:{RADIUS_CALLBACK_PORT}/oauth/callback?code={code}&state={state}");
-    let response = reqwest::get(&callback).await.expect("callback request");
-    assert_eq!(response.status(), 200);
+    browser
+        .get(&callback)
+        .send()
+        .await
+        .expect("callback request")
 }
 
 #[allow(dead_code)]

@@ -61,5 +61,8 @@ pub fn chat_cost(reply: &AssistantMessage, model: &ChatModelRecord) -> Option<f6
   `effective_service_tier` records the tier selected for billing by the wire.
   This matters for OpenAI Responses. Codex does not mark up Fast, and Azure
   does not apply a service-tier multiplier.
+- Streaming OpenAI Responses populates `AssistantMessage::usage.cost` from
+  the selected model's catalog rates when the reply supplies usable token
+  counts and a supported service tier.
 - OpenRouter image generation uses base rates. Read the estimate from
   `ImagesResult::cost`.

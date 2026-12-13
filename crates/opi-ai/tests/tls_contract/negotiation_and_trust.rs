@@ -61,6 +61,12 @@ async fn chat_tls13_h1_explicit_selection_with_extra_roots() {
         "http/1.1",
     )
     .await;
+    let error = chat_models_error(&server.url, Arc::new(HttpClient::new())).await;
+    assert!(matches!(
+        accepted_failure_cause(&error, &chat_request()),
+        ProviderError::Network(_)
+    ));
+    assert_eq!(server.stats.http.load(Ordering::SeqCst), 1);
     server.finish().await.expect("server finish");
     outcome.expect("round trip");
 }
@@ -215,6 +221,14 @@ fn root_input_negatives_fail_typed() {
     );
     assert_eq!(
         TlsOptions::new().with_extra_roots_pem(b"").unwrap_err(),
+        TlsConfigError::RootDecode
+    );
+    assert_eq!(
+        TlsOptions::new()
+            .with_extra_roots_pem(CERT_CA.as_bytes())
+            .unwrap()
+            .with_extra_roots_pem(b"not a pem")
+            .unwrap_err(),
         TlsConfigError::RootDecode
     );
 }

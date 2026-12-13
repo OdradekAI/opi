@@ -637,7 +637,14 @@ mod empty_signature_source_compat {
         let sent = server.received_requests().await.unwrap();
         assert_eq!(sent.len(), 1);
         server.verify().await;
-        (sent[0].body_json().unwrap(), outcome)
+        let body: Value = sent[0].body_json().unwrap();
+        let last = body["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["role"], "user");
+        assert_eq!(
+            last["content"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+        (body, outcome)
     }
 
     #[tokio::test]
@@ -697,8 +704,7 @@ mod empty_signature_source_compat {
                         } else if allow_empty {
                             json!({"type":"thinking","thinking":thinking,"signature":""})
                         } else {
-                            json!({"type":"text","text":thinking,
-                                "cache_control":{"type":"ephemeral"}})
+                            json!({"type":"text","text":thinking})
                         };
                         assert_eq!(assistants[0]["content"], json!([expected]));
                     }
@@ -737,7 +743,7 @@ mod empty_signature_source_compat {
                 json!([
                     {"type":"thinking","thinking":" \t\n","signature":"\u{85}"},
                     {"type":"redacted_thinking","data":"opaque+/=秘密"},
-                    {"type":"text","text":"visible","cache_control":{"type":"ephemeral"}}
+                    {"type":"text","text":"visible"}
                 ])
             );
             assert!(outcome.projection.unwrap().replay.losses.is_empty());
@@ -786,7 +792,7 @@ mod empty_signature_source_compat {
                 assert_eq!(
                     body["messages"][1]["content"],
                     json!([
-                        {"type":"text","text":"visible answer","cache_control":{"type":"ephemeral"}}
+                        {"type":"text","text":"visible answer"}
                     ])
                 );
                 assert!(!body.to_string().contains("private"));

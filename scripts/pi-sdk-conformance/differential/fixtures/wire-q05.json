@@ -1,0 +1,34 @@
+{
+  "prompt": "Q05 paired chat replay",
+  "text_pattern": "abcdefghijklmnopqrstuvwxyz",
+  "text_chars": 1000,
+  "text_chunk_chars": 250,
+  "max_tokens": 128,
+  "scoring": {
+    "modes": ["text", "tools", "error", "cancel"],
+    "concurrencies": [1, 8, 32],
+    "warmup_batches": 5,
+    "paired_batches": 32,
+    "requests_per_batch": 1024,
+    "preflight_rounds": 3,
+    "bootstrap_seed": 16107,
+    "bootstrap_resamples": 20000,
+    "confidence": 0.95,
+    "clock_units_minimum": 100,
+    "max_rust_pi": 1.10,
+    "min_rust_pi_throughput": 0.90
+  },
+  "routes": {
+    "openai-chat-sse": {"api": "openai-completions", "provider": "openai", "model": "gpt-4o", "family": "chat", "suffix": "/v1", "rust_suffix": "", "path": "/v1/chat/completions", "auth": "bearer"},
+    "openai-responses-sse": {"api": "openai-responses", "provider": "openai", "model": "gpt-4o", "family": "responses", "suffix": "/v1", "rust_suffix": "", "path": "/v1/responses", "auth": "bearer"},
+    "azure-responses-sse": {"api": "azure-openai-responses", "provider": "azure", "model": "gpt-4o", "family": "responses", "suffix": "/openai/v1", "path": "/openai/v1/responses?api-version=v1", "auth": "api-key"},
+    "codex-responses-sse": {"api": "openai-codex-responses", "provider": "openai-codex", "model": "gpt-5.4", "family": "responses", "suffix": "/fixture", "path": "/fixture/codex/responses", "auth": "codex"},
+    "codex-responses-websocket": {"api": "openai-codex-responses", "provider": "openai-codex", "model": "gpt-5.4", "family": "responses", "suffix": "/fixture", "path": "/fixture/codex/responses", "auth": "codex", "transport": "websocket"},
+    "anthropic-messages-sse": {"api": "anthropic-messages", "provider": "anthropic", "model": "claude-haiku-4-5", "family": "anthropic", "suffix": "", "path": "/v1/messages?beta=true", "auth": "x-api-key"},
+    "bedrock-converse-stream": {"api": "bedrock-converse-stream", "provider": "amazon-bedrock", "rust_result_provider": "bedrock", "model": "fixture.model-1", "family": "bedrock", "suffix": "", "path": "/model/fixture.model-1/converse-stream", "auth": "sigv4"},
+    "gemini-generate-content-sse": {"api": "google-generative-ai", "provider": "google", "rust_result_provider": "gemini", "model": "gemini-2.5-flash", "family": "google", "suffix": "/v1beta", "rust_suffix": "", "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", "auth": "x-goog-api-key"},
+    "vertex-express-sse": {"api": "google-vertex", "provider": "google-vertex", "rust_result_provider": "vertex", "model": "gemini-2.5-flash", "family": "google", "suffix": "", "path": "/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent?alt=sse", "auth": "x-goog-api-key"},
+    "mistral-conversations-sse": {"api": "mistral-conversations", "provider": "mistral", "model": "mistral-large-4", "family": "chat", "suffix": "", "path": "/v1/chat/completions", "auth": "bearer"},
+    "pi-messages-sse": {"api": "pi-messages", "provider": "radius", "model": "balanced", "family": "pi", "suffix": "", "path": "/messages", "auth": "bearer", "cancel_on_start": true}
+  }
+}

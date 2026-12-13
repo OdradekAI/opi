@@ -1,4 +1,4 @@
-//! Z.AI Coding CN's fixed Pi 1.5 catalog and OpenAI Completions dispatch.
+//! Z.AI Coding CN's fixed Pi 1.6.1 catalog and OpenAI Completions dispatch.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -16,7 +16,13 @@ use wiremock::{
 
 const PROVIDER: &str = "zai-coding-cn";
 const FIXTURE_KEY: &str = "fixture-zai-coding-cn-key";
-const PUBLISHED_IDS: [&str; 4] = ["glm-4.6v", "glm-5.3", "glm-5.3-flash", "glm-5.3-highspeed"];
+const PUBLISHED_IDS: [&str; 5] = [
+    "glm-4.6v",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "glm-5.3-highspeed",
+    "glm-5.4",
+];
 
 fn builtin_models(overrides: &BuiltinOverrides) -> Models {
     let mut models = Models::new();

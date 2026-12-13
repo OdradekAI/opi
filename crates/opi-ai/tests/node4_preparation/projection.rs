@@ -1219,6 +1219,73 @@ async fn advanced_projection_auth_cancellation_retains_formed_facts_but_pre_canc
     assert!(bodies(&server).await.is_empty());
 }
 
+struct PendingProjectionPolicy {
+    provider: Arc<opi_ai::providers::openai::OpenAiChatProvider>,
+    started: Arc<tokio::sync::Notify>,
+}
+
+impl Provider for PendingProjectionPolicy {
+    fn id(&self) -> &str {
+        self.provider.id()
+    }
+    fn models(&self) -> &[ModelInfo] {
+        self.provider.models()
+    }
+    fn stream_prepared(&self, request: Request, auth: ResolvedAuth) -> EventStream {
+        self.provider.stream_prepared(request, auth)
+    }
+    fn resolve_acquisition_policy_for_call<'a>(
+        &'a self,
+        _: &'a ResolvedAuth,
+    ) -> opi_ai::credential::BoxAuthFuture<
+        'a,
+        Result<opi_ai::retry::AcquisitionPolicy, ProviderError>,
+    > {
+        Box::pin(async move {
+            self.started.notify_one();
+            std::future::pending().await
+        })
+    }
+}
+
+#[tokio::test]
+async fn retry_policy_cancellation_retains_origin_and_formed_projection() {
+    let (server, mut models, _, _, auth, provider) = projection_wire(false, false).await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    models
+        .register_route(
+            Box::new(PendingProjectionPolicy {
+                provider,
+                started: started.clone(),
+            }),
+            auth,
+            AuthProvenanceSource::Static,
+            Default::default(),
+        )
+        .unwrap();
+    let input = projection_request(true);
+    let future = models.prepare_call("projection:model", input.clone());
+    tokio::pin!(future);
+    tokio::select! {
+        _ = started.notified() => {}
+        result = &mut future => panic!("policy should be pending: {result:?}"),
+    }
+    input.cancel.cancel();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(1), future)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(error.is_call_cancelled());
+    let failure = advanced_projection_carrier(error);
+    assert!(matches!(failure.cause(), ProviderError::Cancelled));
+    assert_projection_facts(
+        &input,
+        failure.message().projection.as_ref().unwrap(),
+        opi_ai::transcript::ProjectionMode::Collapse,
+    );
+    assert!(bodies(&server).await.is_empty());
+}
+
 struct RefusingProjectionAuth(ProviderError);
 impl opi_ai::auth::AuthResolver for RefusingProjectionAuth {
     fn resolve(

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use opi_ai::api::shared::env::provider_env_value;
-use opi_ai::api::shared::headers::merge_provider_header_sources;
+use opi_ai::api::shared::headers::{headers_to_record, merge_provider_header_sources};
 
 /// Serializes tests that mutate the process environment.
 static ENV_LOCK_536: Mutex<()> = Mutex::new(());
@@ -14,6 +14,25 @@ fn headers(pairs: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
         .iter()
         .map(|(name, value)| ((*name).to_owned(), value.map(|value| value.to_owned())))
         .collect()
+}
+
+#[test]
+fn headers_to_record_keeps_http_byte_strings_and_fetch_duplicate_rules() {
+    use http::header::{HeaderMap, HeaderValue, SET_COOKIE};
+
+    let mut received = HeaderMap::new();
+    received.append(
+        "x-fixture",
+        HeaderValue::from_bytes(b" caf\xe9 \t").unwrap(),
+    );
+    received.append("x-fixture", HeaderValue::from_static("second"));
+    received.append(SET_COOKIE, HeaderValue::from_static("a=1"));
+    received.append(SET_COOKIE, HeaderValue::from_static("b=2"));
+
+    let record = headers_to_record(&received);
+    assert_eq!(record["x-fixture"], "café, second");
+    assert_eq!(record["set-cookie"], "b=2");
+    assert_eq!(received.get_all(SET_COOKIE).iter().count(), 2);
 }
 
 #[test]

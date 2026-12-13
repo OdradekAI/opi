@@ -356,7 +356,7 @@ async fn factory_bedrock_route_resolves_local_credentials_and_streams() {
     assert_eq!(received.len(), 1);
     assert_eq!(
         received[0].url.path(),
-        format!("/model/{id}/converse-stream")
+        "/model/us.anthropic.claude-sonnet-4-20250514-v1%3A0/converse-stream"
     );
     let authorization = received[0]
         .headers

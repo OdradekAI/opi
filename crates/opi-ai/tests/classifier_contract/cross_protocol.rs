@@ -279,51 +279,78 @@ async fn classifiers_reused_callbacks_keep_each_calls_payload() {
 }
 
 #[tokio::test]
-async fn classifiers_response_callback_is_outside_attempt_timeout() {
-    for decisions in [false, true] {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(if decisions {
-                serde_json::json!({"answers": []})
-            } else {
-                serde_json::json!({"answers": {}})
-            }))
-            .mount(&server)
-            .await;
-        let record = if decisions {
-            decisions_record(&server.uri())
-        } else {
-            classifier_record(server.uri())
-        };
-        let models = if decisions {
-            decisions_models(&record, "fixture-key").0
-        } else {
-            classifier_models(&record).0
-        };
-        let result = models
-            .classify(
-                record,
-                ClassifierContext::default(),
-                ClassifierCall {
-                    timeout: Some(Duration::from_millis(300)),
-                    callbacks: opi_ai::callbacks::RequestCallbacks::new().with_async_on_response(
-                        |_, _| async {
+async fn typesafe_response_callback_settles_before_attempt_timeout_is_reported() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"answers": {}})))
+        .mount(&server)
+        .await;
+    let record = classifier_record(server.uri());
+    let (models, handle) = classifier_models(&record);
+    let settled = Arc::new(AtomicU32::new(0));
+    let callback_settled = settled.clone();
+    let result = models
+        .classify_native(
+            record,
+            ClassifierContext::default(),
+            ClassifierCall {
+                timeout: Some(Duration::from_millis(300)),
+                callbacks: opi_ai::callbacks::RequestCallbacks::new().with_async_on_response(
+                    move |_, _| {
+                        let settled = callback_settled.clone();
+                        async move {
                             tokio::time::sleep(Duration::from_millis(600)).await;
+                            settled.fetch_add(1, AtomicOrdering::SeqCst);
                             Ok(())
-                        },
-                    ),
-                    ..Default::default()
+                        }
+                    },
+                ),
+                ..Default::default()
+            },
+            handle.options(opi_ai::api::system_one::TypesafeSystemOneOptions {
+                max_retries: 0,
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert_eq!(settled.load(AtomicOrdering::SeqCst), 1);
+    assert_eq!(result.stop_reason, ClassifierStopReason::Error);
+    assert!(matches!(result.error, Some(ProviderError::Timeout)));
+}
+
+#[tokio::test]
+async fn classifier_response_rejection_vetoes_retry_after_elapsed_deadline() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/systemone"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let result = classify(
+        server.uri(),
+        "typesafe",
+        Some(1),
+        ClassifierCall {
+            timeout: Some(Duration::from_millis(300)),
+            callbacks: opi_ai::callbacks::RequestCallbacks::new().with_async_on_response(
+                |status, _| async move {
+                    assert_eq!(status, 503);
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    Err(opi_ai::callbacks::CallbackError::new("observer rejected"))
                 },
-            )
-            .await;
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
-        assert_eq!(
-            result.stop_reason,
-            ClassifierStopReason::Stop,
-            "{:?}",
-            result.error
-        );
-    }
+            ),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(result.stop_reason, ClassifierStopReason::Error);
+    assert!(matches!(
+        result.error,
+        Some(ProviderError::CallbackPhase(_))
+    ));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -375,46 +402,6 @@ async fn classifiers_protected_headers_never_reach_transport() {
             server.received_requests().await.unwrap().is_empty(),
             "{api}"
         );
-    }
-}
-
-#[tokio::test]
-async fn classifiers_response_callbacks_require_successful_json_acquisition() {
-    for decisions in [false, true] {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("{incomplete"))
-            .mount(&server)
-            .await;
-        let record = if decisions {
-            decisions_record(&server.uri())
-        } else {
-            classifier_record(server.uri())
-        };
-        let models = if decisions {
-            decisions_models(&record, "fixture-key").0
-        } else {
-            classifier_models(&record).0
-        };
-        let observed = Arc::new(AtomicU32::new(0));
-        let counter = observed.clone();
-        let result = models
-            .classify(
-                record,
-                ClassifierContext::default(),
-                ClassifierCall {
-                    callbacks: opi_ai::callbacks::RequestCallbacks::new().with_on_response(
-                        Arc::new(move |_, _| {
-                            counter.fetch_add(1, AtomicOrdering::SeqCst);
-                            Ok(())
-                        }),
-                    ),
-                    ..Default::default()
-                },
-            )
-            .await;
-        assert_eq!(result.stop_reason, ClassifierStopReason::Error);
-        assert_eq!(observed.load(AtomicOrdering::SeqCst), 0);
     }
 }
 

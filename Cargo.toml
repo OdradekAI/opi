@@ -45,6 +45,7 @@ thiserror = "2"
 http = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "http2"] }
 url = "2.5.8"
+percent-encoding = "2.3"
 # Private WebSocket protocol machinery: the decoder owns the pinned Rust
 # allocator and hidden SyncPoint/ResetKeep API; the encoder follows the
 # caller's flate2 feature union. Source/feature changes require a new audit.
@@ -129,8 +130,8 @@ rand = "0.8"
 rustls = { version = "=0.23.40", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 tokio-rustls = "0.26"
-hyper = { version = "1", features = ["http1", "http2", "server"] }
-hyper-util = { version = "0.1", features = ["tokio", "server"] }
+hyper = { version = "1", features = ["http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 # Exact existing transitive version for protocol-NACK loopback regressions.
 h2 = "=0.4.14"
@@ -150,6 +151,7 @@ zbus-secret-service-keyring-store = { version = "1.0", features = ["rt-tokio-cry
 
 # Phase 15.4 L0 subprocess-tree lifecycle: process groups (Unix) + Job Objects (Windows)
 libc = "0.2"
+rustix = "1.1"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
       "Win32_Storage_FileSystem",

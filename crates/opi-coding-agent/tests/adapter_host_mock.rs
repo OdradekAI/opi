@@ -36,6 +36,7 @@ pub(crate) fn main() {
         "gate" => run_gate(&mut reader, &mut writer),
         "prepare" => run_prepare(&mut reader, &mut writer),
         "transform" => run_transform(&mut reader, &mut writer),
+        "session_shutdown" => run_hook_mode(&mut reader, &mut writer, "session_shutdown"),
         "event_backpressure" => run_event_backpressure(&mut reader, &mut writer),
         "shutdown_marker" => run_shutdown_marker(&mut reader, &mut writer),
         "startup_marker" => run_startup_marker(&mut reader, &mut writer, args.next()),
@@ -372,6 +373,23 @@ fn run_hook_mode(reader: &mut impl BufRead, writer: &mut impl Write, hook_name: 
                         "id": id,
                         "action": "continue",
                         "data": {"messages": messages}
+                    }),
+                );
+            }
+            ("hook", "session_shutdown") => {
+                let path = std::env::var_os("OPI_ADAPTER_SESSION_SHUTDOWN_TRACE").unwrap();
+                let mut trace = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(path)
+                    .unwrap();
+                writeln!(trace, "{}", msg["payload"]).unwrap();
+                write_msg(
+                    writer,
+                    &serde_json::json!({
+                        "type": "hook_result",
+                        "id": id,
+                        "action": "block"
                     }),
                 );
             }

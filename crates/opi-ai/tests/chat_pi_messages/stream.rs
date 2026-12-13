@@ -3,11 +3,11 @@
 use super::*;
 
 // ---------------------------------------------------------------------------
-// SSE consumption: blocks, sparse indices, terminals
+// SSE consumption: indexed blocks and terminals
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn sse_text_thinking_tool_with_sparse_indices() {
+async fn text_and_tool_events_keep_content_indices() {
     let server = MockServer::start().await;
     mount_44(
         &server,
@@ -17,10 +17,10 @@ async fn sse_text_thinking_tool_with_sparse_indices() {
                 "data: {\"type\":\"text_start\",\"contentIndex\":0}\n\n",
                 "data: {\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"Hel\"}\n\n",
                 "data: {\"type\":\"text_end\",\"contentIndex\":0,\"content\":\"Hello\",\"contentSignature\":\"sig-t\"}\n\n",
-                "data: {\"type\":\"toolcall_start\",\"contentIndex\":2,\"id\":\"call-9\",\"toolName\":\"lookup\"}\n\n",
-                "data: {\"type\":\"toolcall_delta\",\"contentIndex\":2,\"delta\":\"{\\\"q\\\":\"}\n\n",
-                "data: {\"type\":\"toolcall_delta\",\"contentIndex\":2,\"delta\":\"\\\"x\\\"}\"}\n\n",
-                "data: {\"type\":\"toolcall_end\",\"contentIndex\":2,\"toolCall\":{\"id\":\"call-9\",\"name\":\"lookup\",\"arguments\":{\"q\":\"x\"}}}\n\n",
+                "data: {\"type\":\"toolcall_start\",\"contentIndex\":1,\"id\":\"call-9\",\"toolName\":\"lookup\"}\n\n",
+                "data: {\"type\":\"toolcall_delta\",\"contentIndex\":1,\"delta\":\"{\\\"q\\\":\"}\n\n",
+                "data: {\"type\":\"toolcall_delta\",\"contentIndex\":1,\"delta\":\"\\\"x\\\"}\"}\n\n",
+                "data: {\"type\":\"toolcall_end\",\"contentIndex\":1,\"toolCall\":{\"id\":\"call-9\",\"name\":\"lookup\",\"arguments\":{\"q\":\"x\"}}}\n\n",
                 "data: {\"type\":\"done\",\"reason\":\"toolUse\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2},\"responseId\":\"resp-2\"}\n\n",
             ))
             .insert_header("content-type", "text/event-stream"),
@@ -42,7 +42,11 @@ async fn sse_text_thinking_tool_with_sparse_indices() {
     });
     assert_eq!(end.as_deref(), Some("Hello"));
     let tool_end = events.iter().find_map(|item| match item {
-        Ok(AssistantStreamEvent::ToolCallEnd { tool_call, .. }) => Some(tool_call.clone()),
+        Ok(AssistantStreamEvent::ToolCallEnd { content_index, tool_call, partial }) => {
+            assert!(matches!(&partial.content[*content_index],
+                opi_ai::message::AssistantContent::ToolCall { tool_call: block } if block == tool_call));
+            Some(tool_call.clone())
+        }
         _ => None,
     });
     let tool_call = tool_end.expect("tool call completes");
@@ -54,11 +58,7 @@ async fn sse_text_thinking_tool_with_sparse_indices() {
     assert_eq!(message.stop_reason, StopReason::ToolUse);
     assert_eq!(message.response_id.as_deref(), Some("resp-2"));
     let content = &message.content;
-    assert_eq!(
-        content.len(),
-        2,
-        "the unstarted hole at index 1 stays empty"
-    );
+    assert_eq!(content.len(), 2);
     assert!(matches!(
         &content[0],
         opi_ai::message::AssistantContent::Text { text, signature }
@@ -147,6 +147,18 @@ async fn done_maps_usage_levels_rewrite_and_stops() {
         assert_eq!(message.usage.cache_write_1h_tokens, Some(1));
         assert_eq!(message.usage.reasoning_tokens, Some(4));
         assert_eq!(message.usage.total_tokens, Some(20));
+        let cost = &message.usage.cost;
+        assert_eq!(
+            [
+                cost.input_cost,
+                cost.output_cost,
+                cost.cache_read_cost,
+                cost.cache_write_cost,
+                cost.total
+            ],
+            [0.1, 0.2, 0.01, 0.02, 0.33]
+        );
+        assert!(!cost.total_from_provider);
         assert_eq!(message.diagnostics.len(), 1);
         assert_eq!(message.diagnostics[0].kind, "pi_messages_rewrite");
         server.verify().await;
@@ -326,6 +338,9 @@ async fn invalid_events_fail_typed() {
         "data: {not json}\n\n",
         "data: {\"type\":\"mystery\"}\n\n",
         "data: 42\n\n",
+        "data: {\"type\":\"text_start\",\"contentIndex\":1}\n\n",
+        "data: {\"type\":\"toolcall_end\",\"contentIndex\":0,\"toolCall\":{\"id\":\"orphan\",\"name\":\"lookup\",\"arguments\":{}}}\n\n",
+        "data: {\"type\":\"done\",\"reason\":\"stop\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"cost\":{\"input\":0,\"output\":-1,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}}}\n\n",
     ] {
         let server = MockServer::start().await;
         mount_44(

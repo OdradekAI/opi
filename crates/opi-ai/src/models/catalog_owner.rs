@@ -5,24 +5,59 @@ use super::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use futures_util::{StreamExt, stream::FuturesUnordered};
+
+use crate::catalog::{
+    CatalogPublisher, CatalogRecord, InMemoryModelsStore, ModelsStore, ModelsStoreEntry,
+    RefreshGuard, StoreCommitError, StoreSnapshot,
+};
+
 /// Dynamic catalog and publication owner behind the [`Models`] facade.
 ///
 /// Store restoration, source registration, publisher retention and
 /// publication generations form one consistency boundary for refresh rounds.
 pub(crate) struct CatalogOwner {
-    pub(crate) models_store: Option<crate::catalog::ModelsStore>,
+    storage: CatalogStorage,
     pub(crate) catalog_sources: Vec<std::sync::Arc<dyn crate::catalog::DynamicCatalogSource>>,
-    pub(crate) authenticated_catalogs:
-        HashMap<String, Arc<dyn crate::catalog::AuthenticatedCatalog>>,
+    pub(super) authenticated_catalogs: HashMap<String, AuthenticatedCatalogBinding>,
     pub(crate) catalog_publishers: HashMap<String, crate::catalog::CatalogPublisher>,
     pub(crate) dynamic_catalogs: HashMap<String, crate::catalog::ModelsStoreEntry>,
     pub(crate) publication_generation: Arc<()>,
 }
 
+enum CatalogStorage {
+    Local,
+    Memory(InMemoryModelsStore),
+    File(ModelsStore),
+}
+
+impl CatalogStorage {
+    fn begin_snapshot(
+        &self,
+        token: &CancellationToken,
+    ) -> Option<(
+        RefreshGuard,
+        StoreSnapshot,
+        HashMap<String, CatalogPublisher>,
+    )> {
+        match self {
+            Self::Local => None,
+            Self::Memory(store) => Some(store.begin_snapshot(token.clone())),
+            Self::File(store) => Some(store.begin_snapshot(Some(token.clone()))),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct AuthenticatedCatalogBinding {
+    source: Arc<dyn crate::catalog::AuthenticatedCatalog>,
+    pub(super) auth: Option<Arc<dyn AuthResolver>>,
+}
+
 impl CatalogOwner {
     pub(crate) fn new() -> Self {
         Self {
-            models_store: None,
+            storage: CatalogStorage::Local,
             catalog_sources: Vec::new(),
             authenticated_catalogs: HashMap::new(),
             catalog_publishers: HashMap::new(),
@@ -30,18 +65,77 @@ impl CatalogOwner {
             publication_generation: Arc::new(()),
         }
     }
+
+    fn publish_native(
+        &mut self,
+        registry: &mut ProviderRegistry,
+        id: &str,
+        update: Option<(ModelsStoreEntry, CatalogPublisher)>,
+        token: &CancellationToken,
+    ) -> bool {
+        if let CatalogStorage::Memory(store) = &self.storage {
+            if !store.write_provider(id, update.as_ref(), token) {
+                return false;
+            }
+        } else if token.is_cancelled() {
+            return false;
+        }
+        if let Some((entry, publisher)) = update {
+            registry.set_dynamic_catalog(
+                id,
+                entry
+                    .models
+                    .iter()
+                    .filter_map(|record| match record {
+                        CatalogRecord::Chat(model) => Some(model.as_ref().clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            );
+            self.dynamic_catalogs.insert(id.to_owned(), entry);
+            self.catalog_publishers.insert(id.to_owned(), publisher);
+        } else {
+            registry.remove_dynamic_catalog(id);
+            self.dynamic_catalogs.remove(id);
+            self.catalog_publishers.remove(id);
+        }
+        true
+    }
 }
 
 impl Models {
+    /// Publish one complete startup chat snapshot for the selected registered
+    /// providers. The caller supplies only acknowledged catalogs. Existing
+    /// dispatch routes, overrides and borrowed model records stay valid.
+    /// Returns false for an invalid or previously published snapshot.
+    #[doc(hidden)]
+    pub fn publish_startup_chat_catalogs(&self, catalogs: HashMap<String, Vec<ModelInfo>>) -> bool {
+        !catalogs.is_empty()
+            && catalogs.iter().all(|(provider, models)| {
+                self.registry.registry.get_provider(provider).is_some()
+                    && validate_dynamic_catalog(provider, models).is_ok()
+                    && models
+                        .iter()
+                        .all(|model| self.chat_model_admitted(provider, model))
+            })
+            && self.registry.registry.publish_startup_catalogs(catalogs)
+    }
+
     /// The compatibility metadata associated with a provider, if any.
     pub fn compat(&self, provider_id: &str) -> Option<&CompatMetadata> {
         self.compat.get(provider_id)
     }
 
     /// Refresh selected active provider owners, restoring their cached records
-    /// before optional source work. `force` is interpreted only by each source.
-    /// Successes publish through the existing store ACK; failed owners retain
-    /// their prior records. Captured calls retain their frozen revisions.
+    /// before optional concurrent provider work. `force` is interpreted by
+    /// each source. Independent process-local catalogs publish as they complete.
+    /// A file store or a round with a selected aggregate catalog source commits
+    /// its snapshot as a unit. Failed owners retain their prior records and
+    /// captured calls retain their frozen revisions.
+    ///
+    /// Radius reuses an OAuth credential until it reaches the flow's expiry
+    /// margin. A rotation must commit before fetching the catalog, and the new
+    /// access token must still be valid when the store acknowledges the write.
     pub async fn refresh(
         &mut self,
         options: ModelsRefreshOptions,
@@ -50,7 +144,9 @@ impl Models {
     }
 
     /// Refresh with cancellation. Selected cached records restore before source
-    /// work; cancellation or supersession prevents a later fetched publication.
+    /// work. Cancellation or supersession prevents pending work from publishing.
+    /// Already acknowledged provider catalogs remain available, and a started
+    /// OAuth rotation can finish persisting its credential.
     pub async fn refresh_with(
         &mut self,
         options: ModelsRefreshOptions,
@@ -79,37 +175,47 @@ impl Models {
             return Ok(report);
         }
         let generation = self.catalog_owner.publication_generation.clone();
+        let staged = matches!(self.catalog_owner.storage, CatalogStorage::File(_))
+            || self
+                .catalog_owner
+                .catalog_sources
+                .iter()
+                .any(|source| source.provider_ids().iter().any(|id| selected.contains(id)));
         // The complete persisted map remains the merge base even when this
         // instance restores only a subset or knows only some of its owners.
-        let (guard, mut merged, mut publishers) =
-            if let Some(store) = &self.catalog_owner.models_store {
-                let (guard, snapshot, publishers) = store.begin_snapshot(Some(token.clone()));
-                self.apply_selected_catalog_entries(&selected, &snapshot.catalogs, &publishers);
-                for id in &selected {
-                    if let Some(entry) = self.catalog_owner.dynamic_catalogs.get(id) {
-                        report.entries.push(RefreshReportEntry {
-                            id: id.clone(),
-                            outcome: RefreshOutcome::Restored {
-                                models: entry.models.len(),
-                            },
-                        });
-                    }
+        let (guard, mut merged, mut publishers) = if let Some((guard, snapshot, publishers)) =
+            self.catalog_owner.storage.begin_snapshot(token)
+        {
+            self.apply_selected_catalog_entries(&selected, &snapshot.catalogs, &publishers);
+            for id in &selected {
+                if let Some(entry) = self.catalog_owner.dynamic_catalogs.get(id) {
+                    report.entries.push(RefreshReportEntry {
+                        id: id.clone(),
+                        outcome: RefreshOutcome::Restored {
+                            models: entry.models.len(),
+                        },
+                    });
                 }
-                (Some(guard), snapshot.catalogs, publishers)
-            } else {
-                (
-                    None,
-                    self.catalog_owner.dynamic_catalogs.clone(),
-                    self.catalog_owner.catalog_publishers.clone(),
-                )
-            };
+            }
+            (staged.then_some(guard), snapshot.catalogs, publishers)
+        } else if staged {
+            (
+                None,
+                self.catalog_owner.dynamic_catalogs.clone(),
+                self.catalog_owner.catalog_publishers.clone(),
+            )
+        } else {
+            (None, HashMap::new(), HashMap::new())
+        };
         if !options.allow_network {
             report.status = RefreshStatus::OfflineRestored;
             return Ok(report);
         }
         publishers.retain(|provider, _| merged.contains_key(provider));
+        let auth_owner = &self.auth_owner;
+        let mut pending = FuturesUnordered::new();
         for id in &selected {
-            let Some(provider) = self.registry.registry.get_provider(id) else {
+            let Some(provider) = self.registry.registry.get_provider_arc(id) else {
                 continue;
             };
             let context = crate::catalog::CatalogRefreshContext {
@@ -118,93 +224,89 @@ impl Models {
                 providers: BTreeSet::from([id.clone()]),
                 cancel: token.clone(),
             };
-            let authenticated = self.catalog_owner.authenticated_catalogs.get(id);
-            let fetch = async {
-                if let Some(catalog) = authenticated {
-                    match self.get_auth(id, AuthResolutionOverrides::default()).await {
-                        Ok(Some(auth)) => catalog.fetch(auth).await.map(Some),
-                        Ok(None) => Ok(None),
-                        Err(ModelsError::AuthResolution { error, .. }) => Err(*error),
-                        Err(error) => Err(models_error_cause(error)),
-                    }
-                } else {
-                    provider.refresh_models(context).await
-                }
-            };
-            let result = tokio::select! {
+            let authenticated = self.catalog_owner.authenticated_catalogs.get(id).cloned();
+            pending.push(async move {
+                let result = fetch_provider_catalog(
+                    provider.as_ref(),
+                    auth_owner,
+                    authenticated.as_ref(),
+                    context,
+                )
+                .await;
+                (id, authenticated, result)
+            });
+        }
+        let first_native = report.entries.len();
+        loop {
+            let next = tokio::select! {
                 biased;
-                _ = token.cancelled() => { report.status = RefreshStatus::Cancelled; return Ok(report); },
-                result = fetch => result,
+                _ = token.cancelled() => None,
+                next = pending.next() => next,
             };
-            match result {
-                Ok(Some(models)) => match validate_dynamic_catalog(id, &models).and_then(|()| {
-                    if models
-                        .iter()
-                        .all(|model| self.chat_model_admitted(id, model))
-                    {
-                        Ok(())
-                    } else {
-                        Err(ProviderError::Config(
-                            ProviderErrorSummary::attested_static(
-                                "native catalog contains a model without a registered chat route",
-                            ),
-                        ))
-                    }
-                }) {
-                    Ok(()) => {
-                        report.entries.push(RefreshReportEntry {
-                            id: id.clone(),
-                            outcome: RefreshOutcome::Published {
-                                models: models.len(),
-                            },
-                        });
-                        publishers.insert(
-                            id.clone(),
-                            crate::catalog::CatalogPublisher::Native {
-                                scope: authenticated.map(|catalog| catalog.scope().to_owned()),
-                            },
-                        );
-                        merged.insert(
-                            id.clone(),
-                            crate::catalog::ModelsStoreEntry {
-                                models: models
-                                    .into_iter()
-                                    .map(crate::catalog::CatalogRecord::from)
-                                    .collect(),
-                                checked_at: authenticated.map(|_| crate::time::now_ms()),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    Err(error) => report.entries.push(RefreshReportEntry {
+            let Some((id, authenticated, result)) = next else {
+                break;
+            };
+            let result = result.and_then(|entry| {
+                if let (Some(_), Some(entry)) = (&authenticated, &entry) {
+                    self.validate_catalog_entry(id, entry)?;
+                }
+                Ok(entry)
+            });
+            let update = match result {
+                Ok(Some(entry)) => Some((
+                    entry,
+                    CatalogPublisher::Native {
+                        scope: authenticated.map(|catalog| catalog.source.scope().to_owned()),
+                    },
+                )),
+                Ok(None) if authenticated.is_some() => continue,
+                Ok(None) => None,
+                Err(error) => {
+                    report.entries.push(RefreshReportEntry {
                         id: id.clone(),
                         outcome: RefreshOutcome::Failed(error),
-                    }),
-                },
-                // An unconfigured authenticated route leaves its last-known
-                // publication available for offline lookup.
-                Ok(None) if authenticated.is_some() => {}
-                Ok(None) => {
-                    // A source's ownership is limited to its declared provider
-                    // scope; unrelated sources cannot retain this snapshot.
-                    let source_owned = matches!(publishers.get(id), Some(crate::catalog::CatalogPublisher::Source {id:source_id})
+                    });
+                    continue;
+                }
+            };
+            let mut models = update.as_ref().map_or(0, |(entry, _)| entry.models.len());
+            if staged {
+                if let Some((entry, publisher)) = update {
+                    merged.insert(id.clone(), entry);
+                    publishers.insert(id.clone(), publisher);
+                } else {
+                    // A source's ownership is limited to its declared scope.
+                    let source_owned = matches!(publishers.get(id), Some(CatalogPublisher::Source { id: source_id })
                         if self.catalog_owner.catalog_sources.iter().any(|source| source.id() == source_id && source.provider_ids().contains(id)));
-                    if !source_owned {
+                    if source_owned {
+                        models = merged.get(id).map_or(0, |entry| entry.models.len());
+                    } else {
                         merged.remove(id);
                         publishers.remove(id);
                     }
-                    report.entries.push(RefreshReportEntry {
-                        id: id.clone(),
-                        outcome: RefreshOutcome::Published {
-                            models: merged.get(id).map_or(0, |entry| entry.models.len()),
-                        },
-                    });
                 }
-                Err(error) => report.entries.push(RefreshReportEntry {
-                    id: id.clone(),
-                    outcome: RefreshOutcome::Failed(error),
-                }),
+            } else if !self.catalog_owner.publish_native(
+                &mut self.registry.registry,
+                id,
+                update,
+                token,
+            ) {
+                break;
             }
+            report.entries.push(RefreshReportEntry {
+                id: id.clone(),
+                outcome: RefreshOutcome::Published { models },
+            });
+        }
+        drop(pending);
+        // Completion order drives publication. Keep report iteration stable.
+        report.entries[first_native..].sort_unstable_by(|left, right| left.id.cmp(&right.id));
+        if token.is_cancelled() {
+            report.status = RefreshStatus::Cancelled;
+            return Ok(report);
+        }
+        if !staged {
+            return Ok(report);
         }
         for source in &self.catalog_owner.catalog_sources {
             let source_selected: BTreeSet<String> = source
@@ -301,19 +403,116 @@ impl Models {
                         );
                     }
                 }
-                Err(crate::catalog::StoreCommitError::Superseded { .. }) => {
+                Err(StoreCommitError::Superseded { .. }) => {
                     report.status = RefreshStatus::Superseded
                 }
-                Err(crate::catalog::StoreCommitError::Cancelled) => {
-                    report.status = RefreshStatus::Cancelled
-                }
-                Err(crate::catalog::StoreCommitError::Store(error)) => {
+                Err(StoreCommitError::Cancelled) => report.status = RefreshStatus::Cancelled,
+                Err(StoreCommitError::Store(error)) => {
                     return Err(ModelsError::CatalogStore(error));
                 }
             },
             None => self.apply_selected_catalog_entries(&selected, &merged, &publishers),
         }
         Ok(report)
+    }
+
+    /// Import the embedded chat catalog from a pre-ModelsStore Pi Radius OAuth
+    /// entry. Pass the JSON object stored under `radius` in Pi's credential file.
+    ///
+    /// The import uses the registered builtin gateway's origin and performs no
+    /// network or credential-store I/O. Only valid chat records are copied.
+    /// An existing catalog, including an empty one, takes precedence. With an
+    /// attached store, the new records appear in memory after its write
+    /// succeeds. Without a store, the import lasts for this Models instance.
+    ///
+    /// Returns `true` when imported and `false` when there is no eligible
+    /// catalog or another publication already advanced the store. Invalid JSON,
+    /// catalog validation errors, and persistence errors are reported.
+    #[cfg(feature = "builtins")]
+    pub async fn import_radius_catalog(
+        &mut self,
+        pi_credential: &[u8],
+    ) -> Result<bool, ModelsError> {
+        self.import_radius_catalog_with(|origin| {
+            crate::providers::pi_messages::RadiusGateway::legacy_catalog(origin, pi_credential)
+        })
+        .await
+    }
+
+    /// Import the entry under `radius` in Pi's `models-store.json`.
+    /// Retains same-origin Radius chat and classifier records, including an
+    /// explicitly empty directory. An existing Rust catalog takes precedence.
+    /// The import performs no network or credential-store I/O.
+    #[cfg(feature = "builtins")]
+    pub async fn import_radius_models_store(
+        &mut self,
+        pi_entry: &[u8],
+    ) -> Result<bool, ModelsError> {
+        self.import_radius_catalog_with(|origin| {
+            crate::providers::pi_messages::RadiusGateway::pi_store_catalog(origin, pi_entry)
+        })
+        .await
+    }
+
+    #[cfg(feature = "builtins")]
+    async fn import_radius_catalog_with(
+        &mut self,
+        decode: impl FnOnce(&str) -> Result<Option<crate::catalog::ModelsStoreEntry>, ProviderError>,
+    ) -> Result<bool, ModelsError> {
+        const RADIUS: &str = "radius";
+        let Some(binding) = self.catalog_owner.authenticated_catalogs.get(RADIUS) else {
+            return Ok(false);
+        };
+        let (guard, mut catalogs, mut publishers) = if let Some((guard, snapshot, publishers)) =
+            self.catalog_owner
+                .storage
+                .begin_snapshot(&CancellationToken::new())
+        {
+            (Some(guard), snapshot.catalogs, publishers)
+        } else {
+            (
+                None,
+                self.catalog_owner.dynamic_catalogs.clone(),
+                self.catalog_owner.catalog_publishers.clone(),
+            )
+        };
+        if catalogs.contains_key(RADIUS) {
+            return Ok(false);
+        }
+        let scope = binding.source.scope();
+        let Some(entry) = decode(scope)? else {
+            return Ok(false);
+        };
+        self.validate_catalog_entry(RADIUS, &entry).map_err(|_| {
+            ProviderError::Config(ProviderErrorSummary::attested_static(
+                "invalid Radius legacy catalog",
+            ))
+        })?;
+        catalogs.insert(RADIUS.into(), entry);
+        publishers.insert(
+            RADIUS.into(),
+            crate::catalog::CatalogPublisher::Native {
+                scope: Some(scope.to_owned()),
+            },
+        );
+        if let Some(guard) = guard {
+            (catalogs, publishers) = match guard.commit_with_publishers(catalogs, publishers).await
+            {
+                Ok((commit, publishers)) => (commit.catalogs, publishers),
+                Err(StoreCommitError::Superseded { .. } | StoreCommitError::Cancelled) => {
+                    return Ok(false);
+                }
+                Err(StoreCommitError::Store(error)) => {
+                    return Err(ModelsError::CatalogStore(error));
+                }
+            };
+        }
+        self.apply_selected_catalog_entries(
+            &BTreeSet::from([RADIUS.into()]),
+            &catalogs,
+            &publishers,
+        );
+        Ok(true)
     }
 
     pub(crate) fn clear_catalog_entry(&mut self, provider: &str) {
@@ -388,7 +587,7 @@ impl Models {
                     .catalog_owner
                     .authenticated_catalogs
                     .get(id)
-                    .is_some_and(|catalog| catalog.scope() == scope),
+                    .is_some_and(|catalog| catalog.source.scope() == scope),
                 _ => true,
             };
             if let Some(entry) = entries.get(id).filter(|_| matches_scope) {
@@ -483,7 +682,15 @@ impl Models {
     /// Attach a persisted dynamic-catalog store. Restores happen at the next
     /// refresh round; nothing is fetched or written here.
     pub fn set_models_store(&mut self, store: crate::catalog::ModelsStore) {
-        self.catalog_owner.models_store = Some(store);
+        self.catalog_owner.storage = CatalogStorage::File(store);
+        self.catalog_owner.publication_generation = Arc::new(());
+    }
+
+    /// Attach a shareable process-local catalog store. The next refresh
+    /// restores selected entries. Independent provider updates are visible
+    /// on the store handle before the entire refresh returns.
+    pub fn set_in_memory_models_store(&mut self, store: InMemoryModelsStore) {
+        self.catalog_owner.storage = CatalogStorage::Memory(store);
         self.catalog_owner.publication_generation = Arc::new(());
     }
 
@@ -493,9 +700,13 @@ impl Models {
         provider: &str,
         catalog: Arc<dyn crate::catalog::AuthenticatedCatalog>,
     ) {
-        self.catalog_owner
-            .authenticated_catalogs
-            .insert(provider.to_owned(), catalog);
+        self.catalog_owner.authenticated_catalogs.insert(
+            provider.to_owned(),
+            AuthenticatedCatalogBinding {
+                source: catalog,
+                auth: None,
+            },
+        );
         self.catalog_owner.publication_generation = Arc::new(());
     }
 
@@ -508,4 +719,51 @@ impl Models {
         self.catalog_owner.catalog_sources.push(source);
         self.catalog_owner.publication_generation = Arc::new(());
     }
+}
+
+async fn fetch_provider_catalog(
+    provider: &dyn Provider,
+    auth_owner: &AuthOwner,
+    authenticated: Option<&AuthenticatedCatalogBinding>,
+    context: crate::catalog::CatalogRefreshContext,
+) -> Result<Option<ModelsStoreEntry>, ProviderError> {
+    if let Some(catalog) = authenticated {
+        let auth = if let Some(resolver) = &catalog.auth {
+            match resolver.resolve().await {
+                Ok(auth) => Some(auth),
+                Err(ProviderError::CredentialNeeded { .. }) => None,
+                Err(error) => return Err(error),
+            }
+        } else {
+            auth_owner
+                .resolve_configured(provider.id())
+                .await
+                .map_err(|error| match error {
+                    ModelsError::AuthResolution { error, .. } => *error,
+                    other => models_error_cause(other),
+                })?
+        };
+        let Some(auth) = auth else { return Ok(None) };
+        return catalog.source.fetch(auth).await.map(Some);
+    }
+    let Some(models) = provider.refresh_models(context).await? else {
+        return Ok(None);
+    };
+    validate_dynamic_catalog(provider.id(), &models)?;
+    if models.iter().any(|model| {
+        provider
+            .validate_simple_options(model, &SimpleOptions::default())
+            .is_err()
+    }) {
+        return Err(ProviderError::Config(
+            ProviderErrorSummary::attested_static(
+                "native catalog contains a model without a registered chat route",
+            ),
+        ));
+    }
+    Ok(Some(ModelsStoreEntry {
+        models: models.into_iter().map(CatalogRecord::from).collect(),
+        checked_at: Some(crate::time::now_ms()),
+        ..Default::default()
+    }))
 }

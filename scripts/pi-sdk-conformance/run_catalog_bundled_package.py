@@ -168,11 +168,11 @@ def main() -> int:
         )
         (consumer / "Cargo.toml").write_text(manifest, encoding="utf-8", newline="\n")
         (consumer / "src/main.rs").write_text(
-            """use opi_ai::catalog::{Catalog, CatalogOrigin};
+            """use opi_ai::catalog::{BUNDLE_SCHEMA_VERSION, Catalog};
 
 fn main() {
     let catalog = Catalog::builtin().expect("embedded catalog loads");
-    assert_eq!(catalog.provenance().origin, CatalogOrigin::Opi);
+    assert_eq!(catalog.provenance().bundle_schema_version, BUNDLE_SCHEMA_VERSION);
     let (catalog_bytes, manifest_bytes) = Catalog::builtin_bundle_bytes();
     let reparsed = Catalog::from_bytes(catalog_bytes, manifest_bytes)
         .expect("embedded bytes revalidate");

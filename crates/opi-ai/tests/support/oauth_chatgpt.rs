@@ -50,6 +50,7 @@ pub async fn mount_chatgpt_token(server: &MockServer, mutate: serde_json::Value)
     }
     Mock::given(method("POST"))
         .and(path("/api/accounts/oauth/token"))
+        .and(wiremock::matchers::header("accept", "application/json"))
         .respond_with(ResponseTemplate::new(200).set_body_json(body))
         .mount(server)
         .await;

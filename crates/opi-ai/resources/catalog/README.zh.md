@@ -28,6 +28,12 @@ Chat Completions 记录生成的 `openrouter-profile.json`。应用候选结果�
 用 `python scripts/pi-catalog/pack.py --help` 查看只读比对方式。可选择固定的发布归档或通过摘要
 验证的本地供应商目录。比对结果应记录参考版本及 opi 目录的摘要。
 
+当前供应商源文件采用公开的 npm `@earendil-works/pi-ai@1.6.1` 目录，源码提交为
+`ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe`。发布包中 OpenRouter 的
+`deepseek/deepseek-v4-pro` 普通输入费率为 `0.85697` 美元每百万 token。
+Nix 构建另有固定目录，其中该费率为 `0.86711`。
+公开 SDK 导出与重跑
+
 更新某个供应商时，以该供应商**上次采用的发布目录**为旧输入，以**目标发布目录**
 为新输入。每份 pin 文件的 `revision` 采用 `sha256-<digest>` 格式。
 

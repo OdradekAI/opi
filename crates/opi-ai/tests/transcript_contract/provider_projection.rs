@@ -22,6 +22,36 @@ use tokio_util::sync::CancellationToken;
 
 const CURRENT_PROMPT: &str = "Base policy.\n\nUse current declarations.\n\nApply the latest policy.\n\nCurrent scope.\n\nKeep this section.\n\nFinal section.";
 
+#[test]
+fn strict_tool_projection_requires_a_typed_node_or_enum_and_orders_numeric_keys() {
+    use opi_ai::constrained_sampling::{NoRejectedKeywords, make_strict_json_schema};
+
+    for incomplete in [json!({}), json!({"const": "fixed"})] {
+        let schema = json!({"type": "object", "properties": {"answer": incomplete}});
+        assert!(
+            make_strict_json_schema(&schema, &NoRejectedKeywords)
+                .unwrap_err()
+                .detail()
+                .contains("without a type")
+        );
+    }
+    let source = json!({
+        "type": "object",
+        "properties": {
+            "word": {"type": "string"},
+            "10": {"type": "string"},
+            "2": {"enum": ["fixed"]}
+        }
+    });
+    let strict = make_strict_json_schema(&source, &NoRejectedKeywords).unwrap();
+    assert_eq!(strict["required"], json!(["2", "10", "word"]));
+    assert_eq!(
+        strict["properties"]["2"],
+        json!({"anyOf": [{"enum": ["fixed"]}, {"type": "null"}]})
+    );
+    assert!(source.get("required").is_none());
+}
+
 fn current_read() -> ToolDef {
     ToolDef {
         name: "read".into(),
@@ -268,7 +298,7 @@ fn independent_adapters_project_current_prompt_and_complete_tool_schemas() {
         "anthropic:claude-sonnet-4-5-20250514",
         |request| AnthropicProvider::new(None).build_request_body(request),
         WireView {
-            prompt: "/system",
+            prompt: "/system/0/text",
             tools: "/tools",
             declaration: "",
             schema: "/input_schema",
@@ -305,8 +335,7 @@ fn independent_adapters_project_current_prompt_and_complete_tool_schemas() {
         "openai-codex:gpt-5.4",
         |request| codex.build_request_body(request),
         WireView {
-            // Codex keeps initial instructions outside input and emits null strict.
-            prompt: "/instructions",
+            // Codex starts the input with the prompt and emits null strict.
             strict: Some(Value::Null),
             ..RESPONSES
         },
@@ -666,28 +695,35 @@ fn native_response_body(
     }
 }
 
-fn assert_response_user(item: &Value, text: &str) {
+fn assert_response_user(item: &Value, text: &str, uses_text_shorthand: bool) {
     assert_eq!(item["role"], "user");
-    assert_eq!(item["content"], text);
+    let content = if uses_text_shorthand {
+        json!(text)
+    } else {
+        json!([{"type":"input_text","text":text}])
+    };
+    assert_eq!(item["content"], content);
 }
 
-fn response_input<'a>(body: &'a Value, initial_in_input: bool, instructions: &str) -> &'a [Value] {
+fn response_input<'a>(body: &'a Value, instructions: &str) -> &'a [Value] {
+    assert!(body.get("instructions").is_none());
     let input = body["input"].as_array().unwrap();
-    if initial_in_input {
-        assert!(
-            body.get("instructions").is_none(),
-            "ordinary and Azure instructions belong in input"
-        );
-        assert_eq!(input[0]["role"], "system");
-        assert_eq!(input[0]["content"], instructions);
-        &input[1..]
-    } else {
-        assert_eq!(
-            body["instructions"], instructions,
-            "Codex keeps initial instructions outside input"
-        );
-        input
-    }
+    let head = usize::from(input[0]["type"] == "additional_tools");
+    // The fixture models have reasoning disabled on every wire.
+    assert_eq!(input[head]["role"], "system");
+    assert_eq!(input[head]["content"], instructions);
+    &input[head + 1..]
+}
+
+fn inline_tool<'a>(body: &'a Value, name: &str) -> &'a Value {
+    body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "additional_tools")
+        .flat_map(|item| item["tools"].as_array().unwrap())
+        .find(|tool| tool["name"] == name)
+        .expect("tool declared in place")
 }
 
 fn assert_response_addition(
@@ -695,29 +731,39 @@ fn assert_response_addition(
     search: bool,
     strict: Option<Value>,
     instructions: &str,
-    initial_in_input: bool,
+    uses_text_shorthand: bool,
 ) {
-    assert_eq!(response_tool_names(body), ["alpha"]);
-    assert_eq!(body["tools"][0].get("strict"), strict.as_ref());
-    let input = response_input(body, initial_in_input, instructions);
-    assert_response_user(&input[0], "before addition");
-    assert_response_user(input.last().unwrap(), "after addition");
+    let input = response_input(body, instructions);
+    assert_response_user(&input[0], "before addition", uses_text_shorthand);
+    assert_response_user(input.last().unwrap(), "after addition", uses_text_shorthand);
     assert!(
         input.iter().all(|item| item["content"] != "initial policy"),
         "initial instructions appear only at their wire-owned location"
     );
     if !search {
-        assert_eq!(input.len(), 3);
-        assert_eq!(input[1]["type"], "additional_tools");
-        assert_eq!(input[1]["role"], "developer");
-        assert_eq!(input[1]["tools"][0]["name"], "beta");
-        assert_eq!(input[1]["tools"][0].get("strict"), strict.as_ref());
+        assert!(body.get("tools").is_none());
+        assert_eq!(body["input"][0]["type"], "additional_tools");
+        assert_eq!(body["input"][0]["tools"][0]["name"], "alpha");
+        assert_eq!(inline_tool(body, "alpha").get("strict"), strict.as_ref());
+        assert_eq!(input.len(), 4);
+        assert!(
+            input[1]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("This is an incremental tools update.")
+        );
+        assert_eq!(input[2]["type"], "additional_tools");
+        assert_eq!(input[2]["role"], "developer");
+        assert_eq!(input[2]["tools"][0]["name"], "beta");
+        assert_eq!(input[2]["tools"][0].get("strict"), strict.as_ref());
         assert!(input.iter().all(|item| !matches!(
             item["type"].as_str(),
             Some("tool_search_call" | "tool_search_output")
         )));
-        assert!(input[1]["tools"][0].get("defer_loading").is_none());
+        assert!(input[2]["tools"][0].get("defer_loading").is_none());
     } else {
+        assert_eq!(response_tool_names(body), ["alpha"]);
+        assert_eq!(body["tools"][0].get("strict"), strict.as_ref());
         assert_eq!(input.len(), 4);
         let call = &input[1];
         let output = &input[2];
@@ -739,26 +785,39 @@ fn assert_response_addition(
         assert_eq!(output["tools"][0]["name"], "beta");
         assert_eq!(output["tools"][0]["defer_loading"], true);
         assert_eq!(output["tools"][0].get("strict"), strict.as_ref());
+        assert_eq!(body["tools"][0].get("defer_loading"), None);
     }
-    assert_eq!(body["tools"][0].get("defer_loading"), None);
 }
 
 fn assert_response_non_additive(
     body: &Value,
     change: NativeToolChange,
     strict: Option<Value>,
-    initial_in_input: bool,
+    uses_text_shorthand: bool,
 ) {
-    let input = response_input(body, initial_in_input, "initial policy");
-    assert_eq!(input.len(), 2);
-    assert_response_user(&input[0], "before addition");
-    assert_response_user(&input[1], "after addition");
+    let input = response_input(body, "initial policy");
+    assert!(body.get("tools").is_none());
+    assert_eq!(body["input"][0]["tools"][0]["name"], "alpha");
+    assert_response_user(&input[0], "before addition", uses_text_shorthand);
+    assert_response_user(input.last().unwrap(), "after addition", uses_text_shorthand);
     match change {
-        NativeToolChange::Remove => assert!(response_tool_names(body).is_empty()),
+        NativeToolChange::Remove => {
+            assert_eq!(input.len(), 3);
+            assert_eq!(
+                input[1]["content"],
+                "The following tools are no longer available. Do not call them:\n- alpha"
+            );
+        }
         NativeToolChange::Redefine => {
-            assert_eq!(response_tool_names(body), ["alpha"]);
-            assert_eq!(body["tools"][0]["description"], "replacement alpha");
-            assert_eq!(body["tools"][0].get("strict"), strict.as_ref());
+            assert_eq!(input.len(), 4);
+            assert!(
+                input[1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("This is an incremental tools update.")
+            );
+            assert_eq!(input[2]["tools"][0]["description"], "replacement alpha");
+            assert_eq!(input[2]["tools"][0].get("strict"), strict.as_ref());
         }
         NativeToolChange::Add => unreachable!(),
     }
@@ -800,15 +859,7 @@ fn native_responses_and_codex_tool_precedence_search_pairs_and_defaults() {
         }
         let collapsed = native_response_body(wire, Default::default(), &request).unwrap();
         assert_eq!(response_tool_names(&collapsed), ["alpha", "beta"]);
-        assert_eq!(
-            response_input(
-                &collapsed,
-                matches!(wire, NativeResponseWire::Responses),
-                "initial policy"
-            )
-            .len(),
-            2
-        );
+        assert_eq!(response_input(&collapsed, "initial policy").len(), 2);
         for tool in collapsed["tools"].as_array().unwrap() {
             assert_eq!(tool.get("strict"), strict.as_ref());
         }
@@ -830,12 +881,10 @@ fn native_responses_and_codex_mixed_classes_and_non_additive_strict() {
         let canonical = serde_json::to_value(&request.context).unwrap();
         let source = response_source(false, true, true);
         let body = native_response_body(wire, source.clone(), &request).unwrap();
-        assert_response_addition(
-            &body,
-            false,
-            strict.clone(),
-            "initial policy\n\nlater policy",
-            matches!(wire, NativeResponseWire::Responses),
+        assert_eq!(response_tool_names(&body), ["alpha", "beta"]);
+        assert_eq!(
+            response_input(&body, "initial policy\n\nlater policy").len(),
+            2
         );
         request.projection.temporal = opi_ai::transcript::TranscriptProjection::Strict;
         assert!(matches!(
@@ -855,9 +904,14 @@ fn native_responses_and_codex_mixed_classes_and_non_additive_strict() {
                 matches!(wire, NativeResponseWire::Responses),
             );
             request.projection.temporal = opi_ai::transcript::TranscriptProjection::Strict;
-            let error = native_response_body(wire, source, &request).unwrap_err();
-            assert!(matches!(error, ProviderError::Config(_)));
-            assert!(error.to_string().contains("strict transcript projection"));
+            let result = native_response_body(wire, source, &request);
+            if matches!(change, NativeToolChange::Remove) {
+                let error = result.unwrap_err();
+                assert!(matches!(error, ProviderError::Config(_)));
+                assert!(error.to_string().contains("strict transcript projection"));
+            } else {
+                assert_eq!(result.unwrap(), body);
+            }
         }
     }
 }
@@ -987,7 +1041,7 @@ async fn native_azure_responses_tool_precedence_search_pairs_and_strict_default(
         result.unwrap();
         assert_eq!(bodies.len(), 1);
         assert_eq!(response_tool_names(&bodies[0]), ["alpha", "beta"]);
-        assert_eq!(response_input(&bodies[0], true, "initial policy").len(), 2);
+        assert_eq!(response_input(&bodies[0], "initial policy").len(), 2);
         for tool in bodies[0]["tools"].as_array().unwrap() {
             assert_eq!(
                 tool.get("strict"),
@@ -1011,12 +1065,10 @@ async fn native_azure_responses_mixed_classes_and_non_additive_strict() {
         facts.temporal.affected_ranges,
         [MessageRange { start: 0, end: 3 }]
     );
-    assert_response_addition(
-        &bodies[0],
-        false,
-        Some(json!(false)),
-        "initial policy\n\nlater policy",
-        true,
+    assert_eq!(response_tool_names(&bodies[0]), ["alpha", "beta"]);
+    assert_eq!(
+        response_input(&bodies[0], "initial policy\n\nlater policy").len(),
+        2
     );
     let (result, bodies) = azure_native_tool_call(source, context, true).await;
     assert!(matches!(
@@ -1032,16 +1084,21 @@ async fn native_azure_responses_mixed_classes_and_non_additive_strict() {
         result.unwrap();
         assert_eq!(bodies.len(), 1);
         assert_response_non_additive(&bodies[0], change, Some(json!(false)), true);
-        let (result, bodies) = azure_native_tool_call(source, context, true).await;
-        let failure = result.unwrap_err();
-        assert!(matches!(failure.cause(), ProviderError::Config(_)));
-        assert!(
-            failure
-                .cause()
-                .to_string()
-                .contains("strict transcript projection")
-        );
-        assert!(bodies.is_empty());
+        let (result, strict_bodies) = azure_native_tool_call(source, context, true).await;
+        if matches!(change, NativeToolChange::Remove) {
+            let failure = result.unwrap_err();
+            assert!(matches!(failure.cause(), ProviderError::Config(_)));
+            assert!(
+                failure
+                    .cause()
+                    .to_string()
+                    .contains("strict transcript projection")
+            );
+            assert!(strict_bodies.is_empty());
+        } else {
+            result.unwrap();
+            assert_eq!(strict_bodies, bodies);
+        }
     }
 }
 
@@ -1219,23 +1276,17 @@ async fn inline_metadata_call(
     assert_eq!(received.len(), 1);
     let body: Value = serde_json::from_slice(&received[0].body).unwrap();
     assert_eq!(
-        response_tool_names(&body),
+        body["input"][0]["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
         expected_initial_names,
-        "initial declarations stay separate from the inline beta declaration"
+        "the first inline item carries the original declarations"
     );
-    if expected_initial_names.is_empty() {
-        assert!(
-            body.get("tools").is_none(),
-            "an empty initial toolset does not add a top-level tools field"
-        );
-    }
-    let addition = body["input"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["type"] == "additional_tools")
-        .expect("actual wire has inline declaration");
-    assert_eq!(addition["tools"][0]["name"], "beta");
+    assert!(body.get("tools").is_none());
+    assert_eq!(inline_tool(&body, "beta")["name"], "beta");
     server.verify().await;
     (result, body)
 }
@@ -1266,14 +1317,7 @@ async fn inline_metadata_custom_grammar_decodes_non_default_property() {
             inline_tool_sse(true, "find me"),
         )
         .await;
-        assert_eq!(
-            response_input(
-                &body,
-                !matches!(wire, InlineMetadataWire::Codex),
-                "initial policy"
-            )[1]["tools"][0]["type"],
-            "custom"
-        );
+        assert_eq!(inline_tool(&body, "beta")["type"], "custom");
         match result {
             Ok(message) => {
                 let call = inline_call(&message);
@@ -1331,11 +1375,7 @@ async fn inline_metadata_strict_proposal_validation_uses_added_tool_schema() {
             inline_tool_sse(false, r#"{"query":"allowed","optional":null}"#),
         )
         .await;
-        let inline = &response_input(
-            &body,
-            !matches!(wire, InlineMetadataWire::Codex),
-            "initial policy",
-        )[1]["tools"][0];
+        let inline = inline_tool(&body, "beta");
         assert_eq!(inline["strict"], true);
         assert!(
             inline["parameters"]["required"]
@@ -1392,6 +1432,7 @@ async fn inline_metadata_second_turn_replays_custom_call_and_output() {
                 id: "call_inline|fc_inline".into(),
                 name: "beta".into(),
                 arguments: r#"{"query":"find me"}"#.into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },
@@ -1469,14 +1510,7 @@ async fn inline_metadata_unsupported_grammar_keeps_fallback_diagnostics() {
             inline_text_sse(),
         )
         .await;
-        assert_eq!(
-            response_input(
-                &body,
-                !matches!(wire, InlineMetadataWire::Codex),
-                "initial policy"
-            )[1]["tools"][0]["type"],
-            "function"
-        );
+        assert_eq!(inline_tool(&body, "beta")["type"], "function");
         let message = result.unwrap();
         assert!(
             message
@@ -1535,14 +1569,7 @@ async fn inline_metadata_empty_initial_tools_keeps_added_grammar_metadata() {
         )
         .await;
         assert!(body.get("tools").is_none());
-        assert_eq!(
-            response_input(
-                &body,
-                !matches!(wire, InlineMetadataWire::Codex),
-                "initial policy"
-            )[1]["tools"][0]["type"],
-            "custom"
-        );
+        assert_eq!(inline_tool(&body, "beta")["type"], "custom");
         match result {
             Ok(message) => {
                 let call = inline_call(&message);

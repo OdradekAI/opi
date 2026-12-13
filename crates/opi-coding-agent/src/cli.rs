@@ -112,7 +112,7 @@ Execution policy:
   --allow-mutating gates bash tool availability independently from adapter permission.
 
 Interactive authentication:
-  /login <provider> starts login for Anthropic, GitHub Copilot, or OpenAI Codex.
+  /login <provider> starts login for Anthropic, GitHub Copilot, OpenAI Codex, or OpenRouter.
   /logout <provider> deletes that provider's stored credential.
   Non-interactive, JSON, and RPC modes never start login; CredentialNeeded reports the provider and /login remediation.
 "
@@ -195,9 +195,8 @@ pub struct Cli {
     #[arg(long)]
     pub json: bool,
 
-    /// Compact `--json` output: text, thinking and tool-call deltas omit
-    /// redundant cumulative content. Complete block-end and terminal messages
-    /// remain available. Default `--json` output is unchanged.
+    /// Compact `--json` output: text and thinking deltas omit cumulative
+    /// content. Complete assistant messages and tool results remain available.
     #[arg(long, default_value_t = false)]
     pub json_compact: bool,
 
@@ -285,12 +284,24 @@ pub struct Cli {
     #[arg(long)]
     pub list_models: bool,
 
+    /// Disable automatic network refresh of model catalogs.
+    #[arg(long, conflicts_with = "refresh_models")]
+    pub offline: bool,
+
+    /// Check for newer model catalogs for configured providers and exit.
+    #[arg(long, conflicts_with = "list_models")]
+    pub refresh_models: bool,
+
+    /// Recheck model catalogs even if they were checked recently.
+    #[arg(long, requires = "refresh_models")]
+    pub force: bool,
+
     /// Package subcommand group.
     #[command(subcommand)]
     pub command: Option<Command>,
 
-    /// Initial prompt (positional).
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    /// Initial prompt. Use `--` before a prompt that starts with `-`.
+    #[arg(trailing_var_arg = true)]
     pub prompt: Vec<String>,
 }
 
@@ -361,4 +372,31 @@ pub enum PackageCommand {
         /// Package name to disable.
         name: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removed_event_flag_is_rejected_before_the_prompt() {
+        for args in [
+            ["opi", "--json", "--event-version", "3"],
+            ["opi", "--rpc", "--event-version=2", "prompt"],
+        ] {
+            let error = Cli::try_parse_from(args).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
+    }
+
+    #[test]
+    fn prompt_accepts_dash_prefixed_text_after_a_separator_or_prompt_word() {
+        let cli = Cli::try_parse_from(["opi", "--json", "--", "- summarize this"]).unwrap();
+        assert!(cli.json);
+        assert_eq!(cli.prompt, ["- summarize this"]);
+
+        let cli = Cli::try_parse_from(["opi", "--json", "explain", "--offline"]).unwrap();
+        assert!(!cli.offline);
+        assert_eq!(cli.prompt, ["explain", "--offline"]);
+    }
 }

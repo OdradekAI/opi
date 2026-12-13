@@ -110,6 +110,9 @@ pub enum RegistrationError {
     /// Chat API id is empty.
     #[error("chat api id cannot be empty")]
     EmptyApiId,
+    /// An installation that must preserve existing routes found this deferred API in use.
+    #[error("deferred API '{api}' is already registered for provider '{provider}'")]
+    DeferredApiInUse { api: String, provider: String },
 }
 
 // ---------------------------------------------------------------------------
@@ -126,9 +129,11 @@ pub struct ProviderRegistry {
     model_overrides: HashMap<(String, String), ModelInfo>,
     /// Per-provider dynamic catalogs populated by `Provider::refresh_models`.
     /// When present, the dynamic catalog replaces the provider's built-in
-    /// model list for resolution and enumeration. Cleared and replaced
-    /// atomically by `Models::refresh`.
+    /// model list for resolution and enumeration.
     dynamic_catalogs: HashMap<String, Vec<ModelInfo>>,
+    // A session may install one acknowledged startup snapshot after the
+    // registry is shared. Both generations remain valid for borrowed reads.
+    startup_catalogs: std::sync::OnceLock<HashMap<String, Vec<ModelInfo>>>,
 }
 
 impl ProviderRegistry {
@@ -137,6 +142,7 @@ impl ProviderRegistry {
             providers: Vec::new(),
             model_overrides: HashMap::new(),
             dynamic_catalogs: HashMap::new(),
+            startup_catalogs: std::sync::OnceLock::new(),
         }
     }
 
@@ -151,13 +157,22 @@ impl ProviderRegistry {
         &mut self,
         provider: Box<dyn Provider>,
     ) -> Result<(), RegistrationError> {
+        self.register_provider_arc(Arc::from(provider))
+    }
+
+    pub(crate) fn register_provider_arc(
+        &mut self,
+        provider: Arc<dyn Provider>,
+    ) -> Result<(), RegistrationError> {
         if provider.id().trim().is_empty() {
             return Err(RegistrationError::EmptyProviderId);
         }
         let id = provider.id().to_owned();
-        let provider: Arc<dyn Provider> = Arc::from(provider);
         self.providers.retain(|p| p.id() != id);
         self.dynamic_catalogs.remove(&id);
+        if let Some(catalogs) = self.startup_catalogs.get_mut() {
+            catalogs.remove(&id);
+        }
         self.providers.push(provider);
         Ok(())
     }
@@ -221,7 +236,7 @@ impl ProviderRegistry {
     /// Layering (first match wins):
     /// 1. Model overrides (registered via [`register_model`](Self::register_model)).
     /// 2. Dynamic catalog (populated by [`Provider::refresh_models`]).
-    /// 3. Provider built-in model list.
+    /// 3. The acknowledged session startup snapshot, or the provider's own models.
     pub fn resolve(&self, spec: &str) -> Result<(&dyn Provider, &ModelInfo), RegistryError> {
         let (provider_id, model_id) = parse_model_spec(spec)?;
         let provider = self
@@ -236,22 +251,8 @@ impl ProviderRegistry {
             return Ok((provider.as_ref(), model));
         }
 
-        // Check dynamic catalog (from refresh_models).
-        if let Some(catalog) = self.dynamic_catalogs.get(provider_id) {
-            if let Some(model) = catalog.iter().find(|m| m.id == model_id) {
-                return Ok((provider.as_ref(), model));
-            }
-            // Dynamic catalog is authoritative when present — don't fall through
-            // to built-in models.
-            return Err(RegistryError::UnknownModel {
-                provider: provider_id.to_owned(),
-                model: model_id.to_owned(),
-            });
-        }
-
-        // Fall back to provider's own models.
-        let model = provider
-            .models()
+        let model = self
+            .catalog_models(provider.as_ref(), self.startup_catalogs.get())
             .iter()
             .find(|m| m.id == model_id)
             .ok_or_else(|| RegistryError::UnknownModel {
@@ -288,6 +289,9 @@ impl ProviderRegistry {
         self.model_overrides
             .retain(|(provider, _), _| provider != id);
         self.dynamic_catalogs.remove(id);
+        if let Some(catalogs) = self.startup_catalogs.get_mut() {
+            catalogs.remove(id);
+        }
     }
 
     /// All registered providers in registration order (task 20.17):
@@ -303,7 +307,7 @@ impl ProviderRegistry {
     /// Each entry is `(provider_id, &ModelInfo)`. Layering (first wins):
     /// 1. Model overrides shadow dynamic catalogs and built-in models.
     /// 2. Dynamic catalogs (from `refresh_models`) replace built-in models.
-    /// 3. Provider built-in models are the base layer.
+    /// 3. The acknowledged session startup snapshot, or the provider's own models.
     ///
     /// Useful for `--list-models` style enumeration.
     pub fn all_models(&self) -> Vec<(&str, &ModelInfo)> {
@@ -316,25 +320,15 @@ impl ProviderRegistry {
             .map(|(pid, mid)| (pid, mid))
             .collect();
 
+        let startup = self.startup_catalogs.get();
         for provider in &self.providers {
             let pid = provider.id();
 
-            // If a dynamic catalog exists for this provider, use it instead of
-            // built-in models.
-            if let Some(catalog) = self.dynamic_catalogs.get(pid) {
-                for model in catalog {
-                    if overridden.contains(&(&pid.to_owned(), &model.id)) {
-                        continue; // override will be added below
-                    }
-                    result.push((pid, model));
+            for model in self.catalog_models(provider.as_ref(), startup) {
+                if overridden.contains(&(&pid.to_owned(), &model.id)) {
+                    continue; // override will be added below
                 }
-            } else {
-                for model in provider.models() {
-                    if overridden.contains(&(&pid.to_owned(), &model.id)) {
-                        continue; // override will be added below
-                    }
-                    result.push((pid, model));
-                }
+                result.push((pid, model));
             }
         }
 
@@ -354,6 +348,24 @@ impl ProviderRegistry {
         result
     }
 
+    fn catalog_models<'a>(
+        &'a self,
+        provider: &'a dyn Provider,
+        startup: Option<&'a HashMap<String, Vec<ModelInfo>>>,
+    ) -> &'a [ModelInfo] {
+        self.dynamic_catalogs
+            .get(provider.id())
+            .or_else(|| startup.and_then(|catalogs| catalogs.get(provider.id())))
+            .map_or_else(|| provider.models(), Vec::as_slice)
+    }
+
+    pub(crate) fn publish_startup_catalogs(
+        &self,
+        catalogs: HashMap<String, Vec<ModelInfo>>,
+    ) -> bool {
+        self.startup_catalogs.set(catalogs).is_ok()
+    }
+
     /// Per-provider dynamic catalogs at the time of the call, cloned from the
     /// registry's current publication. Refresh merges over this snapshot so
     /// failed providers retain their prior data.
@@ -362,17 +374,18 @@ impl ProviderRegistry {
     }
 
     /// Replace the dynamic catalog for a single provider.
-    ///
-    /// Used by [`crate::Models::refresh`] to atomically install refreshed
-    /// catalogs after all providers succeed.
     pub fn set_dynamic_catalog(&mut self, provider_id: &str, models: Vec<ModelInfo>) {
         self.dynamic_catalogs.insert(provider_id.to_owned(), models);
+    }
+
+    pub(crate) fn remove_dynamic_catalog(&mut self, provider_id: &str) {
+        self.dynamic_catalogs.remove(provider_id);
     }
 
     /// Atomically replace all dynamic catalogs.
     ///
     /// Clears existing catalogs and installs `catalogs` as the new set.
-    /// Used by [`crate::Models::refresh`] for all-or-nothing replacement.
+    /// Used by [`crate::Models::refresh`] to apply acknowledged snapshots.
     pub fn replace_all_dynamic_catalogs(&mut self, catalogs: HashMap<String, Vec<ModelInfo>>) {
         self.dynamic_catalogs = catalogs;
     }

@@ -16,19 +16,16 @@
 //!   raised). The callback runs once per payload variant; an ordinary
 //!   acquisition retry re-enters the adapter with the same variant and reuses
 //!   the frozen body byte-for-byte.
-//! - `on_response` — invoked with status and headers at the adapter's
-//!   source-defined response observation point, before body processing.
-//!   Codex SSE also observes non-success statuses before classification;
-//!   successful response handoff seals ordinary acquisition retry. Failures
-//!   without a response (connect errors, timeouts) are not notified.
+//! - `on_response` — observes each HTTP attempt that reaches the adapter's
+//!   response boundary. Anthropic and OpenAI-family chat observe accepted
+//!   headers before streaming and rejected statuses after bounded error-body
+//!   acquisition. Bedrock observes each attempt's headers before decoding the
+//!   body. Gemini and Vertex report rejected statuses with an empty header
+//!   list. A successful handoff seals acquisition retry.
 //! - `on_raw` — invoked with each parsed provider wire event, in wire order,
 //!   strictly before its normalized emission. Read-only; a failure terminates
 //!   the current call with a typed error while preserving the already
 //!   delivered partial.
-//!
-//! Google wires (Gemini/Vertex) support the payload and header-transform
-//! families and parsed raw observation but reject response observers with a typed
-//! [`crate::provider::ProviderError::UnsupportedCapability`] before dispatch.
 //!
 //! Callback failures are functional failures: they surface as
 //! [`crate::provider::ProviderError::CallbackPhase`] (never retryable, never
@@ -106,6 +103,9 @@ pub type RawFn = Arc<dyn Fn(&serde_json::Value) -> Result<(), CallbackError> + S
 
 type HeaderList = Vec<(String, String)>;
 type CallbackFuture<T> = Pin<Box<dyn Future<Output = Result<T, CallbackError>> + Send>>;
+pub(crate) type NullableHeaderList = Vec<(String, Option<String>)>;
+type OptionsHeaderTransform =
+    Arc<dyn Fn(NullableHeaderList) -> CallbackFuture<NullableHeaderList> + Send + Sync>;
 type AsyncHeaderTransformFn = Arc<dyn Fn(HeaderList) -> CallbackFuture<HeaderList> + Send + Sync>;
 type AsyncPayloadFn =
     Arc<dyn Fn(serde_json::Value) -> CallbackFuture<Option<serde_json::Value>> + Send + Sync>;
@@ -136,6 +136,12 @@ enum Raw {
 #[derive(Default)]
 struct RequestCallbacksInner {
     header_transform: Option<HeaderTransform>,
+    chat_headers: NullableHeaderList,
+    chat_header_transform: Option<OptionsHeaderTransform>,
+    #[cfg(feature = "provider-openai-responses")]
+    responses_headers: Option<NullableHeaderList>,
+    #[cfg(feature = "provider-openai-responses")]
+    responses_header_transform: Option<OptionsHeaderTransform>,
     on_payload: Option<Payload>,
     on_response: Option<Response>,
     on_raw: Option<Raw>,
@@ -145,9 +151,29 @@ struct RequestCallbacksInner {
 struct CallState {
     payloads: Mutex<HashMap<String, Result<serde_json::Value, ProviderError>>>,
     headers: Mutex<Option<Result<HeaderList, ProviderError>>>,
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-gemini",
+        feature = "provider-openai-responses",
+        feature = "provider-pi-messages"
+    ))]
+    header_options: tokio::sync::OnceCell<Result<NullableHeaderList, ProviderError>>,
+    #[cfg(any(feature = "provider-anthropic", feature = "provider-bedrock"))]
+    disable_preferred_strict: std::sync::OnceLock<bool>,
+    #[cfg(feature = "provider-anthropic")]
+    anthropic_threads: std::sync::OnceLock<Box<crate::api::anthropic::threads::CallPlans>>,
     // Only call-local callback execution is serialized. Cache locks are never
     // retained while awaiting a functional callback.
     execution: tokio::sync::Mutex<()>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum ChatCallSource {
+    #[default]
+    Adapter,
+    Models,
+    OpenCodeModels,
 }
 
 /// Functional callback definitions carried by [`crate::provider::Request`].
@@ -162,10 +188,44 @@ pub struct RequestCallbacks {
     inner: Arc<RequestCallbacksInner>,
     state: Arc<CallState>,
     scoped: bool,
+    auth_env: Option<Arc<crate::auth::AuthEnv>>,
+    auth_api_key: Option<Arc<secrecy::SecretString>>,
+    pub(crate) client_identity: Option<Arc<crate::identity::ClientIdentity>>,
+    chat_call_source: ChatCallSource,
+    #[cfg(feature = "builtins")]
+    opencode_factory: bool,
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-openai-responses"
+    ))]
+    chat_resolver_headers: Option<Arc<ChatResolverHeaders>>,
     // A forwarding adapter must retain the existing attempt's variant instead
     // of creating a nested acquisition owner. This is SDK-owned call state,
     // never a caller-supplied callback or wire field.
     attempt: Option<crate::provider::AttemptContext>,
+    // An observed prepared attempt may drain its adapter's cancellation tail.
+    // A trusted source publishes readiness only once its cancellable producer
+    // is installed. Arbitrary providers still use the explicit abort path.
+    cancellation_tail: Option<Arc<std::sync::atomic::AtomicBool>>,
+    // Carries the frozen acquisition policy through forwarding adapters.
+    // Bedrock admits its wire send after onPayload, and the Codex WS family
+    // spends its SSE fallback budget without handing control back to Models.
+    #[cfg(any(
+        feature = "provider-bedrock",
+        feature = "provider-openai-codex-responses"
+    ))]
+    transport_acquisition: Option<Arc<crate::retry::AcquisitionCore>>,
+}
+
+#[cfg(any(
+    feature = "provider-anthropic",
+    feature = "provider-openai-chat",
+    feature = "provider-openai-responses"
+))]
+struct ChatResolverHeaders {
+    provider: NullableHeaderList,
+    model: NullableHeaderList,
 }
 
 impl std::fmt::Debug for RequestCallbacks {
@@ -186,10 +246,49 @@ impl RequestCallbacks {
         callbacks
     }
 
+    pub(crate) fn bind_cancellation_tail(
+        &mut self,
+        ready: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) {
+        self.cancellation_tail = ready;
+    }
+
+    #[cfg(feature = "provider-openai-chat")]
+    pub(crate) fn mark_cancellation_tail_ready(&self) {
+        if let Some(ready) = &self.cancellation_tail {
+            ready.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
     pub(crate) fn inherited_attempt(&self) -> Option<crate::provider::AttemptContext> {
         self.attempt.clone()
     }
+
+    #[cfg(any(
+        feature = "provider-bedrock",
+        feature = "provider-openai-codex-responses"
+    ))]
+    pub(crate) fn set_transport_acquisition(&mut self, owner: Arc<crate::retry::AcquisitionCore>) {
+        self.transport_acquisition = Some(owner);
+    }
+
+    #[cfg(feature = "provider-bedrock")]
+    pub(crate) fn bedrock_send_token_delay(&self) -> std::time::Duration {
+        self.transport_acquisition
+            .as_ref()
+            .map_or(std::time::Duration::ZERO, |owner| {
+                owner.smithy_send_token_delay()
+            })
+    }
+
+    #[cfg(feature = "provider-openai-codex-responses")]
+    pub(crate) fn codex_sse_retry_limits(&self) -> crate::retry::CodexSseRetryLimits {
+        self.transport_acquisition
+            .as_ref()
+            .map_or_else(Default::default, |owner| owner.codex_sse_retry_limits())
+    }
+
     /// Whether a parsed raw-event observer is attached. Adapters that have no
     /// parsed wire events (for example the nonstream image operation) use this
     /// to reject the family typed before dispatch.
@@ -207,12 +306,47 @@ impl RequestCallbacks {
         Self::default()
     }
 
+    pub(crate) fn set_auth_env(&mut self, env: crate::auth::AuthEnv) {
+        self.auth_env = (!env.is_empty()).then(|| Arc::new(env));
+    }
+
+    pub(crate) fn auth_env(&self) -> &crate::auth::AuthEnv {
+        static EMPTY: crate::auth::AuthEnv = crate::auth::AuthEnv::new();
+        self.auth_env.as_deref().unwrap_or(&EMPTY)
+    }
+
+    pub(crate) fn set_auth_api_key(&mut self, key: secrecy::SecretString) {
+        self.auth_api_key = Some(Arc::new(key));
+    }
+
+    pub(crate) fn take_auth_api_key(&mut self) -> Option<Arc<secrecy::SecretString>> {
+        self.auth_api_key.take()
+    }
+
     pub(crate) fn for_call(&self) -> Self {
         Self {
             inner: self.inner.clone(),
             state: Arc::default(),
             scoped: true,
+            auth_env: self.auth_env.clone(),
+            auth_api_key: self.auth_api_key.clone(),
+            client_identity: self.client_identity.clone(),
+            chat_call_source: ChatCallSource::Adapter,
+            #[cfg(feature = "builtins")]
+            opencode_factory: false,
+            #[cfg(any(
+                feature = "provider-anthropic",
+                feature = "provider-openai-chat",
+                feature = "provider-openai-responses"
+            ))]
+            chat_resolver_headers: None,
             attempt: None,
+            cancellation_tail: None,
+            #[cfg(any(
+                feature = "provider-bedrock",
+                feature = "provider-openai-codex-responses"
+            ))]
+            transport_acquisition: None,
         }
     }
 
@@ -222,6 +356,135 @@ impl RequestCallbacks {
         } else {
             self.for_call()
         }
+    }
+
+    #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
+    pub(crate) fn for_adapter_acquisition(&self) -> Self {
+        // A new acquisition needs fresh callback results and still uses the
+        // routing and authentication facts set by the enclosing call.
+        let mut callbacks = self.for_call();
+        callbacks.chat_call_source = self.chat_call_source;
+        #[cfg(feature = "builtins")]
+        {
+            callbacks.opencode_factory = self.opencode_factory;
+        }
+        #[cfg(any(
+            feature = "provider-anthropic",
+            feature = "provider-openai-chat",
+            feature = "provider-openai-responses"
+        ))]
+        {
+            callbacks.chat_resolver_headers = self.chat_resolver_headers.clone();
+        }
+        callbacks
+    }
+
+    pub(crate) fn mark_resolver_backed_chat(&mut self, provider_id: &str) {
+        self.chat_call_source = match provider_id {
+            "opencode" | "opencode-go" => ChatCallSource::OpenCodeModels,
+            _ => ChatCallSource::Models,
+        };
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-gemini",
+        feature = "provider-openai-responses",
+        feature = "provider-pi-messages"
+    ))]
+    pub(crate) fn is_resolver_backed_chat(&self) -> bool {
+        matches!(
+            self.chat_call_source,
+            ChatCallSource::Models | ChatCallSource::OpenCodeModels
+        )
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-gemini",
+        feature = "provider-openai-responses",
+        feature = "provider-pi-messages"
+    ))]
+    pub(crate) fn is_opencode_model_route(&self) -> bool {
+        matches!(self.chat_call_source, ChatCallSource::OpenCodeModels)
+    }
+
+    #[cfg(feature = "builtins")]
+    pub(crate) fn for_opencode_factory(&self) -> Self {
+        let mut callbacks = self.ensure_call_scope();
+        callbacks.opencode_factory = true;
+        callbacks
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-gemini",
+        feature = "provider-pi-messages"
+    ))]
+    pub(crate) fn uses_opencode_factory(&self) -> bool {
+        #[cfg(feature = "builtins")]
+        {
+            self.opencode_factory
+        }
+        #[cfg(not(feature = "builtins"))]
+        {
+            false
+        }
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-openai-responses"
+    ))]
+    pub(crate) fn freeze_chat_resolver_headers(
+        &mut self,
+        provider: NullableHeaderList,
+        model: NullableHeaderList,
+    ) {
+        if self.is_resolver_backed_chat() && (!provider.is_empty() || !model.is_empty()) {
+            self.chat_resolver_headers = Some(Arc::new(ChatResolverHeaders { provider, model }));
+        }
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-openai-responses"
+    ))]
+    pub(crate) fn chat_resolver_headers(&self) -> &[(String, Option<String>)] {
+        self.chat_resolver_headers
+            .as_deref()
+            .map_or(&[], |headers| headers.provider.as_slice())
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-openai-responses"
+    ))]
+    pub(crate) fn chat_configured_model_headers(&self) -> &[(String, Option<String>)] {
+        self.chat_resolver_headers
+            .as_deref()
+            .map_or(&[], |headers| headers.model.as_slice())
+    }
+
+    /// Snapshot session learning at the first payload build. Retries use the
+    /// same preference and frozen body even if another call changes the cache.
+    #[cfg(any(feature = "provider-anthropic", feature = "provider-bedrock"))]
+    pub(crate) fn disable_preferred_strict(&self, session_id: Option<&str>) -> bool {
+        *self
+            .state
+            .disable_preferred_strict
+            .get_or_init(|| crate::api::strict_tool_limits::has_exceeded(session_id))
+    }
+
+    #[cfg(feature = "provider-anthropic")]
+    pub(crate) fn anthropic_thread_plans(&self) -> &crate::api::anthropic::threads::CallPlans {
+        self.state.anthropic_threads.get_or_init(Box::default)
     }
 
     fn definitions_mut(&mut self) -> &mut RequestCallbacksInner {
@@ -262,6 +525,167 @@ impl RequestCallbacks {
             })));
         self
     }
+
+    /// Overlay chat header options after
+    /// [`Request::extra_headers`](crate::provider::Request::extra_headers).
+    /// Supports Anthropic Messages, OpenAI Chat Completions, ordinary OpenAI
+    /// Responses, Gemini, native Mistral and Pi Messages. A `None` entry removes
+    /// a field. An empty string sends an empty field. Provider-managed fields
+    /// cannot be overridden.
+    /// Anthropic Messages admits the `anthropic-beta` feature option and
+    /// resolves it before the payload callback.
+    pub fn with_chat_headers(mut self, options: Vec<(String, Option<String>)>) -> Self {
+        self.definitions_mut().chat_headers = options;
+        self
+    }
+
+    /// Transform chat header options once per resolver-backed call on the
+    /// adapters supported by [`Self::with_chat_headers`]. Runs after auth
+    /// and before payload. Input contains the merged options and preserves
+    /// removals. Return `None` as a field value to suppress a default.
+    /// Omitting the OpenCode session field permits a built-in OpenCode route
+    /// to restore it from a nonempty session ID. Direct calls with injected
+    /// auth skip this transform and still apply the explicit options.
+    pub fn with_chat_header_transform<F, Fut>(mut self, transform: F) -> Self
+    where
+        F: Fn(Vec<(String, Option<String>)>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<(String, Option<String>)>, CallbackError>> + Send + 'static,
+    {
+        self.definitions_mut().chat_header_transform =
+            Some(Arc::new(move |headers| Box::pin(transform(headers))));
+        self
+    }
+
+    /// Overlay ordinary OpenAI Responses call header options after
+    /// [`Request::extra_headers`](crate::provider::Request::extra_headers).
+    /// A `None` entry removes that header and `Some("")` sends an empty value.
+    /// This list takes precedence over the list from [`Self::with_chat_headers`].
+    /// Auth and other provider-managed headers remain protected.
+    #[cfg(feature = "provider-openai-responses")]
+    pub fn with_openai_responses_headers(mut self, options: Vec<(String, Option<String>)>) -> Self {
+        self.definitions_mut().responses_headers = Some(options);
+        self
+    }
+
+    /// Transform the ordinary Responses header options of a resolver-backed
+    /// [`Models`](crate::Models) chat call once, after auth and before the
+    /// payload callback. Input contains the merged route, resolver, model and call
+    /// options, including removals. The adapter overlays the returned options
+    /// on its defaults. Return an explicit `None` to suppress a default.
+    /// Built-in OpenCode and OpenCode Go restore an omitted
+    /// `x-opencode-session` from the session ID before applying the defaults.
+    /// Provider-managed credentials and transport headers are protected.
+    /// [`Models::stream_direct`](crate::Models::stream_direct) uses the call
+    /// options directly. The assembled-header transform, if set, runs later.
+    /// This callback takes precedence over [`Self::with_chat_header_transform`].
+    #[cfg(feature = "provider-openai-responses")]
+    pub fn with_openai_responses_header_transform<F, Fut>(mut self, transform: F) -> Self
+    where
+        F: Fn(Vec<(String, Option<String>)>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<(String, Option<String>)>, CallbackError>> + Send + 'static,
+    {
+        self.definitions_mut().responses_header_transform =
+            Some(Arc::new(move |headers| Box::pin(transform(headers))));
+        self
+    }
+
+    #[cfg(feature = "provider-openai-responses")]
+    pub(crate) fn openai_responses_headers(&self) -> (&[(String, Option<String>)], bool) {
+        match &self.inner.responses_headers {
+            Some(headers) => (headers, false),
+            None => (&self.inner.chat_headers, true),
+        }
+    }
+
+    #[cfg(feature = "provider-openai-responses")]
+    pub(crate) fn uses_common_responses_header_transform(&self) -> bool {
+        self.is_resolver_backed_chat()
+            && self.inner.responses_header_transform.is_none()
+            && self.inner.chat_header_transform.is_some()
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-gemini",
+        feature = "provider-pi-messages"
+    ))]
+    pub(crate) fn chat_headers(&self) -> &[(String, Option<String>)] {
+        &self.inner.chat_headers
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-gemini",
+        feature = "provider-pi-messages"
+    ))]
+    pub(crate) fn uses_chat_header_options(&self) -> bool {
+        #[cfg(any(feature = "provider-anthropic", feature = "provider-openai-chat"))]
+        if self.chat_resolver_headers.is_some() {
+            return true;
+        }
+        !self.inner.chat_headers.is_empty()
+            || (self.is_resolver_backed_chat() && self.inner.chat_header_transform.is_some())
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-gemini",
+        feature = "provider-pi-messages"
+    ))]
+    pub(crate) async fn transform_chat_headers(
+        &self,
+        options: NullableHeaderList,
+    ) -> Result<NullableHeaderList, ProviderError> {
+        self.transform_header_options(self.inner.chat_header_transform.as_ref(), options)
+            .await
+    }
+
+    #[cfg(feature = "provider-openai-responses")]
+    pub(crate) async fn transform_openai_responses_headers(
+        &self,
+        options: NullableHeaderList,
+    ) -> Result<NullableHeaderList, ProviderError> {
+        self.transform_header_options(
+            self.inner
+                .responses_header_transform
+                .as_ref()
+                .or(self.inner.chat_header_transform.as_ref()),
+            options,
+        )
+        .await
+    }
+
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-gemini",
+        feature = "provider-openai-responses",
+        feature = "provider-pi-messages"
+    ))]
+    async fn transform_header_options(
+        &self,
+        transform: Option<&OptionsHeaderTransform>,
+        options: NullableHeaderList,
+    ) -> Result<NullableHeaderList, ProviderError> {
+        let Some(transform) = transform else {
+            return Ok(options);
+        };
+        if !self.is_resolver_backed_chat() {
+            return Ok(options);
+        }
+        self.state
+            .header_options
+            .get_or_init(|| async {
+                transform(options)
+                    .await
+                    .map_err(|error| error.into_provider_error("header transform"))
+            })
+            .await
+            .clone()
+    }
     /// Attach an async-capable payload callback receiving the owned wire body.
     pub fn with_async_on_payload<F, Fut>(mut self, callback: F) -> Self
     where
@@ -298,10 +722,21 @@ impl RequestCallbacks {
 
     /// Whether no callback family is attached.
     pub fn is_empty(&self) -> bool {
-        self.inner.header_transform.is_none()
+        let empty = self.inner.header_transform.is_none()
+            && self.inner.chat_headers.is_empty()
+            && self.inner.chat_header_transform.is_none()
             && self.inner.on_payload.is_none()
             && self.inner.on_response.is_none()
-            && self.inner.on_raw.is_none()
+            && self.inner.on_raw.is_none();
+        #[cfg(feature = "provider-openai-responses")]
+        let empty = empty
+            && self
+                .inner
+                .responses_headers
+                .as_ref()
+                .is_none_or(Vec::is_empty)
+            && self.inner.responses_header_transform.is_none();
+        empty
     }
     /// Whether a response or raw observer is attached.
     pub fn has_wire_observers(&self) -> bool {
@@ -338,7 +773,7 @@ impl RequestCallbacks {
         }
         let result = transform(merged)
             .map_err(|error| error.into_provider_error("header transform"))
-            .and_then(|output| validate_headers(merged, output));
+            .and_then(|output| validate_headers(merged, output, None));
         *self.state.headers.lock().expect("frozen headers poisoned") = Some(result.clone());
         result
     }
@@ -347,6 +782,14 @@ impl RequestCallbacks {
     pub async fn apply_header_transform_async(
         &self,
         merged: &[(String, String)],
+    ) -> Result<HeaderList, ProviderError> {
+        self.apply_header_transform_with_policy(merged, None).await
+    }
+
+    pub(crate) async fn apply_header_transform_with_policy(
+        &self,
+        merged: &[(String, String)],
+        route_managed: Option<fn(&str) -> bool>,
     ) -> Result<HeaderList, ProviderError> {
         let Some(transform) = self.inner.header_transform.as_ref() else {
             return Ok(merged.to_vec());
@@ -367,7 +810,7 @@ impl RequestCallbacks {
         };
         let result = output
             .map_err(|error| error.into_provider_error("header transform"))
-            .and_then(|output| validate_headers(merged, output));
+            .and_then(|output| validate_headers(merged, output, route_managed));
         *self.state.headers.lock().expect("frozen headers poisoned") = Some(result.clone());
         result
     }
@@ -504,12 +947,14 @@ fn execution_in_progress() -> ProviderError {
 fn validate_headers(
     merged: &[(String, String)],
     output: HeaderList,
+    route_managed: Option<fn(&str) -> bool>,
 ) -> Result<HeaderList, ProviderError> {
-    crate::api::shared::headers::validate_transform_output(&output, merged).map_err(|error| {
-        ProviderError::CallbackPhase(ProviderErrorSummary::sanitized(format!(
-            "header transform output is invalid: {error}"
-        )))
-    })?;
+    crate::api::shared::headers::validate_transform_output(&output, merged, route_managed)
+        .map_err(|error| {
+            ProviderError::CallbackPhase(ProviderErrorSummary::sanitized(format!(
+                "header transform output is invalid: {error}"
+            )))
+        })?;
     Ok(output)
 }
 fn validate_and_replace(

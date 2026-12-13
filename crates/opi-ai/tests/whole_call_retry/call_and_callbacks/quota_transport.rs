@@ -219,7 +219,8 @@ async fn quota_detail_does_not_change_acquisition_budget_or_payload_freeze() {
                     payload_sink.fetch_add(1, Ordering::SeqCst);
                     Ok(None)
                 }))
-                .with_on_response(Arc::new(move |_, _| {
+                .with_on_response(Arc::new(move |status, _| {
+                    assert_eq!(status, 429);
                     response_sink.fetch_add(1, Ordering::SeqCst);
                     Ok(())
                 }));
@@ -260,7 +261,7 @@ async fn quota_detail_does_not_change_acquisition_budget_or_payload_freeze() {
                 }
             }
             assert_eq!(payload_calls.load(Ordering::SeqCst), 1);
-            assert_eq!(response_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(response_calls.load(Ordering::SeqCst), max_retries + 1);
             let sent = server.received_requests().await.unwrap();
             assert_eq!(sent.len(), (max_retries + 1) as usize);
             assert!(sent.iter().all(|request| request.body == sent[0].body));

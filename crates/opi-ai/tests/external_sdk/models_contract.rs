@@ -19,8 +19,8 @@ use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::fixtures::{
-    OwnedRecordingContext, anthropic_text_sse, base_request, message_text, openai_completions_sse,
-    sse_template, user_request,
+    ANTHROPIC_THREAD_CACHE, OwnedRecordingContext, anthropic_text_sse, base_request, message_text,
+    openai_completions_sse, sse_template, user_request,
 };
 
 fn completions_info(model: &str) -> opi_ai::model_info::ModelInfo {
@@ -541,6 +541,7 @@ async fn two_instances_share_a_store_but_keep_routes_isolated_and_clean_up() {
     assert!(right_ids.contains(&"iso-mock".to_string()));
     assert!(!right_ids.contains(&"openai-chat".to_string()));
 
+    let _cache = ANTHROPIC_THREAD_CACHE.lock().await;
     left.cleanup_session_resources(None)
         .await
         .expect("left cleanup");

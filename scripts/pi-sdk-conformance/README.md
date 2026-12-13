@@ -136,6 +136,25 @@ hashes and the actual URL/regex/IDNA/ICU/Unicode dependency sources and features
 The consumer lockfile records resolved registry checksums; a repository lockfile
 does not constrain all future library consumers.
 
+### Agent packaged examples and model proxy
+
+`run_agent_readme_examples.py` runs both Agent guides against the extracted
+`opi-agent`, `opi-ai` and `opi-telemetry` crates. Pass `--pi-install` to add
+Pi 1.6.1 proxy and Agent lifecycle comparisons. The installation directory
+contains the four frozen npm tarballs, their consumer lockfile and
+`node_modules`. The harness verifies the archive digests and installed
+package files before importing their entry points.
+
+```powershell
+$target = python scripts/opi-cargo-cache.py resolve
+python -B scripts/pi-sdk-conformance/run_agent_readme_examples.py --target-dir $target --pi-install <frozen-pi-consumer> --scratch <new-external-directory>
+```
+
+The same peer serves both clients. It holds the response open during cancel
+and withholds the Agent example's terminal event until the example prints
+its first delta. The scratch directory keeps the raw peer requests,
+structured outcomes, package checksums and Cargo metadata.
+
 ## Transport families and SDK test layers
 
 `package_slice.py --family <ws|crypto|http> --offline --scratch <new-directory>

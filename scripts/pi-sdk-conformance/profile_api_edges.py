@@ -11,6 +11,7 @@ ACCOUNTING = {
 CONSTRUCTORS = {
     "system_one::TypesafeSystemOneApi",
     "openai_decisions::OpenAiDecisionsApi",
+    "pi_decision::PiDecisionApi",
     "cloudflare_workers_ai_system_one::CloudflareWorkersAiSystemOneApi",
     "openrouter_images::OpenRouterImagesApi",
 }

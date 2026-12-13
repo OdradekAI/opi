@@ -157,7 +157,7 @@ async fn cancelling_after_consumer_drop_still_releases_the_source() {
 }
 
 #[tokio::test]
-async fn ordinary_business_terminal_waits_for_source_tail_and_settles_once() {
+async fn ordinary_business_terminal_and_result_precede_source_cleanup() {
     for consume in [false, true] {
         for (reason, legacy) in [
             (StopReason::Stop, false),
@@ -210,10 +210,11 @@ async fn ordinary_business_terminal_waits_for_source_tail_and_settles_once() {
             assert_eq!(recorder.spans().len(), 1);
             assert!(recorder.spans()[0].end_sequence.is_none());
             let outcome = if consume {
-                assert!(futures_util::poll!(call.next()).is_pending());
-                release.send(()).unwrap();
                 let terminal = bounded(call.next()).await.unwrap();
                 assert_eq!(terminal.is_ok(), reason == StopReason::Stop);
+                assert!(futures_util::poll!(call.next()).is_pending());
+                assert!(recorder.spans()[0].end_sequence.is_none());
+                release.send(()).unwrap();
                 assert!(bounded(call.next()).await.is_none());
                 assert!(bounded(call.next()).await.is_none());
                 let outcome = bounded(call.result()).await;
@@ -226,10 +227,15 @@ async fn ordinary_business_terminal_waits_for_source_tail_and_settles_once() {
                 }
                 outcome
             } else {
-                let mut result = Box::pin(call.result());
-                assert!(futures_util::poll!(&mut result).is_pending());
+                let outcome = bounded(call.result()).await;
+                assert!(matches!(
+                    dropped.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+                assert!(recorder.spans()[0].end_sequence.is_none());
                 release.send(()).unwrap();
-                bounded(result).await
+                bounded(&mut dropped).await.unwrap();
+                outcome
             };
             let actual = match &outcome {
                 Ok(message) => message,
@@ -240,7 +246,9 @@ async fn ordinary_business_terminal_waits_for_source_tail_and_settles_once() {
             assert_eq!(actual.content, expected.content);
             assert_eq!(actual.usage, expected.usage);
             assert_eq!(eof.try_recv(), Ok(()));
-            assert_eq!(dropped.try_recv(), Ok(()));
+            if consume {
+                assert_eq!(dropped.try_recv(), Ok(()));
+            }
             let spans = recorder.spans();
             assert_eq!(spans.len(), 1);
             assert!(spans[0].end_sequence.is_some());
@@ -251,6 +259,42 @@ async fn ordinary_business_terminal_waits_for_source_tail_and_settles_once() {
                 ))
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_result_after_cleanup_waits_for_source_release_and_telemetry() {
+    for started in [false, true] {
+        let GatedTail {
+            source,
+            entered,
+            release,
+            mut eof,
+            mut dropped,
+        } = gated_tail(Ok(done()), CancellationToken::new());
+        let recorder = Recorder::default();
+        let mut request = request(CancellationToken::new());
+        request.telemetry_context = Some(recorder.context());
+        let call = ordinary_call(source, request);
+        let cleanup = async move {
+            if started {
+                call.start().result_after_cleanup().await
+            } else {
+                call.result_after_cleanup().await
+            }
+        };
+        tokio::pin!(cleanup);
+        bounded(entered).await.unwrap();
+        assert!(futures_util::poll!(&mut cleanup).is_pending());
+        assert!(recorder.spans()[0].end_sequence.is_none());
+        release.send(()).unwrap();
+        assert_eq!(
+            bounded(cleanup).await.unwrap().stop_reason,
+            StopReason::Stop
+        );
+        assert_eq!(eof.try_recv(), Ok(()));
+        assert_eq!(dropped.try_recv(), Ok(()));
+        assert!(recorder.spans()[0].end_sequence.is_some());
     }
 }
 
@@ -296,7 +340,6 @@ async fn ordinary_admitted_retry_drains_only_the_successful_attempt_tail() {
         bounded(call.next()).await.unwrap().unwrap(),
         AssistantStreamEvent::TextDelta { delta, .. } if delta == "0"
     ));
-    assert!(futures_util::poll!(call.next()).is_pending());
     assert!(matches!(
         eof.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
@@ -305,7 +348,6 @@ async fn ordinary_admitted_retry_drains_only_the_successful_attempt_tail() {
         dropped.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
     ));
-    release.send(()).unwrap();
     let AssistantStreamEvent::Done { reason, message } =
         bounded(call.next()).await.unwrap().unwrap()
     else {
@@ -313,9 +355,11 @@ async fn ordinary_admitted_retry_drains_only_the_successful_attempt_tail() {
     };
     assert_eq!(reason, StopReason::Length);
     assert_eq!(message.usage.output_tokens, 23);
+    assert!(futures_util::poll!(call.next()).is_pending());
+    release.send(()).unwrap();
+    assert!(bounded(call.next()).await.is_none());
     assert_eq!(eof.try_recv(), Ok(()));
     assert_eq!(dropped.try_recv(), Ok(()));
-    assert!(call.next().await.is_none());
     assert_eq!(call.result().await, Ok(message));
     assert_eq!(setups.load(Ordering::SeqCst), 2);
 }
@@ -337,9 +381,8 @@ async fn ordinary_abort_during_terminal_tail_joins_release_without_fabricating_e
     bounded(entered)
         .await
         .expect("source reaches terminal tail");
-    let failure = bounded(call.abort()).await.unwrap_err();
-    assert!(matches!(failure.cause(), ProviderError::Cancelled));
-    assert_eq!(failure.message().stop_reason, StopReason::Aborted);
+    let message = bounded(call.abort()).await.unwrap();
+    assert_eq!(message.stop_reason, StopReason::Stop);
     assert_eq!(dropped.try_recv(), Ok(()));
     assert!(matches!(
         eof.try_recv(),
@@ -348,13 +391,13 @@ async fn ordinary_abort_during_terminal_tail_joins_release_without_fabricating_e
     assert!(release.send(()).is_err());
     assert!(!cancel.is_cancelled());
     assert!(call.next().await.is_none());
-    assert_eq!(call.result().await, Err(failure));
+    assert_eq!(call.result().await, Ok(message));
     let spans = recorder.spans();
     assert_eq!(spans.len(), 1);
     assert!(spans[0].end_sequence.is_some());
     assert_eq!(
         spans[0].attributes.get("stop"),
-        Some(&opi_telemetry::AttributeValue::String("aborted".into()))
+        Some(&opi_telemetry::AttributeValue::String("stop".into()))
     );
 }
 
@@ -374,7 +417,10 @@ async fn ordinary_cooperative_cancellation_in_tail_preserves_first_terminal() {
         .expect("source reaches terminal tail");
     cancel.cancel();
     assert_eq!(
-        bounded(call.result()).await.unwrap().stop_reason,
+        bounded(call.result_after_cleanup())
+            .await
+            .unwrap()
+            .stop_reason,
         StopReason::Stop
     );
     assert_eq!(eof.try_recv(), Ok(()));

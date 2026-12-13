@@ -1,0 +1,148 @@
+{
+  "formats": {
+    "date": {
+      "leap-century": "2000-02-29", "non-leap-century": "1900-02-29",
+      "year-zero": "0000-02-29", "last-april-day": "2024-04-30", "past-april-end": "2024-04-31",
+      "day-zero": "2024-01-00", "one-digit-month": "2024-1-01", "trailing-newline": "2024-01-01\n"
+    },
+    "date-time": {
+      "lowercase-tz": "2024-02-29t01:02:03.9z", "leap-second-offset": "2024-01-01T00:00:60+00:01",
+      "no-zone": "2024-01-01T01:02:03", "two-separators": "2024-01-01TT01:02:03Z",
+      "invalid-date": "2023-02-29T01:02:03Z", "space-separator": "2024-01-01 01:02:03Z"
+    },
+    "duration": {
+      "weeks": "P01W", "ordered-units": "P1Y2M3DT4H5M6S", "zero": "PT0S",
+      "mixed-weeks": "P1W1D", "bare-time": "PT", "decimal": "PT0.5S", "negative": "-P1D"
+    },
+    "email": {
+      "quoted-local": "\"two words\"@example.com", "ip-literal": "a@[192.0.2.1]",
+      "bare-domain": "a@local", "two-dots": "a..b@example.com", "unicode-local": "雪@example.com",
+      "bad-ip-literal": "a@[256.0.2.1]", "trailing-root": "a@example.com."
+    },
+    "hostname": {
+      "ordinary": "example.com", "ace": "xn--bcher-kva.example", "uppercase-ace": "XN--BCHER-KVA.example",
+      "raw-unicode": "bücher.example", "reserved-hyphens": "ab--c.example", "trailing-root": "example.com.",
+      "empty-label": "example..com", "invalid-ace": "xn--abc.example"
+    },
+    "idn-email": {
+      "composed": "üser@bücher.example", "decomposed": "üser@bücher.example",
+      "astral-letter-domain": "雪@𐐀.example", "trailing-domain-hyphen": "user@bücher-.example",
+      "nonletter-domain": "user@😀.example", "empty-local": "@bücher.example"
+    },
+    "idn-hostname": {
+      "normalized-dots": "Ｂücher。例え．test", "decomposed": "bücher.example", "ace": "xn--bcher-kva.example",
+      "bidi": "مثال.إختبار", "mixed-script-label": "aمثال.example", "digit-only-with-bidi": "123.مثال",
+      "leading-mark": "\u0301abc.example", "disallowed-joiner": "a\u200db.example",
+      "valid-middle-dot": "l·l.example", "invalid-middle-dot": "a·b.example", "trailing-root": "例え."
+    },
+    "ipv4": {
+      "zero": "0.0.0.0", "max": "255.255.255.255", "out-of-range": "256.0.0.1",
+      "leading-zero": "01.2.3.4", "short": "127.1", "trailing-newline": "192.0.2.1\n"
+    },
+    "ipv6": {
+      "unspecified": "::", "eight-groups": "0:1:2:3:4:5:6:FFFF", "v4-mapped": "::ffff:192.0.2.1",
+      "scoped": "fe80::1%eth0", "brackets": "[::1]", "five-digit-group": "12345::", "double-gap": "1::2::3"
+    },
+    "iri": {
+      "absolute-unicode": "https://bücher.example/雪", "ipv-future": "http://[v1.a]/x",
+      "bad-percent": "https://example.com/%z0", "relative": "../雪",
+      "space": "https://example.com/ a", "percent-encoded-space": "https://example.com/%20"
+    },
+    "iri-reference": {
+      "empty": "", "absolute-unicode": "https://example.com/雪", "relative-unicode": "../雪#章",
+      "authority": "//bücher.example", "bad-percent": "/雪%G0", "invalid-scheme": "httpx//example.com",
+      "space": "/a b", "del": "/a\u007f"
+    },
+    "json-pointer": {
+      "root": "", "empty-segment": "/", "escapes": "/a~1b~0c", "unicode": "/😀",
+      "missing-slash": "name", "invalid-escape": "/a~2b", "fragment": "#/a"
+    },
+    "json-pointer-uri-fragment": {
+      "root": "#", "escaping": "#/a~1b/%E9%9B%AA", "malformed-percent": "#/a%0",
+      "raw-unicode": "#/雪", "bare-pointer": "/a", "bad-tilde": "#/~3"
+    },
+    "regex": {
+      "empty": "", "named-backreference": "(?<part>ab)\\k<part>", "unicode-property": "^\\p{Letter}+$",
+      "lookbehind": "(?<=a)b", "invalid-range": "[z-a]", "invalid-property": "\\p{NotAProperty}",
+      "unicode-identity-escape": "\\q", "invalid-code-point": "\\u{110000}",
+      "invalid-quantifier": "a{3,2}", "duplicate-name": "(?<part>a)(?<part>b)",
+      "duplicate-name-disjunction": "(?<part>a)|(?<part>b)", "flag-group": "(?i:a)"
+    },
+    "relative-json-pointer": {
+      "zero": "0", "name": "2#", "path": "1/雪/~0~1", "leading-zero": "01#",
+      "negative": "-1#", "hash-plus-path": "2#/x", "index-adjustment": "1+2/x"
+    },
+    "time": {
+      "midnight": "00:00:00Z", "leap-second": "23:59:60Z", "east-offset-leap": "00:00:60+00:01",
+      "west-offset-leap": "23:58:60-00:01", "not-utc-leap": "23:59:60+00:01", "fraction": "00:00:00.0001z",
+      "max-offset": "01:00:00+23:59", "over-offset-hour": "01:00:00+24:00", "over-offset-minute": "01:00:00-23:60",
+      "over-hour": "24:00:00Z", "over-second": "23:59:61Z", "no-zone": "12:00:00"
+    },
+    "uri": {
+      "opaque": "mailto:a@example.com", "ipv-future": "http://[v1.a]/a", "percent": "HTTPS://example.com/%20?x=y#z",
+      "relative": "//example.com", "raw-unicode": "https://example.com/雪", "bad-percent": "https://example.com/%0",
+      "space": "https://example.com/a b"
+    },
+    "uri-reference": {
+      "empty": "", "relative": "../a?x=y#z", "authority": "//example.com", "rooted": "/a%20b",
+      "raw-unicode": "/雪", "backslash": "a\\b", "bad-percent": "/%zz", "leading-colon": ":abc"
+    },
+    "uri-template": {
+      "empty": "", "operator-list": "https://example.com/{?x,y*}", "max-prefix": "{id:9999}",
+      "too-large-prefix": "{id:10000}", "zero-prefix": "{id:0}", "malformed": "http://example.com/{id",
+      "dotted-variable": "{foo.bar}", "empty-variable": "{a,,b}"
+    },
+    "url": {
+      "absolute": "https://example.com/a", "opaque": "mailto:a@example.com", "unicode": "https://例え.example/雪",
+      "leading-tab": "\thttps://example.com/a", "max-port": "https://example.com:65535",
+      "over-port": "https://example.com:65536", "relative": "../path", "broken-literal": "http://["
+    },
+    "uuid": {
+      "nil": "00000000-0000-0000-0000-000000000000", "uppercase-max": "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+      "mixed-case": "550e8400-E29B-41d4-A716-446655440000", "bad-digit": "550e8400-e29b-41d4-a716-44665544000g",
+      "braces": "{550e8400-e29b-41d4-a716-446655440000}", "missing-dashes": "550e8400e29b41d4a716446655440000"
+    }
+  },
+  "format_options": {
+    "custom-name": {"schema": {"format": "ticket"}, "inputs": ["T-7", "bad", 3, null]},
+    "override-standard": {"schema": {"format": "date"}, "inputs": ["2024-02-29", "T-7", "bad", null]},
+    "unregistered-own-name": {"schema": {"format": "toString"}, "inputs": ["bad", null]},
+    "format-among-assertions": {
+      "schema": {"type": "string", "pattern": "^2", "format": "date", "minLength": 10},
+      "inputs": ["x", "2023-02-29", "2024-02-29", null]
+    }
+  },
+  "builders": {
+    "str": {"options": {"minLength": 1, "maxLength": 2, "pattern": "^[^0-9]+$", "title": "Label", "default": "a"}, "inputs": ["", "😀", "雪字", "雪字😀", "0", false]},
+    "num": {"options": {"exclusiveMinimum": 0, "maximum": 2, "multipleOf": 0.25, "examples": [0.25, 2]}, "inputs": [0, 0.25, 2, 2.25, "0.5", "3", "bad"]},
+    "int": {"options": {"minimum": -2, "exclusiveMaximum": 3, "multipleOf": 2}, "inputs": [-2, -3, 2, 3, 0.5, "2.9", "3.1"]},
+    "bool": {"options": {"default": true}, "inputs": [true, false, "true", "false", "other", null]},
+    "nul": {"options": {"default": null}, "inputs": [null, "null", "", false]},
+    "unknown": {"options": {"deprecated": true, "description": "Any JSON payload"}, "inputs": [{"x": [1]}, null, 3, "3"]},
+    "lit": {"options": {"description": "Literal status"}, "inputs": [2, 3, "2", "2.1", false]},
+    "one_of": {"options": {"title": "Scalar choices"}, "inputs": ["auto", 2, "2", true, "true", null, "other"]},
+    "union": {"options": {"description": "Integer or boolean"}, "inputs": [2, true, "2", "false", "other", null]},
+    "tagged-union": {"inputs": [{"kind": "text", "text": "hi"}, {"kind": "count", "count": "2.4"}, {"kind": "text", "count": 1}, {"kind": "missing"}]},
+    "nullable": {"options": {"default": null}, "inputs": [null, "2", 2, "other"]},
+    "arr": {"options": {"minItems": 1, "maxItems": 2, "uniqueItems": true}, "inputs": [[], [1], [1, "2"], [1, "1"], [1, 2, 3], "2", {}]},
+    "tuple": {"options": {"description": "Pair"}, "inputs": [["k", 2], ["k", "2"], ["k"], ["k", 2, 3], [false, "bad"], "k"]},
+    "empty-tuple": {"inputs": [[], [1], null]},
+    "empty-union": {"inputs": [null, 1, {}]},
+    "empty-one-of": {"inputs": [null, 1, {}]},
+    "map": {"options": {"title": "Counts"}, "inputs": [{}, {"a": "2", "slash/~": "bad"}, {"a": "2"}, [1], null]},
+    "obj": {
+      "options": {"title": "Tool args"},
+      "inputs": [{"count": "2", "enabled": "true", "out": null}, {"count": 1, "enabled": true, "label": null}, {"enabled": true}, {"count": 1, "enabled": true, "extra/~": 1}]
+    },
+    "obj-open": {"options": {"open": true, "description": "Optional count"}, "inputs": [{}, {"count": null}, {"count": "2", "extra": true}, {"count": "bad"}]},
+    "obj-empty": {"inputs": [{}, {"extra": 1}, []]},
+    "obj-keys": {"inputs": [{}, {"11": "3.1", "label": "ok", "2": "2", "z": "false"}, {"11": "bad", "2": "bad", "z": "bad"}]},
+    "obj-proto-key": {"inputs": [{}, {"__proto__": 2}, {"__proto__": "2"}, {"__proto__": "bad"}]},
+    "optional-wrapper": {"inputs": [{}, {"field": null}, {"field": "2"}, {"field": "bad"}]},
+    "recursive": {"inputs": [{"name": "root", "children": []}, {"name": "root", "children": [{"name": "leaf", "children": []}]}, {"name": "root", "children": [{"name": false, "children": []}]}, {"name": "root", "children": {"name": "leaf", "children": []}}]},
+    "recursive-resources": {"inputs": [{"chain": {"value": "1", "next": {"value": "2", "next": null}}, "tree": {"name": "a", "children": []}}, {"chain": {"value": 1, "next": {"value": "bad", "next": null}}}]},
+    "bytes": {"options": {"minLength": 1, "maxLength": 2}, "json_declaration": {"type": "bytes", "minLength": 1, "maxLength": 2}, "inputs": ["AQI=", [1, 2], {"0": 1}, null]},
+    "bigint": {"options": {"description": "Host integer"}, "json_declaration": {"type": "bigint", "description": "Host integer"}, "inputs": [3, "3", null]},
+    "unsafe": {"json_declaration": {"type": "integer", "minimum": 1}, "inputs": [1, "2", 0, "bad"]}
+  }
+}

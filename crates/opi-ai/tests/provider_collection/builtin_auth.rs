@@ -189,6 +189,7 @@ async fn builtin_openai_oauth_excludes_decisions_without_falling_back_to_env_key
         client_id: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
         scopes: None,
     };
     let mut models = Models::new();
@@ -290,6 +291,7 @@ async fn builtin_oauth_flow_replacement_changes_future_calls_only() {
         client_id: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
         scopes: None,
     };
     let mut models = Models::new();

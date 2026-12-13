@@ -434,9 +434,9 @@ fn inline_tools_stay_off_without_the_compat_flags() {
         opi_ai::transcript::normalize_context(inline_tools_context_39()).expect("valid");
     let body = body_39(&provider, &request);
 
-    assert!(
-        body.get("betas").is_none(),
-        "no inline-tools beta without the compat flags"
+    assert_eq!(
+        body["betas"],
+        serde_json::json!(["fine-grained-tool-streaming-2025-05-14"])
     );
     let tools = body["tools"].as_array().expect("collapsed current list");
     assert_eq!(
@@ -486,6 +486,7 @@ fn error_tool_result_images_follow_all_results_in_one_user_message() {
                         id: "call_1".into(),
                         name: "probe".into(),
                         arguments: "{}".into(),
+                        namespace: None,
                         arguments_error: None,
                         signature: None,
                     },
@@ -495,6 +496,7 @@ fn error_tool_result_images_follow_all_results_in_one_user_message() {
                         id: "call_2".into(),
                         name: "broken".into(),
                         arguments: "{}".into(),
+                        namespace: None,
                         arguments_error: None,
                         signature: None,
                     },
@@ -580,11 +582,7 @@ fn error_tool_result_images_follow_all_results_in_one_user_message() {
     assert_eq!(blocks[1]["tool_use_id"], "call_2");
     assert_eq!(blocks[1]["is_error"], true);
     assert_eq!(
-        blocks[1]["content"],
-        serde_json::json!([
-            {"type": "text", "text": "boom "},
-            {"type": "text", "text": "(image attached after the tool results)"}
-        ]),
+        blocks[1]["content"], "boom \n(image attached after the tool results)",
         "error text is preserved and images become a placeholder"
     );
     assert_eq!(blocks[2]["type"], "text");
@@ -619,6 +617,7 @@ fn consecutive_success_tool_results_group_into_one_user_message() {
                         id: "call_1".into(),
                         name: "probe".into(),
                         arguments: "{}".into(),
+                        namespace: None,
                         arguments_error: None,
                         signature: None,
                     },
@@ -628,6 +627,7 @@ fn consecutive_success_tool_results_group_into_one_user_message() {
                         id: "call_2".into(),
                         name: "probe".into(),
                         arguments: "{}".into(),
+                        namespace: None,
                         arguments_error: None,
                         signature: None,
                     },
@@ -801,7 +801,7 @@ async fn simple_numeric_claude_adds_thinking_before_model_and_context_caps() {
         if matches!(mode, Mode::Adaptive) {
             assert_eq!(body["thinking"]["type"], "adaptive");
         } else if matches!(mode, Mode::Disabled) {
-            assert!(body.get("thinking").is_none());
+            assert_eq!(body["thinking"], serde_json::json!({"type":"disabled"}));
         } else {
             assert_eq!(body["thinking"]["type"], "enabled");
         }
@@ -1413,7 +1413,7 @@ async fn oauth_key_projects_identity_inline_tools_and_capture_reload_replay() {
         Some("Bearer sk-ant-oat-fixture-only")
     );
     assert!(!sent[0].headers.contains_key("x-api-key"));
-    assert_eq!(sent[0].headers["user-agent"], "claude-cli/2.1.280");
+    assert_eq!(sent[0].headers["user-agent"], "claude-cli/2.1.322");
     assert_eq!(sent[0].headers["x-app"], "cli");
     for (index, sent) in sent.iter().enumerate() {
         let body: serde_json::Value = serde_json::from_slice(&sent.body).unwrap();
@@ -1564,7 +1564,7 @@ mod federation_fixtures {
     }
 
     #[tokio::test]
-    async fn federation_session_affinity_reaches_generation_only_with_disabled_cache() {
+    async fn federation_disabled_cache_omits_generated_affinity_on_both_requests() {
         let server = MockServer::start().await;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("identity.jwt");
@@ -1590,7 +1590,6 @@ mod federation_fixtures {
         Mock::given(method("POST"))
             .and(path("/v1/messages"))
             .and(header("authorization", "Bearer federated-access"))
-            .and(header("x-session-affinity", "federated-session"))
             .respond_with(success())
             .expect(1)
             .mount(&server)
@@ -1604,11 +1603,11 @@ mod federation_fixtures {
         assert_eq!(outcome.usage.output_tokens, 1);
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 2);
-        let token = requests
-            .iter()
-            .find(|request| request.url.path() == "/v1/oauth/token")
-            .unwrap();
-        assert!(!token.headers.contains_key("x-session-affinity"));
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.headers.contains_key("x-session-affinity"))
+        );
         server.verify().await;
     }
 
@@ -2390,7 +2389,7 @@ mod anthropic_cache_source_compat {
     }
 
     #[tokio::test]
-    async fn generic_long_opt_out_and_source_long_false_preserve_ephemeral_history_markers() {
+    async fn generic_long_opt_out_and_source_long_false_keep_the_latest_input_breakpoint() {
         for (long_cache, generic_long) in [(true, false), (false, true)] {
             let record = source(Some(false), Some(long_cache));
             let mut assistant = opi_ai::test_support::base_assistant();
@@ -2412,11 +2411,17 @@ mod anthropic_cache_source_compat {
             let body: Value = sent.body_json().unwrap();
             assert_eq!(body["messages"][1]["role"], "assistant");
             assert_eq!(body["messages"][1]["content"][0]["text"], "prior response");
-            for content in [
-                &body["system"][0],
-                &body["messages"][1]["content"][0],
-                &body["messages"][2]["content"][0],
-            ] {
+            assert!(
+                body["messages"][0]["content"][0]
+                    .get("cache_control")
+                    .is_none()
+            );
+            assert!(
+                body["messages"][1]["content"][0]
+                    .get("cache_control")
+                    .is_none()
+            );
+            for content in [&body["system"][0], &body["messages"][2]["content"][0]] {
                 assert_eq!(content["cache_control"], json!({"type":"ephemeral"}));
             }
         }
@@ -2495,6 +2500,7 @@ mod server_fallback_source_compat {
 
     struct Capture {
         body: Value,
+        beta: Option<String>,
         events: Vec<AssistantStreamEvent>,
         raw: Vec<Value>,
         outcome: Result<AssistantMessage, opi_ai::CallFailure>,
@@ -2597,6 +2603,10 @@ mod server_fallback_source_compat {
         let raw = raw.lock().unwrap().clone();
         Capture {
             body: sent[0].body_json().unwrap(),
+            beta: sent[0]
+                .headers
+                .get("anthropic-beta")
+                .map(|value| value.to_str().unwrap().to_owned()),
             events,
             raw,
             outcome,
@@ -2652,18 +2662,19 @@ mod server_fallback_source_compat {
             compat(&mut model).supports_mid_convo_effort = false;
             let captured = invoke(model, None, vec![]).await;
             captured.outcome.unwrap();
+            assert!(captured.body.get("betas").is_none());
             if count.is_some_and(|count| count > 0) {
                 let expected: Vec<_> = (0..count.unwrap())
                     .map(|index| json!({"model":format!("target-{index}")}))
                     .collect();
                 assert_eq!(captured.body["fallbacks"], json!(expected));
                 assert_eq!(
-                    captured.body["betas"],
-                    json!(["server-side-fallback-2026-07-01"])
+                    captured.beta.as_deref(),
+                    Some("server-side-fallback-2026-07-01")
                 );
             } else {
                 assert!(captured.body.get("fallbacks").is_none());
-                assert!(captured.body.get("betas").is_none());
+                assert!(captured.beta.is_none());
             }
         }
     }
@@ -3002,6 +3013,7 @@ mod managed_effort_source_compat {
 
     struct Capture {
         body: Value,
+        beta: Option<String>,
         events: Vec<AssistantStreamEvent>,
         outcome: Result<AssistantMessage, opi_ai::CallFailure>,
     }
@@ -3101,6 +3113,10 @@ mod managed_effort_source_compat {
                 .first()
                 .map(|sent| sent.body_json().unwrap())
                 .unwrap_or(Value::Null),
+            beta: sent
+                .first()
+                .and_then(|sent| sent.headers.get("anthropic-beta"))
+                .map(|value| value.to_str().unwrap().to_owned()),
             events,
             outcome,
         }
@@ -3132,19 +3148,20 @@ mod managed_effort_source_compat {
             json!({"type":"adaptive", "display":"summarized",
             "block_binding":{"prefix_mismatch_behavior":"drop_block"}})
         );
-        assert_eq!(captured.body["output_config"], json!({"effort":"high"}));
+        assert_eq!(captured.body["output_config"], json!({"effort":"low"}));
         let messages = captured.body["messages"].as_array().unwrap();
         assert_eq!(
             messages.last().unwrap(),
             &json!({"role":"system", "content":[],
             "output_config":{"effort":effort}})
         );
-        let betas = captured.body["betas"].as_array().unwrap();
+        assert!(captured.body.get("betas").is_none());
+        let betas = captured.beta.as_deref().unwrap();
         for beta in [
             "mid-conversation-output-config-2026-07-01",
             "thinking-binding-controls-2026-08-01",
         ] {
-            assert_eq!(betas.iter().filter(|value| *value == beta).count(), 1);
+            assert_eq!(betas.split(',').filter(|value| *value == beta).count(), 1);
         }
         let mut starts = 0;
         let mut terminals = 0;
@@ -3279,7 +3296,8 @@ mod managed_effort_source_compat {
                         body.get("temperature").is_some(),
                         !flagged && enabled != Some(true)
                     );
-                    assert_eq!(body.get("betas").is_some(), flagged);
+                    assert!(body.get("betas").is_none());
+                    assert_eq!(captured.beta.is_some(), flagged);
                     let markers = body["messages"]
                         .as_array()
                         .unwrap()
@@ -3361,6 +3379,7 @@ mod managed_effort_source_compat {
         let mut options = AnthropicMessagesOptions::default();
         options.thinking_enabled = Some(false);
         let mut input = request();
+        input.session_id = None;
         input.temperature = Some(0.25);
         assert!(input.thinking.enabled);
         let body = provider_39(&model, options)
@@ -3371,7 +3390,7 @@ mod managed_effort_source_compat {
             json!({"type":"adaptive","display":"summarized",
             "block_binding":{"prefix_mismatch_behavior":"drop_block"}})
         );
-        assert_eq!(body["output_config"], json!({"effort":"high"}));
+        assert_eq!(body["output_config"], json!({"effort":"low"}));
         assert_eq!(
             body["messages"].as_array().unwrap().last().unwrap(),
             &json!({"role":"system","content":[],"output_config":{"effort":"high"}})
@@ -3503,6 +3522,7 @@ mod managed_effort_source_compat {
                 id: "tool-turn".into(),
                 name: "initial_tool".into(),
                 arguments: "{\"x\":\"fixture\"}".into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },
@@ -3650,12 +3670,12 @@ mod managed_effort_source_compat {
         assert_eq!(messages[3]["role"], "assistant");
         assert_eq!(messages[4]["output_config"]["effort"], "low");
         assert_eq!(
-            captured.body["betas"],
-            json!([
-                "mid-conversation-output-config-2026-07-01",
-                "thinking-binding-controls-2026-08-01",
+            captured.beta.as_deref(),
+            Some(concat!(
+                "mid-conversation-output-config-2026-07-01,",
+                "thinking-binding-controls-2026-08-01,",
                 "inline-tools-2026-09-15"
-            ])
+            ))
         );
     }
 }
@@ -3870,7 +3890,7 @@ mod anthropic_affinity_source_compat {
     }
 
     #[tokio::test]
-    async fn full_nonempty_session_affinity_is_independent_of_retention() {
+    async fn generated_session_affinity_uses_full_id_and_honors_disabled_cache() {
         let session = "source-session-full-".repeat(8);
         for router in [false, true] {
             for retention in [
@@ -3884,10 +3904,11 @@ mod anthropic_affinity_source_compat {
                 fixture.request.session_id = Some(session.clone());
                 fixture.request.cache_retention = retention;
                 let sent = fixture.capture().await;
+                let enabled = retention != CacheRetention::Disabled;
                 assert_affinity(
                     &sent,
-                    (!router).then_some(session.as_str()),
-                    router.then_some(session.as_str()),
+                    (enabled && !router).then_some(session.as_str()),
+                    (enabled && router).then_some(session.as_str()),
                 );
             }
         }
@@ -3912,6 +3933,7 @@ mod anthropic_affinity_source_compat {
     async fn lawful_openrouter_header_overrides_and_tombstones_win_before_transform() {
         for mode in [
             "generated",
+            "configured",
             "model",
             "caller",
             "remove",
@@ -3920,7 +3942,11 @@ mod anthropic_affinity_source_compat {
         ] {
             let mut fixture = Fixture::new();
             fixture.source("fireworks", Some(true), true);
-            fixture.request.cache_retention = CacheRetention::Disabled;
+            fixture.request.cache_retention = if mode == "generated" {
+                CacheRetention::Short
+            } else {
+                CacheRetention::Disabled
+            };
             fixture.configured = vec![("X-Session-Id".into(), "configured-value".into())];
             let model = matches!(mode, "model" | "caller" | "transform");
             if model {
@@ -3939,6 +3965,7 @@ mod anthropic_affinity_source_compat {
                 "model" | "transform" => Some("model-value"),
                 "caller" | "remove-then-caller" => Some("caller-value"),
                 "remove" => None,
+                "configured" => Some("configured-value"),
                 _ => Some("session-complete-id"),
             };
             let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));

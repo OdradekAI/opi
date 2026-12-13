@@ -10,9 +10,9 @@
 //! - interactive commands and product defaults;
 //! - extension-state restore/persist and session resume/fork/branch.
 //!
-//! [`opi_agent::Agent`] owns the generic turn loop and complete next-turn state;
-//! [`opi_agent::harness::SessionFacade`] owns the product-neutral ordered
-//! session seam. `CodingHarness` composes those mechanisms with product policy.
+//! [`opi_agent::Agent`] owns the generic turn loop and complete next-turn state.
+//! `CodingHarness` coordinates session storage and compaction through
+//! `SessionCoordinator`.
 //!
 //! Boundary contract: product/CLI/package policy must not move into `opi-agent`.
 //! This is pinned by `coding_harness_wrapper_keeps_product_policy_out_of_opi_agent`,
@@ -20,10 +20,15 @@
 //! `coding_harness_composes_generic_opi_agent_seams`. Existing CLI/RPC/JSON/
 //! interactive behavior continues to run through this wrapper unchanged.
 
+#[cfg(test)]
+mod classifier_replay;
+#[cfg(test)]
+mod image_replay;
+
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use opi_agent::agent::ArmedAgentRun;
 use opi_agent::diagnostic::code::{
@@ -33,12 +38,12 @@ use opi_agent::diagnostic::code::{
 use opi_agent::diagnostic::{
     Diagnostic, DiagnosticPayload, RedactionMode, SOURCE_SESSION, Severity,
 };
-use opi_agent::event::AgentEvent;
-use opi_agent::extension::ExtensionRegistry;
+use opi_agent::event::{AgentEvent, AgentSubscription};
+use opi_agent::extension::{ExtensionRegistry, SessionShutdownEvent, SessionShutdownReason};
 use opi_agent::hooks::{
     AfterToolCallContext, AfterToolCallResult, AgentHooks, BeforeToolCallContext,
     BeforeToolCallResult, InitialTurnContext, PreparationCommit, PreparationEvidence,
-    PrepareNextTurnContext, ShouldStopAfterTurnContext,
+    PrepareNextTurnContext,
 };
 use opi_agent::loop_types::{AgentError, AgentLoopConfig, NextTurnState};
 use opi_agent::message::AgentMessage;
@@ -47,7 +52,11 @@ use opi_agent::session_context::reconstruct_context;
 use opi_agent::session_event::{SessionDiagnosticCounts, ThinkingLevel};
 use opi_agent::tool::Tool;
 use opi_agent::{Agent, DiagnosticSink, RecordingSink};
+use opi_ai::ModelsError;
 use opi_ai::api::contract::{DeferredCancelCall, DeferredFetchCall};
+use opi_ai::classifier::{
+    ClassifierCall, ClassifierContext, ClassifierModelRecord, ClassifierResult,
+};
 use opi_ai::message::{AssistantMessage, Message};
 use opi_ai::types::deferred::DeferredHandle;
 
@@ -62,7 +71,9 @@ use crate::config::{
     ExecutionConfig, ExecutionRunMode, ExecutionStrategy, OpiConfig, PermissionDecision,
 };
 use crate::context_files;
-use crate::credential_store::KeychainCredentialStore;
+use crate::credential_store::{
+    CredentialWriteScope, KeychainCredentialStore, SessionCredentialWrites,
+};
 use crate::diagnostic_bridge::{
     diagnostic_for_package_discovery_error, diagnostic_for_resource_discovery_error,
     diagnostic_for_resource_layer_message, diagnostic_from_execution_failure,
@@ -77,6 +88,7 @@ use crate::execution::runtime::{ExecutionPlan, execution_plan};
 use crate::execution::{
     Eligibility, EnabledIdentity, ExecutionFailure, ExecutionRuntime, IdentitySource,
 };
+use crate::github_copilot::{ModelAvailability as CopilotAvailability, PROVIDER_ID as COPILOT};
 use crate::oauth::{OAuthEndpointConfig, OAuthProviderRegistry};
 use crate::package_activation::{
     ActivatedContribution, ActivationError, PackageActivationStore, host_opi_version,
@@ -692,6 +704,13 @@ pub struct CodingHarness {
     /// to the Agent's dispatch path; the active provider is a real dispatchable
     /// route in it (no metadata proxy).
     model_registry: Arc<opi_ai::Models>,
+    openrouter_images: Option<crate::provider_factory::OpenRouterImages>,
+    startup_public_catalog: Option<(
+        crate::remote_catalog::StartupPublicCatalog,
+        crate::remote_catalog::PublicCatalogEndpoint,
+    )>,
+    openrouter_catalog: Option<crate::remote_catalog::OpenRouterSessionCatalog>,
+    credential_writes: Option<SessionCredentialWrites>,
     /// The dispatchable provider ids in [`Self::model_registry`]:
     /// the active route plus every extra route registered with an auth resolver.
     /// Lookup-only extension providers are excluded. Used by read-side legacy
@@ -700,6 +719,9 @@ pub struct CodingHarness {
     dispatchable_provider_ids: Vec<String>,
     extension_registry: Option<ExtensionRegistry>,
     session: Option<SessionCoordinator>,
+    /// RPC can still read the current session scope after a forced abort drops
+    /// the harness in the run task.
+    tracked_shutdown_session: Option<Arc<Mutex<Option<ShutdownSession>>>>,
     compaction_requests: mpsc::UnboundedReceiver<crate::compaction::BridgeRequest>,
     manual_compaction_reason:
         Arc<std::sync::Mutex<Option<opi_agent::session_event::CompactionReason>>>,
@@ -755,6 +777,54 @@ pub struct CodingHarness {
     /// creation and resume always use [`crate::session_cli::session_dir`].
     #[cfg(test)]
     session_dir_override: Option<PathBuf>,
+}
+
+struct ShutdownSession {
+    id: String,
+    file: PathBuf,
+}
+
+pub(crate) struct SessionShutdown {
+    session: Option<ShutdownSession>,
+    extensions: Option<ExtensionRegistry>,
+    models: Arc<opi_ai::Models>,
+    credential_writes: Option<CredentialWriteScope>,
+}
+
+impl SessionShutdown {
+    pub(crate) async fn finish(
+        self,
+        reason: SessionShutdownReason,
+        target_session_file: Option<PathBuf>,
+    ) -> Result<(), opi_ai::codex_resources::CleanupError> {
+        let event = SessionShutdownEvent::new(
+            reason,
+            self.session.map(|session| (session.id, session.file)),
+            target_session_file,
+        );
+        if let Some(extensions) = self.extensions {
+            let failures = extensions.dispatch_session_shutdown(&event).await;
+            if failures != 0 {
+                tracing::warn!(?reason, failures, "session_shutdown extension hooks failed");
+            }
+        }
+        let cleanup = match event.session_id.as_deref() {
+            Some(id) => self
+                .models
+                .cleanup_session_resources(Some(id))
+                .await
+                .map(drop),
+            None => Ok(()),
+        };
+        // Take the current runtime's write snapshot after hooks and release.
+        // A started rotation may already have spent its old refresh token.
+        if reason == SessionShutdownReason::Quit
+            && let Some(writes) = self.credential_writes
+        {
+            writes.settle().await;
+        }
+        cleanup
+    }
 }
 
 /// Typed read-side failure when a recorded route cannot be normalized against
@@ -1783,6 +1853,10 @@ impl CodingHarness {
         // one dispatchable route for a bare model.
         let dispatchable_provider_ids: Vec<String> =
             routes.iter().map(|(p, _)| p.id().to_owned()).collect();
+        let credential_writes = build_options
+            .credential_store
+            .as_deref()
+            .map(SessionCredentialWrites::new);
         let routes = routes
             .into_iter()
             .map(|(provider, resolver)| {
@@ -1793,10 +1867,14 @@ impl CodingHarness {
                     }) as Box<dyn Provider>,
                     None => provider,
                 };
+                let resolver = match &credential_writes {
+                    Some(writes) => writes.wrap(resolver),
+                    None => resolver,
+                };
                 (provider, resolver)
             })
             .collect();
-        let dispatch_collection = crate::provider_factory::build_harness_collection(
+        let mut collection = crate::provider_factory::build_harness_collection_with_catalog(
             routes,
             extension_providers,
             overrides,
@@ -1805,7 +1883,41 @@ impl CodingHarness {
                 .credential_store
                 .as_ref()
                 .map(|store| store.clone() as Arc<dyn opi_ai::CredentialStore>),
+            build_options
+                .credential_store
+                .as_ref()
+                .map(|_| resolved_global_dir.as_path()),
         );
+        if let Some(store) = &build_options.credential_store {
+            crate::provider_factory::register_product_classifiers(
+                &mut collection,
+                &config,
+                &resolved_global_dir,
+                store.clone(),
+                dispatchable_provider_ids.iter().any(|id| id == "radius"),
+            );
+        }
+        let openrouter_images = build_options.credential_store.as_ref().and_then(|store| {
+            if !dispatchable_provider_ids
+                .iter()
+                .any(|id| id == crate::provider_factory::OPENROUTER)
+            {
+                return None;
+            }
+            match crate::provider_factory::OpenRouterImages::register(
+                &mut collection,
+                &config,
+                &resolved_global_dir,
+                store.clone(),
+            ) {
+                Ok(images) => Some(images),
+                Err(error) => {
+                    tracing::warn!(%error, "could not register OpenRouter image routes");
+                    None
+                }
+            }
+        });
+        let dispatch_collection = Arc::new(collection);
 
         let (thinking, max_tokens) = initial_thinking_request_config(
             &dispatch_collection,
@@ -1853,24 +1965,27 @@ impl CodingHarness {
             registrations,
             Some(authorizer),
             model_for_capability_lookup.clone(),
-            Some(system_prompt.clone()),
+            None,
             inference,
             agent_config,
             hooks,
         )
         .expect("startup model selection must resolve to a dispatchable route");
-        if let Some(registry) = extension_event_registry {
+        if let Some(registry) = extension_event_registry.filter(|registry| !registry.is_empty()) {
             agent.subscribe(Box::new(move |event| registry.dispatch_event(event)));
         }
 
-        let initial_len = initial_messages.len();
-        if !initial_messages.is_empty() {
+        let initial_len = if initial_messages.is_empty() {
+            agent.state_snapshot().context.len()
+        } else {
+            let len = initial_messages.len();
             let mut initial_state = agent.state_snapshot();
             initial_state.context = initial_messages;
             agent
                 .replace_state(initial_state)
                 .expect("initial context replace must keep the resolved route");
-        }
+            len
+        };
 
         let cwd = if let Some(ref info) = resume {
             // When resuming, use the workspace cwd from the session header so
@@ -1931,12 +2046,13 @@ impl CodingHarness {
             #[cfg(not(test))]
             let session_dir = crate::session_cli::session_dir();
             (
-                SessionCoordinator::new(
+                SessionCoordinator::new_with_context_prefix(
                     &session_dir,
                     &cwd,
                     compaction_config,
                     model.clone(),
                     initial_runtime_input.binding.clone(),
+                    initial_len,
                 )
                 .ok(),
                 None,
@@ -1993,9 +2109,14 @@ impl CodingHarness {
             system_prompt,
             resources,
             model_registry: dispatch_collection,
+            openrouter_images,
+            startup_public_catalog: None,
+            openrouter_catalog: None,
+            credential_writes,
             dispatchable_provider_ids,
             extension_registry: active_extension_registry,
             session,
+            tracked_shutdown_session: None,
             compaction_requests,
             manual_compaction_reason,
             session_resume_error,
@@ -2063,6 +2184,97 @@ impl CodingHarness {
             .collect()
     }
 
+    /// Give the terminal mode its optional once-per-startup public refresh.
+    #[doc(hidden)]
+    pub fn set_startup_public_catalog(
+        &mut self,
+        refresh: Option<(
+            crate::remote_catalog::StartupPublicCatalog,
+            crate::remote_catalog::PublicCatalogEndpoint,
+        )>,
+    ) {
+        self.openrouter_catalog = refresh
+            .as_ref()
+            .and_then(|(plan, _)| plan.openrouter.clone());
+        if let Some(catalog) = &self.openrouter_catalog {
+            let _: Result<(), std::convert::Infallible> =
+                catalog.track_selection(&self.agent.model_spec(), || Ok(()));
+        }
+        self.startup_public_catalog = refresh;
+    }
+
+    pub(crate) fn take_startup_public_catalog(
+        &mut self,
+        cancel: tokio_util::sync::CancellationToken,
+        auth_updates: Option<tokio::sync::mpsc::Receiver<()>>,
+    ) -> futures_util::future::BoxFuture<'static, ()> {
+        let plan = self
+            .startup_public_catalog
+            .take()
+            .map(|(refresh, endpoint)| {
+                let overrides =
+                    self.extension_registry
+                        .as_ref()
+                        .map_or_else(Vec::new, |registry| {
+                            registry
+                                .collect_model_overrides()
+                                .into_iter()
+                                .filter(|(provider, model)| {
+                                    self.model_registry
+                                        .registry()
+                                        .get_provider(provider)
+                                        .is_some_and(|route| route.models().contains(model))
+                                })
+                                .collect()
+                        });
+                (refresh, endpoint, self.model_registry.clone(), overrides)
+            });
+        Box::pin(async move {
+            if let Some((refresh, endpoint, models, overrides)) = plan {
+                let openrouter = refresh.openrouter();
+                let account_catalog = async {
+                    let Some(openrouter) = &openrouter else {
+                        return;
+                    };
+                    openrouter
+                        .refresh(endpoint, &models, &overrides, cancel.clone())
+                        .await;
+                    if let Some(mut updates) = auth_updates {
+                        while updates.recv().await.is_some() {
+                            openrouter
+                                .refresh(endpoint, &models, &overrides, cancel.clone())
+                                .await;
+                        }
+                    }
+                };
+                tokio::join!(
+                    refresh.refresh(endpoint, models.clone(), overrides.clone(), cancel.clone()),
+                    account_catalog
+                );
+            }
+        })
+    }
+
+    /// The terminal picker reads the current Copilot account when it opens.
+    pub(crate) async fn available_model_picker_items(
+        &self,
+    ) -> Result<Vec<opi_tui::SelectItem>, String> {
+        let mut items = self.model_picker_items();
+        if self.agent.provider_id() == COPILOT
+            && let Some(store) = self.credential_store.as_deref()
+        {
+            let availability = CopilotAvailability::read(store)
+                .await
+                .map_err(|_| "could not read the saved GitHub Copilot account".to_owned())?;
+            items.retain(|item| {
+                item.id
+                    .split_once(':')
+                    .is_some_and(|(_, id)| availability.allows(id))
+            });
+        }
+        Ok(items)
+    }
+
     /// Change the model used by subsequent prompts.
     /// Reject incompatible request settings before changing the active model.
     pub fn set_model(&mut self, model: String) -> Result<(), String> {
@@ -2078,9 +2290,15 @@ impl CodingHarness {
             .ok_or_else(|| format!("invalid provider:model selection '{spec}'"))?;
         let mut candidate = self.agent.state_snapshot();
         candidate.model_selection = selection;
-        self.agent
-            .replace_state(candidate)
-            .map_err(|error| error.to_string())
+        let select = || {
+            self.agent
+                .replace_state(candidate)
+                .map_err(|error| error.to_string())
+        };
+        match &self.openrouter_catalog {
+            Some(catalog) => catalog.track_selection(&spec, select),
+            None => select(),
+        }
     }
 
     fn replace_agent_context(&mut self, context: Vec<AgentMessage>) -> Result<(), String> {
@@ -2160,6 +2378,33 @@ impl CodingHarness {
         // bare-source fact, and an unknown, ambiguous, or lookup-only
         // selection fails BEFORE anything is persisted.
         let canonical = self.try_configure_model(&model)?;
+        self.persist_model_selection(&model, canonical)
+    }
+
+    /// Product switches use the live Copilot picker list before recording a
+    /// model change. An already-open picker may predate a login or logout.
+    pub(crate) async fn select_available_model(&mut self, model: String) -> Result<String, String> {
+        let canonical = self.try_configure_model(&model)?;
+        if let Some((COPILOT, id)) = canonical.split_once(':')
+            && let Some(store) = self.credential_store.as_deref()
+        {
+            let availability = CopilotAvailability::read(store)
+                .await
+                .map_err(|_| "could not read the saved GitHub Copilot account".to_owned())?;
+            if !availability.allows(id) {
+                return Err(format!(
+                    "model '{canonical}' is unavailable for the current GitHub Copilot account"
+                ));
+            }
+        }
+        self.persist_model_selection(&model, canonical)
+    }
+
+    fn persist_model_selection(
+        &mut self,
+        model: &str,
+        canonical: String,
+    ) -> Result<String, String> {
         let input_source = if model.contains(':') {
             ModelInputSource::Canonical
         } else {
@@ -3800,6 +4045,114 @@ impl CodingHarness {
         self.agent.model_spec()
     }
 
+    /// Look up a classifier by its provider and bare model ID. This inspects
+    /// the session's catalog without authenticating or applying picker filters.
+    pub fn classifier_model(
+        &self,
+        provider: &str,
+        id: &str,
+    ) -> Result<ClassifierModelRecord, ModelsError> {
+        self.model_registry.classifier_model(provider, id)
+    }
+
+    /// List configured classifiers, optionally for a single provider.
+    /// Copilot uses the current account's classifier list. A saved account
+    /// without a list exposes the local catalog and an explicit empty list
+    /// hides every entry. Listing performs no network or credential refresh.
+    pub async fn available_classifiers(
+        &self,
+        provider: Option<&str>,
+    ) -> Result<Vec<ClassifierModelRecord>, ModelsError> {
+        let mut models = self
+            .model_registry
+            .get_available_classifiers(provider)
+            .await?;
+        if models.iter().any(|model| model.provider_id == COPILOT) {
+            let availability = match self.credential_store.as_deref() {
+                Some(store) => {
+                    CopilotAvailability::read_classifiers(store)
+                        .await
+                        .map_err(|error| ModelsError::AuthResolution {
+                            provider: COPILOT.into(),
+                            error: Box::new(crate::credential_store::store_err_to_provider(error)),
+                        })?
+                }
+                None => CopilotAvailability::Unavailable,
+            };
+            models.retain(|model| model.provider_id != COPILOT || availability.allows(&model.id));
+        }
+        Ok(models)
+    }
+
+    /// Classify with a known model and the current provider credentials.
+    ///
+    /// Selection errors are returned before authentication. A model hidden by
+    /// the account's picker list can still be named explicitly. Provider
+    /// failures and cancellation are reported in the awaited classifier result.
+    /// Use the call's token to cancel and its callbacks to observe the payload
+    /// and each response head before the result. Classification leaves the
+    /// active chat model and history intact and emits no chat events.
+    pub async fn classify(
+        &self,
+        provider: &str,
+        id: &str,
+        context: ClassifierContext,
+        call: ClassifierCall,
+    ) -> Result<ClassifierResult, ModelsError> {
+        let model = self.classifier_model(provider, id)?;
+        Ok(self.model_registry.classify(model, context, call).await)
+    }
+
+    /// Look up an image model by provider and bare ID. A cached OpenRouter
+    /// catalog is selected for the locally configured endpoint and current key.
+    /// Built-in image models can also be looked up without credentials.
+    pub async fn image_model(
+        &self,
+        provider: &str,
+        id: &str,
+    ) -> Result<opi_ai::images::ImageModelRecord, ModelsError> {
+        if provider == crate::provider_factory::OPENROUTER
+            && let Some(images) = &self.openrouter_images
+        {
+            return images.find(&self.model_registry, id).await;
+        }
+        self.model_registry.image_model(provider, id)
+    }
+
+    /// List image models with locally configured credentials, optionally for a
+    /// single provider. Account chat restrictions do not filter OpenRouter
+    /// image models. This does not make network requests.
+    pub async fn available_images(
+        &self,
+        provider: Option<&str>,
+    ) -> Result<Vec<opi_ai::images::ImageModelRecord>, ModelsError> {
+        match &self.openrouter_images {
+            Some(images) if provider.is_none_or(|id| id == crate::provider_factory::OPENROUTER) => {
+                images.available(&self.model_registry).await
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// Generate images with the current product credentials and the adapter's
+    /// default retry policy. Selection errors are returned before dispatch.
+    /// The call's token cancels the request and provider failures are reported
+    /// in the returned result. This operation emits no chat events and does not
+    /// change the chat selection or history.
+    pub async fn generate_images(
+        &self,
+        provider: &str,
+        id: &str,
+        context: opi_ai::images::ImagesContext,
+        call: opi_ai::images::ImagesCall,
+    ) -> Result<opi_ai::images::ImagesResult, ModelsError> {
+        let model = self.image_model(provider, id).await?;
+        Ok(self
+            .model_registry
+            .generate_images(model, context, call)
+            .await)
+    }
+
     /// Submit one explicit OpenAI Responses background generation.
     ///
     /// The request is dispatched through the same [`opi_ai::Models`] owner and
@@ -3827,7 +4180,7 @@ impl CodingHarness {
         handle: &DeferredHandle,
         call: DeferredFetchCall,
     ) -> Result<AssistantMessage, AgentError> {
-        let message = match self.model_registry.fetch_deferred_ready(handle, call).await {
+        let message = match self.model_registry.fetch_deferred(handle, call).await {
             Ok(message) => message,
             Err(failure) => {
                 let cause = failure.cause().clone();
@@ -3896,9 +4249,26 @@ impl CodingHarness {
         self.agent.follow_up(message);
     }
 
-    /// Register an event subscriber.
-    pub fn subscribe(&mut self, callback: Box<dyn Fn(&AgentEvent) + Send + Sync>) {
-        self.agent.subscribe(callback);
+    /// Register a listener for all public Agent events.
+    pub fn subscribe(
+        &mut self,
+        callback: Box<dyn Fn(&AgentEvent) + Send + Sync>,
+    ) -> AgentSubscription {
+        self.agent.subscribe(callback)
+    }
+
+    pub(crate) fn subscribe_tool_previews(
+        &mut self,
+        callback: impl Fn(opi_agent::event::AgentEventView<'_>) + Send + Sync + 'static,
+    ) -> AgentSubscription {
+        self.agent.subscribe_tool_previews(callback)
+    }
+
+    pub(crate) fn subscribe_without_tool_deltas(
+        &mut self,
+        callback: Box<dyn Fn(&AgentEvent) + Send + Sync>,
+    ) -> AgentSubscription {
+        self.agent.subscribe_without_tool_deltas(callback)
     }
 
     /// Return the assembled system prompt (for testing).
@@ -4020,11 +4390,75 @@ impl CodingHarness {
         self.session.as_ref()
     }
 
+    /// Close this idle harness and await extension shutdown, resource release
+    /// for the persisted session ID and settlement of credential modifications
+    /// admitted by this runtime's auth calls. The session file remains
+    /// available for resume.
+    ///
+    /// # Errors
+    ///
+    /// Returns the model registry's typed cleanup error when release could not
+    /// be confirmed or when the session ID is empty.
+    pub fn close_session(
+        self,
+    ) -> impl std::future::Future<Output = Result<(), opi_ai::codex_resources::CleanupError>>
+    + Send
+    + 'static {
+        self.session_shutdown()
+            .finish(SessionShutdownReason::Quit, None)
+    }
+
+    fn shutdown_session_scope(&self) -> Option<ShutdownSession> {
+        self.session.as_ref().map(|session| ShutdownSession {
+            id: session.session_id().to_owned(),
+            file: session.session_path().to_path_buf(),
+        })
+    }
+
+    pub(crate) fn session_shutdown(&self) -> SessionShutdown {
+        SessionShutdown {
+            session: self.shutdown_session_scope(),
+            extensions: self.extension_registry.clone(),
+            models: self.model_registry.clone(),
+            credential_writes: self
+                .credential_writes
+                .as_ref()
+                .map(SessionCredentialWrites::current),
+        }
+    }
+
+    /// Bind replacement auth calls to a fresh write scope over the same store.
+    pub(crate) fn replace_credential_write_scope(&self) {
+        if let Some(writes) = &self.credential_writes {
+            writes.replace();
+        }
+    }
+
+    /// Take an owned shutdown before RPC hands the harness to a task. It reads
+    /// the last adopted session when polled after the task joins.
+    pub(crate) fn track_session_shutdown(
+        &mut self,
+    ) -> impl std::future::Future<Output = Result<(), opi_ai::codex_resources::CleanupError>>
+    + Send
+    + 'static
+    + use<> {
+        let mut shutdown = self.session_shutdown();
+        let active = Arc::new(Mutex::new(shutdown.session.take()));
+        self.tracked_shutdown_session = Some(active.clone());
+        async move {
+            shutdown.session = active.lock().expect("active session mutex").take();
+            shutdown.finish(SessionShutdownReason::Quit, None).await
+        }
+    }
+
     /// Propagate the active session id from [`SessionCoordinator`] into the
     /// agent loop so providers receive it on every Request. Called after
     /// new-session creation, resume, and fork.
     fn sync_session_id(&mut self) {
         let id = self.session.as_ref().map(|s| s.session_id().to_owned());
+        if let Some(tracked) = &self.tracked_shutdown_session {
+            *tracked.lock().expect("active session mutex") = self.shutdown_session_scope();
+        }
         self.agent.set_session_id(id);
     }
 
@@ -4756,6 +5190,22 @@ impl Provider for ConfiguredOutputProvider {
         self.inner.acquisition_policy_default()
     }
 
+    fn resolve_acquisition_policy(
+        &self,
+    ) -> Result<opi_ai::retry::AcquisitionPolicy, opi_ai::provider::ProviderError> {
+        self.inner.resolve_acquisition_policy()
+    }
+
+    fn resolve_acquisition_policy_for_call<'a>(
+        &'a self,
+        auth: &'a opi_ai::auth::ResolvedAuth,
+    ) -> opi_ai::credential::BoxAuthFuture<
+        'a,
+        Result<opi_ai::retry::AcquisitionPolicy, opi_ai::provider::ProviderError>,
+    > {
+        self.inner.resolve_acquisition_policy_for_call(auth)
+    }
+
     fn session_resources(&self) -> Option<&dyn opi_ai::codex_resources::SessionResourceOwner> {
         self.inner.session_resources()
     }
@@ -4869,11 +5319,13 @@ impl AgentHooks for ConfiguredLimitHooks {
         self.inner.transform_context(messages, signal)
     }
 
-    fn should_stop_after_turn(
-        &self,
-        ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        self.inner.should_stop_after_turn(ctx)
+    fn finish_turn<'a>(
+        &'a self,
+        ctx: opi_agent::hooks::FinishTurnContext<'a>,
+        signal: tokio_util::sync::CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<opi_agent::hooks::TurnDecision, AgentError>> + Send + 'a>>
+    {
+        self.inner.finish_turn(ctx, signal)
     }
 
     fn before_tool_call(
@@ -6166,6 +6618,27 @@ mod configured_output_ceiling_tests {
             policy.jitter_seed = Some(42);
             policy
         }
+        fn resolve_acquisition_policy(
+            &self,
+        ) -> Result<opi_ai::retry::AcquisitionPolicy, ProviderError> {
+            Ok(opi_ai::retry::AcquisitionPolicy::with_max_retries(2))
+        }
+        fn resolve_acquisition_policy_for_call<'a>(
+            &'a self,
+            auth: &'a ResolvedAuth,
+        ) -> opi_ai::credential::BoxAuthFuture<
+            'a,
+            Result<opi_ai::retry::AcquisitionPolicy, ProviderError>,
+        > {
+            Box::pin(async move {
+                let retries = if auth.env.contains_key("AWS_PROFILE") {
+                    4
+                } else {
+                    2
+                };
+                Ok(opi_ai::retry::AcquisitionPolicy::with_max_retries(retries))
+            })
+        }
         fn session_resources(&self) -> Option<&dyn opi_ai::codex_resources::SessionResourceOwner> {
             Some(self.owner.as_ref())
         }
@@ -6316,8 +6789,13 @@ mod configured_output_ceiling_tests {
             ),
             (7, 1234, Some(42))
         );
+        assert_eq!(
+            provider.resolve_acquisition_policy().unwrap().max_retries,
+            2
+        );
         let mut model = changed;
         let mut auth = opi_ai::test_support::resolved_auth();
+        auth.env.insert("AWS_PROFILE".into(), "fixture".into());
         let prepared = provider
             .prepare_model_call(&mut model, &mut auth)
             .unwrap()
@@ -6328,6 +6806,14 @@ mod configured_output_ceiling_tests {
             Some(&("x-prepared".into(), Some("retained".into())))
         );
         assert_eq!(auth.base_url.as_deref(), Some("http://127.0.0.1/prepared"));
+        assert_eq!(
+            prepared
+                .resolve_acquisition_policy_for_call(&auth)
+                .await
+                .unwrap()
+                .max_retries,
+            4
+        );
         let mut resolved_request = request("probe:wide".into(), 2048);
         resolved_request.max_tokens = Some(6144);
         ChatStream::new(prepared.stream_model_resource_attempt(
@@ -7321,6 +7807,7 @@ mod route_normalization_tests {
 #[cfg(test)]
 mod permission_boundary_tests {
     use super::*;
+    use opi_agent::hooks::{FinishTurnContext, TurnDecision};
 
     const PRESERVE_PREFIX: usize = 0;
     const REPLACE_WITH_SHORTER_CONTEXT: usize = 1;
@@ -7337,14 +7824,23 @@ mod permission_boundary_tests {
             Ok(agent_messages_to_llm(messages))
         }
 
-        fn should_stop_after_turn(
-            &self,
-            _ctx: opi_agent::hooks::ShouldStopAfterTurnContext,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
+        fn finish_turn<'a>(
+            &'a self,
+            _: FinishTurnContext<'a>,
+            _: tokio_util::sync::CancellationToken,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>,
+        > {
             let stop = self
                 .stop_after_replacement
                 .swap(false, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async move { stop })
+            Box::pin(async move {
+                Ok(if stop {
+                    TurnDecision::Stop
+                } else {
+                    TurnDecision::Natural
+                })
+            })
         }
 
         fn prepare_next_turn(

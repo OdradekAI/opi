@@ -2,20 +2,20 @@
 
 [English](README.md)
 
-`opi-ai` 是可独立引入的 Rust SDK，支持聊天、流式输出、工具调用、图像生成和结构化分类。应用可以用同一个 `Models` 切换供应商，自行保存对话历史，无需安装 opi CLI 或引入 agent crate。
+在 Rust 应用中调用聊天、图像生成和分类模型。可以先拿到一条完整回复，再改为流式显示，或向模型提供工具并把执行结果发回。对话历史由应用保存。需要 Agent 自动处理工具续轮时，可使用 [opi-agent](../opi-agent/README.zh.md)。
 
-[安装](#安装) · [快速开始](#快速开始) · [供应商与模型](#供应商与模型) · [流式输出](#流式输出) · [工具调用](#工具调用与续轮) · [图像与分类](#图像与分类)
+[快速开始](#快速开始) · [模型与凭据](#供应商与模型) · [流式输出](#流式输出) · [工具调用](#工具调用与续轮) · [图像与分类](#图像与分类) · [专题参考](#专题参考)
 
 ## 安装
 
-使用 Rust 1.97 或更高版本。若要在可能包含未发布变更的本地 `opi` 仓库上运行本指南，可在仓库的**同级目录**创建独立项目：
+使用 Rust 1.97 或更高版本。以下示例使用当前 `0.8.4` 源码，其中包含注册表版本发布后新增的接口。在 `opi` 仓库的同级目录创建一个二进制项目。
 
 ```sh
 cargo new hello-opi
 cd hello-opi
 ```
 
-在 `Cargo.toml` 中加入以下依赖。如果仓库在其他位置，调整 `path`。
+在 `Cargo.toml` 中加入下面的依赖。如果源码仓库位于其他目录，请调整路径。
 
 ```toml
 [dependencies]
@@ -23,15 +23,11 @@ opi-ai = { path = "../opi/crates/opi-ai" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-使用已发布的 `0.8.4` 时，可将路径依赖替换为下面这一行。已发布的 `0.8.3` 使用旧 API。
-
-```toml
-opi-ai = "0.8.4"
-```
-
 ## 快速开始
 
-在运行应用的环境中设置 `ANTHROPIC_API_KEY`，将下面的程序保存为 `src/main.rs`，运行 `cargo run` 即可打印模型回复。如果使用 OpenAI，把传给 `ask` 的供应商和模型改为 `"openai", "gpt-4o-mini"`，并设置 `OPENAI_API_KEY`。
+在终端中设置 `ANTHROPIC_API_KEY`。如果想先试一次，可以直接在 opi 仓库根目录运行 `cargo run -p opi-ai --example quick_start`，终端会打印模型的回复。[完整示例](examples/quick_start.rs)
+
+在自己的项目里，把下面的程序保存为 `src/main.rs` 并运行 `cargo run`。应用启动时注册一次供应商，选中模型后即可发送消息。要改用 OpenAI，请设置 `OPENAI_API_KEY`，并将传给 `ask` 的供应商和模型改为 `"openai", "gpt-4o-mini"`。
 
 ```rust
 use std::error::Error;
@@ -95,11 +91,9 @@ pub async fn ask(
 }
 ```
 
-应用启动时注册一次内置供应商，后续请求复用 `Models`。模型查询可以离线完成，首次调用时才解析该供应商的凭据。需要自行注入认证环境或 HTTP 客户端时，可参考[完整调用示例](examples/quick_start.rs)。
-
 ## 供应商与模型
 
-[内置目录](resources/catalog/builtin/manifest.json)覆盖 **42 个供应商、1,712 条按操作区分的模型记录**。选择模型时需要供应商、操作类型和模型 ID。`get_model` 查询聊天模型，`image_model` 查询图像生成模型，`classifier_model` 查询分类模型。
+模型 ID 属于特定的供应商和操作。聊天用 `get_model`，图像生成用 `image_model`，分类用 `classifier_model`。下表中的示例均可在[内置目录](resources/catalog/builtin/catalog.json)中找到。
 
 | 供应商 | 操作 | 模型 ID 示例 | 密钥环境变量 |
 | --- | --- | --- | --- |
@@ -110,7 +104,7 @@ pub async fn ask(
 | `openrouter` | 图像生成 | `black-forest-labs/flux.2-pro` | `OPENROUTER_API_KEY` |
 | `typesafe` | 分类 | `jev-latest` | `TYPESAFE_API_KEY` |
 
-要在没有密钥的机器上查看**全部**供应商、操作类型和模型 ID，可把这个函数加入快速开始示例，并将 `main` 中调用 `ask` 和打印回复的两行替换为 `list_models(&models);`。
+浏览内置目录可以离线进行。将下面的函数加入快速开始示例，把 `main` 中调用 `ask` 和打印回复的两行替换为 `list_models(&models);`。
 
 ```rust
 pub fn list_models(models: &Models) {
@@ -122,11 +116,11 @@ pub fn list_models(models: &Models) {
 }
 ```
 
-用 `models.get_models(Some("anthropic"))` 可查看该供应商的聊天模型。每条记录的 `capabilities` 包含 `supports_images`、`context_window` 等字段。用 `models.get_available(Some("anthropic")).await?` 可按本机的凭据配置筛选，具体模型的访问权限由远端服务决定。Azure 还需要部署端点，Bedrock 使用 AWS 凭据，Vertex 支持 Google Cloud 认证。OAuth 登录、凭据存储、自定义端点和 Radius 目录刷新的用法见[供应商与认证参考](docs/provider-auth.zh.md)。
+要按本机已配置的凭据筛选聊天模型，可用 `models.get_available(Some("anthropic")).await?`。账号实际能调用哪些模型由供应商决定。OAuth 登录、Azure 部署、AWS 凭据与 Vertex 配置见[供应商接入指南](docs/provider-auth.zh.md)。
 
 ## 流式输出
 
-在依赖中加入 `futures-util = "0.3"`。把 `ask` 末尾调用 `complete_simple` 的整个表达式替换为 `stream_reply(models, record, request).await`。如果只想逐段显示文本，可删去 `main` 最后的 `println!`。
+添加依赖 `futures-util = "0.3"`。把 `ask` 末尾的 `complete_simple` 表达式替换为 `stream_reply(models, record, request).await`。删除 `main` 最后的 `println!` 即可避免重复打印回复。
 
 ```rust
 pub async fn stream_reply(
@@ -151,11 +145,11 @@ pub async fn stream_reply(
 }
 ```
 
-`TextDelta` 携带新增文本，`Done` 携带最终消息，包括 `stop_reason` 和 `usage`。调用失败时，`CallFailure::cause()` 返回具体错误，`message()` 可取回已生成的部分消息。需要取消时，在发起调用前克隆 `request.cancel`，然后对克隆的令牌调用 `cancel()`。另见[完整流式示例](examples/quick_start_stream.rs)。
+用 `TextDelta` 逐段显示文本。`Done` 包含最终消息、停止原因和用量。出错时可用 `CallFailure::message()` 取回部分回复，`cause()` 给出具体错误。要从另一个任务取消请求，在发起调用前克隆 `request.cancel`，随后对该令牌调用 `cancel()`。[完整流式示例](examples/quick_start_stream.rs)
 
 ## 工具调用与续轮
 
-添加依赖 `serde_json = "1"`，用 JSON Schema 声明工具。在快速开始示例的 `Context` 中设置 `tools: vec![weather_tool()]`，并让模型查询东京的天气。
+添加 `serde_json = "1"`，在快速开始示例的 `Context` 中设置 `tools: vec![weather_tool()]`，然后询问东京的天气。
 
 ```rust
 pub fn weather_tool() -> opi_ai::message::ToolDef {
@@ -172,17 +166,17 @@ pub fn weather_tool() -> opi_ai::message::ToolDef {
 }
 ```
 
-1. 从成功返回的助手消息中取出 `AssistantContent::ToolCall`，把完整的助手消息保存在历史中。
-2. 对照声明核验工具名称和最终参数，再由应用执行相应函数。流式传来的参数片段可用于展示进度。
-3. 每个调用对应一条 `Message::ToolResult`，填回原来的 `tool_call_id` 和 `tool_name`。将更新后的历史传给 `normalize_context` 后再请求模型，直到得到不含工具调用的回复。
+1. 将完整的助手回复保存在历史中，读取其中的 `AssistantContent::ToolCall`。流式传来的参数片段可用于显示进度。
+2. 按工具名找到处理函数，校验完整参数，并在执行前检查应用的授权策略。[Schema 使用手册](src/schema/README.zh.md)
+3. 为每次调用追加一条 `Message::ToolResult`，沿用原来的 `tool_call_id` 和 `tool_name`。归一化更新后的历史，随下一次请求发给模型。模型直接回复且没有请求工具时结束。
 
-[完整工具循环](examples/tool_loop.rs) 展示了两轮请求以及天气结果如何回传。若直接把这三个链接指向的示例文件之一用作 `src/main.rs`，还需添加 `tokio-util = "0.7"`。保存对话或将历史交接给另一家供应商的用法见[上下文与回放](docs/utilities.zh.md)。
+[天气工具示例](examples/tool_loop.rs)展示了完整的往返过程。把上述完整示例复制到自己的项目时，还需添加 `tokio-util = "0.7"` 以使用取消令牌，并按需加入上文的流式输出和工具依赖。保存对话、切换供应商后继续对话的用法见[上下文与回放](docs/utilities.zh.md)。
 
 ## 图像与分类
 
-要让聊天模型看图，选择 `capabilities.supports_images` 为真的聊天模型，在用户文本旁加入 `InputContent::Image`，并填写媒体类型与图片来源。
+**给聊天模型发送图像。** 选择支持 `capabilities.supports_images` 的聊天模型，将带有媒体类型和来源的 `InputContent::Image` 与用户文本一起发送。
 
-**生成图像。** 将下面的函数加入快速开始示例，设置 `OPENROUTER_API_KEY`，将 `main` 中聊天和打印回复的两行替换为 `let blocks = draw(&models).await?;`。返回值按顺序保留文本和图片。`ImagesOutput::Image` 包含 MIME 类型与 base64 数据，应用可自行解码或保存。
+**生成图像。** 设置 `OPENROUTER_API_KEY`，把下面的函数加入快速开始示例。在 `main` 中，用 `let blocks = draw(&models).await?;` 替换聊天调用和打印回复的两行。从 `ImagesOutput::Image` 取出 MIME 类型和 Base64 数据，即可显示或保存图像。
 
 ```rust
 pub async fn draw(models: &Models) -> AppResult<Vec<opi_ai::images::ImagesOutput>> {
@@ -198,7 +192,7 @@ pub async fn draw(models: &Models) -> AppResult<Vec<opi_ai::images::ImagesOutput
 }
 ```
 
-**对结构化数据分类。** 设置 `TYPESAFE_API_KEY`，添加依赖 `serde_json = "1"`，将 `main` 中聊天和打印回复的两行替换为 `classify_build(&models).await?;`。用声明问题时的 ID 读取答案。图像生成和分类都通过结果的 `error` 字段返回供应商错误。内置图像生成使用 OpenRouter，TypeSafe 提供分类服务。
+**对结构化数据分类。** 设置 `TYPESAFE_API_KEY` 并添加 `serde_json = "1"`。用 `classify_build(&models).await?;` 替换聊天调用和打印回复的两行。按提问时设置的 ID（这里是 `passing`）读取答案。
 
 ```rust
 pub async fn classify_build(models: &Models) -> AppResult<()> {
@@ -229,23 +223,23 @@ pub async fn classify_build(models: &Models) -> AppResult<()> {
 
 | 应用需要的能力 | Cargo 配置 |
 | --- | --- |
-| 全部内置供应商、目录、OAuth 和 tracing 支持 | 默认配置 |
-| 内置供应商，关闭 tracing 适配 | `default-features = false, features = ["builtins"]` |
-| 用 `Catalog::builtin()` 离线读取目录 | `default-features = false, features = ["catalog-bundled"]` |
-| 核心类型、自定义注册和脚本化测试 | `default-features = false` |
+| 内置供应商、模型目录、OAuth 和 tracing 集成 | 默认配置 |
+| 使用内置供应商，同时关闭 tracing 集成 | `default-features = false, features = ["builtins"]` |
+| 用 `Catalog::builtin()` 离线查看目录 | `default-features = false, features = ["catalog-bundled"]` |
+| Pi 模型流代理或自定义 Pi Decision 分类器 | `default-features = false, features = ["http-transport"]` |
+| JSON Schema、核心类型或脚本化模型测试 | `default-features = false` |
 
 ## 专题参考
 
 | 任务 | 文档 |
 | --- | --- |
-| 配置凭据、选择供应商或刷新模型目录 | [接入供应商](docs/provider-auth.zh.md) |
-| 接入兼容端点，使用原生选项或图像输入 | [选择 API 与接入端点](docs/providers.zh.md) |
-| 校验工具参数、回放对话或观察请求 | [校验工具参数与回放上下文](docs/utilities.zh.md) |
-| 读取用量并显示费用估算 | [读取用量与估算费用](docs/cost-pricing.zh.md) |
-| 配置代理或 TLS、取消调用或查询延迟响应 | [HTTP、流式调用与延迟响应](docs/transport.zh.md) |
-| 使用模拟模型响应测试应用 | [离线测试 SDK 接入](docs/testing.zh.md) |
-
-给 `Request::telemetry_context` 传入应用的遥测上下文即可观测调用。要查看当前 checkout 的 Rust 类型签名，可在 opi 仓库根目录运行 `cargo doc -p opi-ai --no-deps --open`。
+| 配置凭据、登录或刷新目录 | [供应商与认证](docs/provider-auth.zh.md) |
+| 使用自定义端点、原生选项或图像输入 | [供应商 API](docs/providers.zh.md) |
+| 校验工具参数，保存和回放对话 | [工具与上下文](docs/utilities.zh.md) |
+| 读取用量并估算费用 | [用量与价格](docs/cost-pricing.zh.md) |
+| 配置 TLS 和代理、取消调用或获取延迟结果 | [网络传输](docs/transport.zh.md) |
+| 用预设响应测试应用 | [离线测试](docs/testing.zh.md) |
+| 观测模型请求 | 通过 `Request::telemetry_context` 传入 [opi-telemetry](../opi-telemetry/README.zh.md) 的上下文。 |
 
 ## 许可证
 

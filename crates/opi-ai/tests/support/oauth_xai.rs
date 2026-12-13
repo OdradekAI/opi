@@ -76,6 +76,7 @@ pub fn xai_stored_credential() -> OAuthCredential {
         scopes: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
     }
 }
 

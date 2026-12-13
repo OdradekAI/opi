@@ -317,7 +317,7 @@ pub(crate) async fn signin_refresh(
         timeout: Some(std::time::Duration::from_secs(1)),
     };
     let response = transport
-        .send(request)
+        .send_service(request)
         .await
         .map_err(|_| LoginRefreshError::Transport)?;
     if response.status != 200 {

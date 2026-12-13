@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
-use futures_util::{Stream, StreamExt, stream};
+use futures_util::Stream;
 use tokio_util::sync::CancellationToken;
 
 use super::ModelsError;
+use super::registration::DeferredApiDispatch;
 use crate::api::contract::SimpleOptions;
 use crate::auth::{AuthProvenance, ResolvedAuth};
 use crate::provider::{EventStream, ModelInfo, Provider, ProviderError, Request};
@@ -40,10 +41,19 @@ pub struct StrictVariantAdmission {
 
 /// The adapter and model-specific options frozen for each dispatch attempt.
 pub(super) struct PreparedDispatch {
-    pub(super) provider: Arc<dyn Provider>,
+    pub(super) operation: PreparedOperation,
     // Keep the complete record out of the prepared call's inline state.
     pub(super) selected_model: Option<Box<ModelInfo>>,
     pub(super) simple_options: SimpleOptions,
+}
+
+#[derive(Clone)]
+pub(super) enum PreparedOperation {
+    Chat(Arc<dyn Provider>),
+    Deferred {
+        api: crate::ApiId,
+        adapter: Arc<dyn DeferredApiDispatch>,
+    },
 }
 
 /// An opaque prepared provider call.
@@ -62,15 +72,13 @@ pub struct PreparedProviderCall {
     /// The acquisition-retry owner: per-variant send counters, retry
     /// admission, readiness deadline, and sealed states.
     acquisition: Arc<crate::retry::AcquisitionCore>,
-    /// The logical call's stable retry-invocation identifier (the wire
-    /// `amz-sdk-invocation-id`; task 20.20).
-    invocation_id: String,
     resources: Option<crate::codex_resources::CallResourceLease>,
     resource_owner: Option<Arc<dyn crate::codex_resources::SessionResourceOwner>>,
 }
 
 struct AttemptStream {
-    inner: EventStream,
+    inner: Option<EventStream>,
+    setup: Option<Box<dyn FnOnce() -> EventStream + Send>>,
     cancel: CancellationToken,
     credential_terminal: Arc<AtomicBool>,
     acquisition: Arc<crate::retry::AcquisitionCore>,
@@ -83,6 +91,7 @@ struct AttemptStream {
     /// lease released before send from a dropped dispatch with unknown
     /// effect.
     polled: bool,
+    handed_off: bool,
     _resource_owner: Option<Arc<dyn crate::codex_resources::SessionResourceOwner>>,
 }
 
@@ -109,7 +118,13 @@ impl Stream for AttemptStream {
             // branch after terminal delivery; consumer iteration remains
             // permanent EOF at the outer ChatStream seam.
             loop {
-                match this.inner.as_mut().poll_next(cx) {
+                match this
+                    .inner
+                    .as_mut()
+                    .expect("terminal source")
+                    .as_mut()
+                    .poll_next(cx)
+                {
                     Poll::Ready(Some(_)) => continue,
                     Poll::Ready(None) => return Poll::Ready(None),
                     Poll::Pending => return Poll::Pending,
@@ -124,8 +139,14 @@ impl Stream for AttemptStream {
             }
             this.polled = true;
             this.acquisition.note_dispatch();
+            this.inner = Some(this.setup.take().expect("unpolled attempt")());
         }
-        let item = this.inner.as_mut().poll_next(cx);
+        let item = this
+            .inner
+            .as_mut()
+            .expect("active attempt")
+            .as_mut()
+            .poll_next(cx);
         match &item {
             Poll::Ready(Some(Err(cause))) => {
                 // Projection metadata preserves the underlying typed failure.
@@ -144,17 +165,18 @@ impl Stream for AttemptStream {
                 ) {
                     this.credential_terminal.store(true, Ordering::Release);
                 }
-                this.acquisition.note_failure(classified);
+                this.acquisition.note_failure(cause);
             }
-            Poll::Ready(Some(Ok(_))) => {
+            Poll::Ready(Some(Ok(_))) if !this.handed_off => {
                 // The first delivered stream item is the streaming-response
                 // handoff; it seals acquisition retry for this logical call.
                 this.acquisition.note_handoff();
+                this.handed_off = true;
             }
             Poll::Ready(None) => {
                 this.acquisition.note_finished();
             }
-            Poll::Pending => {}
+            Poll::Ready(Some(Ok(_))) | Poll::Pending => {}
         }
         let terminal = match &item {
             Poll::Ready(None) => true,
@@ -207,14 +229,14 @@ impl PreparedProviderCall {
         resources: Option<crate::codex_resources::CallResourceLease>,
         resource_owner: Option<Arc<dyn crate::codex_resources::SessionResourceOwner>>,
     ) -> Self {
+        let acquisition = Arc::new(crate::retry::AcquisitionCore::new(policy, route.wire_api));
         Self {
             dispatch,
             request: Box::new(request),
             auth,
             route,
             credential_terminal: Arc::new(AtomicBool::new(false)),
-            acquisition: Arc::new(crate::retry::AcquisitionCore::new(policy)),
-            invocation_id: uuid::Uuid::new_v4().to_string(),
+            acquisition,
             resources,
             resource_owner,
         }
@@ -254,6 +276,11 @@ impl PreparedProviderCall {
         self.acquisition.admission()
     }
 
+    /// Maximum extra sends per payload variant under the frozen retry policy.
+    pub fn max_retries(&self) -> u32 {
+        self.acquisition.max_retries()
+    }
+
     /// The sealed state, if this prepared call no longer admits acquisition
     /// attempts (post-handoff, unknown-dispatch, exhausted budget, or a
     /// terminal outcome).
@@ -265,12 +292,12 @@ impl PreparedProviderCall {
     /// failure was a source-qualified Anthropic or Bedrock strict-tool limit
     /// rejection on the first variant.
     ///
-    /// The caller dispatches it immediately through
-    /// [`start_attempt`](Self::start_attempt) — no readiness wait: the
-    /// rebuilt variant removes only prefer-strict, re-runs the payload
-    /// callback under its own freeze slot, and keeps the frozen
-    /// headers/auth/model. At most one exists per logical call and nothing
-    /// resets the counters to gain another.
+    /// Start it through [`start_attempt`](Self::start_attempt) without retry
+    /// backoff. It removes only prefer-strict, re-runs the payload callback,
+    /// and keeps the frozen headers, auth and model. Bedrock starts a new
+    /// command with its own invocation ID. In adaptive mode that command
+    /// waits for a send token after the payload callback. At most one
+    /// downgrade is admitted per logical call.
     pub fn strict_variant_admission(&self) -> Option<StrictVariantAdmission> {
         self.acquisition
             .strict_variant_admission()
@@ -280,8 +307,8 @@ impl PreparedProviderCall {
     /// Start one attempt using the frozen request and authentication.
     ///
     /// Reserves the active lease immediately. The adapter and its producer
-    /// are constructed on the stream's first poll; dropping an unpolled
-    /// lease sends nothing and leaves it available for a later start.
+    /// are constructed on the stream's first poll. Dropping an unpolled
+    /// lease leaves its wire attempt available for a later start.
     ///
     /// Reuses the prepared route and authentication; does not repeat preparation.
     /// Every attempt shares the frozen [`Request::cancel`] token: cancelling it
@@ -306,6 +333,18 @@ impl PreparedProviderCall {
     /// - [`ModelsError::AttemptAlreadyActive`] if a prior attempt stream is
     ///   still active.
     pub fn start_attempt(&self) -> Result<EventStream, ModelsError> {
+        self.start_attempt_unprojected()
+            .map(|stream| crate::stream::with_projection(stream, self.route.projection.clone()))
+    }
+
+    pub(super) fn start_attempt_unprojected(&self) -> Result<EventStream, ModelsError> {
+        self.start_attempt_inner(None)
+    }
+
+    fn start_attempt_inner(
+        &self,
+        cancellation_tail: Option<Arc<AtomicBool>>,
+    ) -> Result<EventStream, ModelsError> {
         if self.request.cancel.is_cancelled() {
             return Err(ModelsError::CallCancelled);
         }
@@ -336,45 +375,57 @@ impl PreparedProviderCall {
         }
         // Adapters may eagerly spawn their producer in `stream_prepared`.
         // Defer that invocation too, so an unpolled lease has no effects.
-        let provider = self.dispatch.provider.clone();
+        let operation = self.dispatch.operation.clone();
         let mut request = (*self.request).clone();
         let auth = self.auth.clone();
-        let attempt = self
-            .acquisition
-            .attempt_context(&self.invocation_id, self.route.wire_api);
+        let attempt = self.acquisition.attempt_context();
         request.callbacks = request.callbacks.with_attempt(attempt.clone());
+        request.callbacks.bind_cancellation_tail(cancellation_tail);
+        #[cfg(any(
+            feature = "provider-bedrock",
+            feature = "provider-openai-codex-responses"
+        ))]
+        if matches!(
+            self.route.wire_api,
+            crate::WireApi::BedrockConverseStream | crate::WireApi::OpenAiCodexResponses
+        ) {
+            request
+                .callbacks
+                .set_transport_acquisition(self.acquisition.clone());
+        }
         let resources = self.resources.clone();
         let selected_model = self.dispatch.selected_model.clone();
         let simple_options = self.dispatch.simple_options.clone();
-        let stream = Box::pin(
-            stream::once(async move {
-                match selected_model {
-                    Some(model) => provider.stream_model_resource_attempt(
-                        *model,
-                        simple_options,
-                        request,
-                        auth,
-                        attempt,
-                        resources,
-                    ),
-                    None => provider.stream_resource_attempt(request, auth, attempt, resources),
-                }
-            })
-            .flatten(),
-        );
-        Ok(crate::stream::with_projection(
-            Box::pin(AttemptStream {
-                inner: stream,
-                cancel: self.request.cancel.clone(),
-                credential_terminal: self.credential_terminal.clone(),
-                acquisition: self.acquisition.clone(),
-                released: false,
-                terminal_seen: false,
-                polled: false,
-                _resource_owner: self.resource_owner.clone(),
-            }),
-            self.route.projection.clone(),
-        ))
+        let setup = move || match (operation, selected_model) {
+            (PreparedOperation::Chat(provider), Some(model)) => provider
+                .stream_model_resource_attempt(
+                    *model,
+                    simple_options,
+                    request,
+                    auth,
+                    attempt,
+                    resources,
+                ),
+            (PreparedOperation::Chat(provider), None) => {
+                provider.stream_resource_attempt(request, auth, attempt, resources)
+            }
+            (PreparedOperation::Deferred { adapter, .. }, _) => {
+                let options = adapter.default_options_erased();
+                adapter.submit_erased(request, options.as_ref(), auth)
+            }
+        };
+        Ok(Box::pin(AttemptStream {
+            inner: None,
+            setup: Some(Box::new(setup)),
+            cancel: self.request.cancel.clone(),
+            credential_terminal: self.credential_terminal.clone(),
+            acquisition: self.acquisition.clone(),
+            released: false,
+            terminal_seen: false,
+            polled: false,
+            handed_off: false,
+            _resource_owner: self.resource_owner.clone(),
+        }))
     }
 
     /// Start one prepared attempt behind the standard [`ChatStream`](crate::ChatStream) result
@@ -390,33 +441,57 @@ impl PreparedProviderCall {
     /// [`Request::telemetry_context`](crate::provider::Request::telemetry_context)
     /// enables observation; omission keeps the stream business-only.
     pub fn start_attempt_with_telemetry(&self) -> Result<crate::stream::ChatStream, ModelsError> {
-        let source = self.start_attempt()?;
-        Ok(crate::stream::ChatStream::new_with_telemetry(
-            source,
+        let cancellation_tail = Arc::new(AtomicBool::new(false));
+        let source = crate::stream::with_projection(
+            self.start_attempt_inner(Some(cancellation_tail.clone()))?,
+            self.route.projection.clone(),
+        );
+        let observer = crate::telemetry::SharedAiRequestObserver::start(
             self.request.telemetry_context.as_ref(),
-            self.ai_telemetry_attributes(),
-        ))
+            || self.ai_telemetry_attributes(),
+        );
+        Ok(
+            crate::stream::ChatStream::with_shared_telemetry(source, observer)
+                .with_requested_model(
+                    self.route.provider_id.clone(),
+                    self.route.model_id.clone(),
+                    match &self.dispatch.operation {
+                        PreparedOperation::Chat(_) => Some(self.route.wire_api),
+                        PreparedOperation::Deferred { api, .. } => api.as_str().parse().ok(),
+                    },
+                    self.api_id().cloned(),
+                )
+                .with_cancellation_tail(cancellation_tail),
+        )
     }
 
     fn ai_telemetry_attributes(&self) -> crate::telemetry::AiRequestAttributes {
+        let model = self.dispatch.selected_model.as_deref();
         let mut attributes = crate::telemetry::AiRequestAttributes::new(
             self.route.provider_id.clone(),
             self.route.model_id.clone(),
-            self.route.wire_api.as_str(),
+            self.api_id()
+                .map_or(self.route.wire_api.as_str(), crate::types::ApiId::as_str),
         );
         if self.request.thinking.enabled
             && let Some(reasoning) = self.request.thinking.level.wire_name()
         {
             attributes = attributes.with_reasoning(reasoning);
         }
-        if let Some(pricing) = self
-            .dispatch
-            .selected_model
-            .as_deref()
-            .and_then(|model| model.pricing.as_ref())
-        {
+        if let Some(pricing) = model.and_then(|model| model.pricing.as_ref()) {
             attributes = attributes.with_pricing(pricing.base);
         }
         attributes
+    }
+
+    fn api_id(&self) -> Option<&crate::ApiId> {
+        match &self.dispatch.operation {
+            PreparedOperation::Deferred { api, .. } => Some(api),
+            PreparedOperation::Chat(_) => self
+                .dispatch
+                .selected_model
+                .as_deref()
+                .and_then(ModelInfo::api_id),
+        }
     }
 }

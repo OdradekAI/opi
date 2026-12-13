@@ -87,28 +87,127 @@ const ERROR_BODY_CLASSIFICATION_MAX_BYTES: usize = 8 * 1024;
 )]
 const ERROR_BODY_CLASSIFICATION_DEADLINE: Duration = Duration::from_secs(1);
 
+/// Await the observer with the actual status and separate received header
+/// fields. Decode HTTP byte strings losslessly as Latin-1.
+pub(crate) async fn notify_response(
+    callbacks: &crate::callbacks::RequestCallbacks,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> Result<(), ProviderError> {
+    if !callbacks.has_response_observer() {
+        return Ok(());
+    }
+    let headers: Vec<_> = headers
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                crate::types::headers::http_header_text(value),
+            )
+        })
+        .collect();
+    callbacks
+        .notify_response_async(status.as_u16(), &headers)
+        .await
+}
+
+/// OpenAI, Anthropic and Google reject before returning their SDK stream.
+/// Read a bounded error body, then notify before deciding whether to retry.
+/// Google exposes the status alone.
+#[cfg(any(
+    feature = "provider-anthropic",
+    feature = "provider-gemini",
+    feature = "provider-openai-chat",
+    feature = "provider-openai-responses"
+))]
+pub(crate) async fn observe_chat_rejection(
+    response: reqwest::Response,
+    callbacks: &crate::callbacks::RequestCallbacks,
+    cancel: &CancellationToken,
+    timeout: Option<Duration>,
+    expose_headers: bool,
+    inspect_body: bool,
+) -> Result<Option<Vec<u8>>, ProviderError> {
+    let status = response.status();
+    if !inspect_body && !is_context_rejection_status(status) && !callbacks.has_response_observer() {
+        return Ok(None);
+    }
+    let headers = if expose_headers {
+        response.headers().clone()
+    } else {
+        reqwest::header::HeaderMap::new()
+    };
+    let body = read_bounded_error_body(response, cancel, timeout).await;
+    if cancel.is_cancelled() {
+        return Err(ProviderError::Cancelled);
+    }
+    notify_response(callbacks, status, &headers).await?;
+    if !expose_headers && inspect_body {
+        // Google's embedded authentication status needs a complete body.
+        body
+    } else {
+        // The received status remains usable if its optional body preview fails.
+        Ok(body.ok().flatten())
+    }
+}
+
+#[cfg(feature = "provider-protocol-common")]
+fn is_context_rejection_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 400 | 413 | 422)
+}
+
+/// Classify client-side context rejections before discarding the body. The
+/// actual HTTP status supplies the prefix. Only the Chat wire has Cerebras's
+/// special handling of a confirmed empty HTTP 400.
+#[cfg(feature = "provider-protocol-common")]
+pub(crate) fn context_rejection_detail(
+    status: reqwest::StatusCode,
+    body: Option<&[u8]>,
+    cerebras_chat: bool,
+) -> Option<&'static str> {
+    if !is_context_rejection_status(status) {
+        return None;
+    }
+    let code = status.as_u16();
+    let bodyless_cerebras = cerebras_chat && code == 400 && body == Some(&[]);
+    let text = body
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    let decoded = serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .map(|value| value.to_string());
+    let diagnostic = format!("{code}: {}", decoded.as_deref().unwrap_or(text));
+    use crate::retry::CallErrorClassification;
+    if bodyless_cerebras {
+        return Some("context window exceeded");
+    }
+    match crate::retry::classify_whole_call_error("", &diagnostic) {
+        CallErrorClassification::ContextOverflow if code == 413 => {
+            Some("413: request exceeds the maximum size")
+        }
+        CallErrorClassification::ContextOverflow => Some("context window exceeded"),
+        CallErrorClassification::Quota => Some("upstream quota exceeded"),
+        CallErrorClassification::Transient
+            if crate::message::is_context_overflow_veto(&diagnostic) =>
+        {
+            Some("rate limited by upstream")
+        }
+        _ => None,
+    }
+}
+
 /// Preserve quota/billing/usage-limit facts on OpenAI-family 429 failures for
 /// the explicit whole-call classifier. The typed cause and retry hint carry
 /// the inputs to acquisition policy. Read code, type and message from an
 /// error object or flat error body and represent a recognized limit with a
 /// fixed diagnostic.
-/// The existing request timeout and caller cancellation govern the body read.
-#[cfg_attr(
-    not(any(feature = "builtins", feature = "provider-protocol-common")),
-    allow(dead_code)
-)]
-pub(crate) async fn openai_rate_limit_detail(
-    response: reqwest::Response,
-    cause: ProviderError,
-    cancel: &CancellationToken,
-) -> ProviderError {
-    let body = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return ProviderError::Cancelled,
-        body = response.bytes() => body,
-    };
-    let Ok(body) = body else { return cause };
-    let Ok(body) = serde_json::from_slice::<serde_json::Value>(&body) else {
+#[cfg(any(
+    feature = "provider-openai-chat",
+    feature = "provider-openai-responses"
+))]
+pub(crate) fn openai_rate_limit_detail(body: Option<&[u8]>, cause: ProviderError) -> ProviderError {
+    let Some(body) = body.and_then(|body| serde_json::from_slice::<serde_json::Value>(body).ok())
+    else {
         return cause;
     };
     let error = body.get("error").unwrap_or(&body);
@@ -123,7 +222,7 @@ pub(crate) async fn openai_rate_limit_detail(
                 .is_some_and(|detail| crate::retry::non_retryable_limit_pattern().is_match(detail))
         });
     if veto {
-        crate::stream::setup_failure_with_detail(cause, "rate limited: quota exceeded")
+        cause.with_assistant_error_detail(Some("rate limited: quota exceeded"))
     } else {
         cause
     }
@@ -132,7 +231,7 @@ pub(crate) async fn openai_rate_limit_detail(
 /// Read the bounded response prefix needed for provider-specific error
 /// classification.
 ///
-/// Gemini-compatible and Bedrock HTTP 400 bodies use this path. The read retains at
+/// Gemini-compatible, Codex and Bedrock HTTP error bodies use this path. The read retains at
 /// most 8 KiB, completes within one second when the request has no timeout,
 /// respects a stricter request timeout, and remains cancellation-aware. Errors
 /// never include provider-controlled response text. A declared or observed
@@ -206,6 +305,7 @@ pub struct ProxyConfig {
     /// Proxy URL (e.g. `http://proxy.example.com:8080`).
     pub url: Option<String>,
     /// Comma-separated host patterns to exclude from proxying.
+    /// A `host:port` pattern excludes only that port.
     pub no_proxy: Option<String>,
 }
 
@@ -217,6 +317,48 @@ impl ProxyConfig {
         if self.no_proxy.as_ref().is_some_and(|s| s.trim().is_empty()) {
             self.no_proxy = None;
         }
+    }
+
+    fn reqwest_proxy(&self) -> Result<Option<reqwest::Proxy>, reqwest::Error> {
+        let Some(url) = &self.url else {
+            return Ok(None);
+        };
+        let mut proxy = reqwest::Proxy::all(url)?;
+        let Some(bypass) = &self.no_proxy else {
+            return Ok(Some(proxy));
+        };
+        let ports: Vec<_> = bypass
+            .split(',')
+            .filter_map(|rule| {
+                let (host, port) = rule.trim().rsplit_once(':')?;
+                if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+                    return None;
+                }
+                Some((host.to_ascii_lowercase(), port.parse::<u16>().ok()?))
+            })
+            .collect();
+        if !ports.is_empty() {
+            let url = url.to_owned();
+            proxy = reqwest::Proxy::custom(move |target| {
+                let bypass = ports.iter().any(|(pattern, port)| {
+                    if target.port_or_known_default() != Some(*port) {
+                        return false;
+                    }
+                    let Some(host) = target.host_str() else {
+                        return false;
+                    };
+                    if let Some(suffix) = pattern.strip_prefix('*') {
+                        host.ends_with(suffix)
+                    } else if pattern.starts_with('.') {
+                        host.ends_with(pattern)
+                    } else {
+                        host.eq_ignore_ascii_case(pattern)
+                    }
+                });
+                (!bypass).then(|| url.clone())
+            });
+        }
+        Ok(Some(proxy.no_proxy(reqwest::NoProxy::from_string(bypass))))
     }
 }
 
@@ -235,12 +377,29 @@ pub struct HttpClient {
         not(any(feature = "builtins", feature = "provider-protocol-common")),
         allow(dead_code)
     )]
-    websocket: reqwest::Client,
+    http1_direct: reqwest::Client,
+    #[cfg(feature = "provider-anthropic")]
+    federation_messages: std::sync::Arc<FederationMessagesTransport>,
     max_idle_per_host: usize,
     idle_timeout: Duration,
     proxy_config: ProxyConfig,
     tls_options: Option<TlsOptions>,
     redirect_policy: RedirectPolicy,
+}
+
+#[cfg(feature = "provider-anthropic")]
+struct FederationMessagesTransport {
+    tls: rustls::ClientConfig,
+    client: std::sync::OnceLock<Result<reqwest::Client, HttpClientBuildError>>,
+}
+
+#[cfg(feature = "provider-anthropic")]
+impl std::fmt::Debug for FederationMessagesTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FederationMessagesTransport")
+            .field("initialized", &self.client.get().is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpClient {
@@ -269,7 +428,50 @@ impl HttpClient {
         allow(dead_code)
     )]
     pub(crate) fn websocket_client(&self) -> &reqwest::Client {
-        &self.websocket
+        &self.http1_direct
+    }
+
+    #[cfg(feature = "oauth-store")]
+    pub(crate) fn oauth_client(&self) -> Result<reqwest::Client, HttpClientBuildError> {
+        match self.tls_options.as_ref() {
+            Some(options) if options.has_client_identity() => {
+                let frozen = options
+                    .clone()
+                    .without_client_identity()
+                    .http1_only()
+                    .freeze()?;
+                self.builder()
+                    .build_client(frozen.config, true, RedirectPolicy::None)
+            }
+            _ => Ok(self.http1_direct.clone()),
+        }
+    }
+
+    /// Federation grants enforce their own origin and redirect rules.
+    #[cfg(feature = "provider-anthropic")]
+    pub(crate) fn federation_grant_client(&self) -> &reqwest::Client {
+        &self.http1_direct
+    }
+
+    /// The pinned SDK uses HTTP/1.1 for federated Messages. Keep the shared
+    /// client's generation redirect policy and its already validated trust.
+    #[cfg(feature = "provider-anthropic")]
+    pub(crate) fn federation_messages_client(
+        &self,
+    ) -> Result<&reqwest::Client, &HttpClientBuildError> {
+        if self.redirect_policy == RedirectPolicy::None {
+            return Ok(&self.http1_direct);
+        }
+        self.federation_messages
+            .client
+            .get_or_init(|| {
+                self.builder().build_client(
+                    self.federation_messages.tls.clone(),
+                    true,
+                    self.redirect_policy,
+                )
+            })
+            .as_ref()
     }
 
     /// Return the pool configuration as `(max_idle_per_host, idle_timeout)`.
@@ -280,6 +482,29 @@ impl HttpClient {
     /// Return the resolved proxy configuration.
     pub fn proxy_config(&self) -> &ProxyConfig {
         &self.proxy_config
+    }
+
+    #[cfg(feature = "builtins")]
+    pub(crate) fn with_proxy_config(
+        &self,
+        proxy: ProxyConfig,
+    ) -> Result<Self, HttpClientBuildError> {
+        self.builder().proxy(proxy).build()
+    }
+
+    #[cfg(any(
+        feature = "builtins",
+        feature = "provider-anthropic",
+        feature = "oauth-store"
+    ))]
+    fn builder(&self) -> HttpClientBuilder {
+        HttpClientBuilder {
+            max_idle_per_host: self.max_idle_per_host,
+            idle_timeout: self.idle_timeout,
+            proxy_config: self.proxy_config.clone(),
+            tls_options: self.tls_options.clone(),
+            redirect_policy: self.redirect_policy,
+        }
     }
 
     /// Return the validated TLS override, if one was supplied.
@@ -401,45 +626,51 @@ impl HttpClientBuilder {
         let defaults = TlsOptions::default();
         let frozen = self.tls_options.as_ref().unwrap_or(&defaults).freeze()?;
         // Clone the already validated TLS state, including its instance provider
-        // and client identity. Classic Upgrade uses H1 and rejects redirects;
-        // no second trust/credential/environment discovery occurs here.
-        let mut websocket_config = frozen.config.clone();
-        websocket_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let build = |config,
-                     http1_only,
-                     redirects: RedirectPolicy|
-         -> Result<reqwest::Client, HttpClientBuildError> {
-            let mut builder = reqwest::Client::builder()
-                .pool_max_idle_per_host(self.max_idle_per_host)
-                .pool_idle_timeout(Some(self.idle_timeout))
-                .retry(reqwest::retry::never())
-                .redirect(redirects.to_reqwest())
-                .referer(false)
-                .no_proxy()
-                .use_preconfigured_tls(config);
-            if http1_only {
-                builder = builder.http1_only();
-            }
-            if let Some(ref url) = self.proxy_config.url {
-                let mut proxy = reqwest::Proxy::all(url)?;
-                if let Some(ref np) = self.proxy_config.no_proxy {
-                    proxy = proxy.no_proxy(reqwest::NoProxy::from_string(np));
-                }
-                builder = builder.proxy(proxy);
-            }
-            Ok(builder.build()?)
-        };
-        let inner = build(frozen.config, frozen.http1_only, self.redirect_policy)?;
-        let websocket = build(websocket_config, true, RedirectPolicy::None)?;
+        // and client identity. The specialized H1 clients need no second
+        // trust, credential or environment discovery.
+        let mut http1_tls = frozen.config.clone();
+        http1_tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let inner = self.build_client(frozen.config, frozen.http1_only, self.redirect_policy)?;
+        #[cfg(feature = "provider-anthropic")]
+        let federation_messages = std::sync::Arc::new(FederationMessagesTransport {
+            tls: http1_tls.clone(),
+            client: std::sync::OnceLock::new(),
+        });
+        let http1_direct = self.build_client(http1_tls, true, RedirectPolicy::None)?;
         Ok(HttpClient {
             inner,
-            websocket,
+            http1_direct,
+            #[cfg(feature = "provider-anthropic")]
+            federation_messages,
             max_idle_per_host: self.max_idle_per_host,
             idle_timeout: self.idle_timeout,
             proxy_config: self.proxy_config,
             tls_options: self.tls_options,
             redirect_policy: self.redirect_policy,
         })
+    }
+
+    fn build_client(
+        &self,
+        tls: rustls::ClientConfig,
+        http1_only: bool,
+        redirects: RedirectPolicy,
+    ) -> Result<reqwest::Client, HttpClientBuildError> {
+        let mut builder = reqwest::Client::builder()
+            .pool_max_idle_per_host(self.max_idle_per_host)
+            .pool_idle_timeout(Some(self.idle_timeout))
+            .retry(reqwest::retry::never())
+            .redirect(redirects.to_reqwest())
+            .referer(false)
+            .no_proxy()
+            .use_preconfigured_tls(tls);
+        if http1_only {
+            builder = builder.http1_only();
+        }
+        if let Some(proxy) = self.proxy_config.reqwest_proxy()? {
+            builder = builder.proxy(proxy);
+        }
+        Ok(builder.build()?)
     }
 }
 

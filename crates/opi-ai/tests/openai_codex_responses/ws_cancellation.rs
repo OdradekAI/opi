@@ -37,8 +37,12 @@ async fn active_cancellation_mid_stream_ends_with_cancelled() {
             let (opcode, _) = read_frame(&mut stream).unwrap();
             assert_eq!(opcode, 1);
             write_frame(&mut stream, 1, DELTA.as_bytes());
-            // Hold the connection open; the client cancels mid-stream.
-            std::thread::sleep(std::time::Duration::from_millis(800));
+            let (opcode, payload) = read_frame(&mut stream)?;
+            assert_eq!(opcode, 8);
+            assert_eq!(payload, b"\x03\xe8done");
+            // In-flight control traffic must not prevent the bounded Close.
+            write_frame(&mut stream, 10, b"in flight");
+            write_frame(&mut stream, 8, &payload);
             Ok(())
         },
     );
@@ -50,7 +54,8 @@ async fn active_cancellation_mid_stream_ends_with_cancelled() {
     let mut error = None;
     while let Some(result) = stream.next().await {
         match result {
-            Ok(_) => cancel.cancel(),
+            Ok(AssistantStreamEvent::TextDelta { .. }) => cancel.cancel(),
+            Ok(_) => {}
             Err(found) => {
                 error = Some(found);
                 break;
@@ -64,7 +69,10 @@ async fn active_cancellation_mid_stream_ends_with_cancelled() {
         cancelled,
         "active cancellation ends the stream as Cancelled, got {error:?}"
     );
-    peer.finish().expect("peer script");
+    tokio::task::spawn_blocking(move || peer.finish())
+        .await
+        .unwrap()
+        .expect("peer script");
 }
 
 #[tokio::test]

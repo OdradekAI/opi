@@ -750,8 +750,11 @@ async fn responses_duration_excludes_auth_setup_callback_and_unpolled_time() {
 }
 
 #[tokio::test]
-async fn background_deferred_registration_submits_fetches_and_cancels() {
+async fn background_deferred_registration_submits_fetches_cancels_and_refetches() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     let server = MockServer::start().await;
+    let cancelled = std::sync::Arc::new(AtomicBool::new(false));
     let pending = serde_json::json!({
         "id": "resp_bg_1",
         "object": "response",
@@ -771,6 +774,12 @@ async fn background_deferred_registration_submits_fetches_and_cancels() {
         }],
         "usage": {"input_tokens": 12, "output_tokens": 4}
     });
+    let cancelled_response = serde_json::json!({
+        "id": "resp_bg_1",
+        "object": "response",
+        "status": "cancelled",
+        "model": "o3",
+    });
 
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
@@ -785,17 +794,29 @@ async fn background_deferred_registration_submits_fetches_and_cancels() {
         .expect(1)
         .mount(&server)
         .await;
+    let cancelled_at_fetch = cancelled.clone();
+    let cancelled_at_fetch_response = cancelled_response.clone();
     Mock::given(method("GET"))
         .and(path("/v1/responses/resp_bg_1"))
         .and(header("authorization", "Bearer test-key"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(&ready))
-        .expect(1)
+        .respond_with(move |_: &wiremock::Request| {
+            let response = if cancelled_at_fetch.load(Ordering::SeqCst) {
+                &cancelled_at_fetch_response
+            } else {
+                &ready
+            };
+            ResponseTemplate::new(200).set_body_json(response)
+        })
+        .expect(2)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/v1/responses/resp_bg_1/cancel"))
         .and(header("authorization", "Bearer test-key"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(&pending))
+        .respond_with(move |_: &wiremock::Request| {
+            assert!(!cancelled.swap(true, Ordering::SeqCst));
+            ResponseTemplate::new(200).set_body_json(&cancelled_response)
+        })
         .expect(1)
         .mount(&server)
         .await;
@@ -839,7 +860,7 @@ async fn background_deferred_registration_submits_fetches_and_cancels() {
     assert_eq!(handle.expires_at_ms, Some(4_000_000_000_000));
 
     let ready = models
-        .fetch_deferred_ready(&handle, opi_ai::api::contract::DeferredFetchCall::default())
+        .fetch_deferred(&handle, opi_ai::api::contract::DeferredFetchCall::default())
         .await
         .expect("background fetch succeeds");
     assert_eq!(ready.stop_reason, opi_ai::stream::StopReason::Stop);
@@ -862,4 +883,172 @@ async fn background_deferred_registration_submits_fetches_and_cancels() {
         )
         .await
         .expect("background cancellation endpoint succeeds");
+
+    let failure = models
+        .fetch_deferred(&handle, Default::default())
+        .await
+        .expect_err("re-fetch reports the provider's cancelled job");
+    assert!(matches!(failure.cause(), ProviderError::StreamError(_)));
+    assert_eq!(
+        failure.message().stop_reason,
+        opi_ai::stream::StopReason::Error
+    );
+    assert_eq!(failure.message().provider, handle.provider);
+    assert_eq!(failure.message().model, handle.model_id);
+    assert!(failure.message().deferred.is_none());
+    assert!(failure.message().content.is_empty());
+    assert!(
+        failure
+            .message()
+            .error_message
+            .as_deref()
+            .unwrap()
+            .contains("status 'cancelled'")
+    );
+    let requests = server.received_requests().await.unwrap();
+    let calls: Vec<_> = requests
+        .iter()
+        .map(|request| (request.method.as_str(), request.url.path()))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("POST", "/v1/responses"),
+            ("GET", "/v1/responses/resp_bg_1"),
+            ("POST", "/v1/responses/resp_bg_1/cancel"),
+            ("GET", "/v1/responses/resp_bg_1"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn background_local_cancel_disconnects_a_held_fetch_and_allows_refetch() {
+    use opi_ai::api::contract::DeferredFetchCall;
+    use opi_ai::types::deferred::DeferredHandle;
+    use std::io::ErrorKind;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
+
+    const WATCHDOG: Duration = Duration::from_secs(5);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (disconnected, closed) = oneshot::channel();
+    let peer = tokio::spawn(async move {
+        let mut disconnected = Some(disconnected);
+        for pending in [true, false] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "GET /v1/responses/resp_held HTTP/1.1\r\n");
+            let mut authorized = false;
+            loop {
+                line.clear();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                authorized |= line.eq_ignore_ascii_case("authorization: Bearer test-key\r\n");
+            }
+            assert!(authorized);
+            if pending {
+                socket.get_mut().write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 128\r\nConnection: close\r\n\r\n{",
+                ).await.unwrap();
+                match socket.read(&mut [0]).await {
+                    Ok(0) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                        ) => {}
+                    other => panic!("the client must close the incomplete response: {other:?}"),
+                }
+                disconnected.take().unwrap().send(()).unwrap();
+            } else {
+                let body = r#"{"id":"resp_held","model":"o3","status":"completed","output":[]}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len(),
+                );
+                socket
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+
+    let provider = OpenAiResponsesProvider::new(Some(format!("http://{address}")));
+    let mut models = opi_ai::Models::new();
+    models
+        .register_deferred_api(
+            provider.deferred_api().unwrap(),
+            Arc::new(opi_ai::auth::StaticAuthResolver::new(
+                opi_ai::auth::AuthScheme::Bearer,
+                secrecy::SecretString::from("test-key"),
+            )),
+            opi_ai::AuthProvenanceSource::Static,
+        )
+        .unwrap();
+    let handle = DeferredHandle {
+        provider: "openai-responses".into(),
+        model_id: "o3".into(),
+        api: "openai-responses".into(),
+        id: "resp_held".into(),
+        expires_at_ms: None,
+        poll_after_ms: None,
+        data: None,
+    };
+    let cancel = CancellationToken::new();
+    let (notice, headers_seen) = oneshot::channel();
+    let notice = Mutex::new(Some(notice));
+    let mut fetch = std::pin::pin!(models.fetch_deferred(
+        &handle,
+        DeferredFetchCall {
+            cancel: cancel.clone(),
+            callbacks: opi_ai::callbacks::RequestCallbacks::new().with_async_on_response(
+                move |status, _| {
+                    let notice = notice.lock().unwrap().take().unwrap();
+                    async move {
+                        assert_eq!(status, 200);
+                        notice.send(()).unwrap();
+                        Ok(())
+                    }
+                },
+            ),
+            ..Default::default()
+        }
+    ));
+    timeout(WATCHDOG, async {
+        tokio::select! {
+            result = fetch.as_mut() => panic!("reply body is still held: {result:?}"),
+            notice = headers_seen => notice.unwrap(),
+        }
+    })
+    .await
+    .expect("receive the HTTP headers before cancelling");
+    cancel.cancel();
+    let failure = timeout(WATCHDOG, fetch).await.unwrap().unwrap_err();
+    assert_eq!(failure.cause(), &ProviderError::Cancelled);
+    assert_eq!(
+        failure.message().stop_reason,
+        opi_ai::stream::StopReason::Aborted
+    );
+    timeout(WATCHDOG, closed)
+        .await
+        .expect("peer saw disconnect")
+        .unwrap();
+
+    let ready = timeout(WATCHDOG, models.fetch_deferred(&handle, Default::default()))
+        .await
+        .unwrap()
+        .expect("the same handle still fetches after local cancellation");
+    assert_eq!(ready.stop_reason, opi_ai::stream::StopReason::Stop);
+    assert_eq!(ready.response_id.as_deref(), Some("resp_held"));
+    timeout(WATCHDOG, peer).await.unwrap().unwrap();
 }

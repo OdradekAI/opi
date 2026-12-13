@@ -859,7 +859,7 @@ def normalize_deferred_local_cancel_before_done(steps: dict[str, dict], *, upstr
     before, cancelled, final, refetched = steps.values()
     validate_deferred_poll("source-released", final, stop="aborted")
     validate_open_deferred_poll("terminal-gate-held", before, final)
-    if upstream:
+    if upstream or cancelled["spans"][0]["settled"] is False:
         validate_open_deferred_poll("local-cancel-observed", cancelled, final)
     else:
         validate_deferred_poll("local-cancel-observed", cancelled, stop="aborted")
@@ -1210,13 +1210,15 @@ def normalize_deferred_unknown_job_id(steps: dict[str, dict], *, upstream: bool)
 
 def normalize_deferred_stream_source_cleanup(
     steps: dict[str, dict], *, upstream: bool, observes_drop_finish: bool = False,
+    aligned_delivery: bool = False,
 ) -> tuple[dict, dict]:
+    public_eof_is_early = upstream or aligned_delivery
     # Each row specifies delivery, EOF gate entry, natural EOF, source Drop and poll settlement.
     checkpoints = [
         ("terminal-gate-held", "start", False, False, False, False),
-        ("done-observed", "done", upstream, False, False, False),
+        ("done-observed", "done", public_eof_is_early, False, False, False),
     ]
-    if upstream:
+    if public_eof_is_early:
         checkpoints.append(("public-eof-observed", "eof", True, False, False, False))
     else:
         checkpoints.extend([
@@ -1224,8 +1226,8 @@ def normalize_deferred_stream_source_cleanup(
             ("public-eof-observed", "eof", True, True, True, True),
         ])
     checkpoints.append(("source-released", "result", True, True, True, True))
-    drop_settled = observes_drop_finish and not upstream
-    if not upstream:
+    drop_settled = observes_drop_finish and not public_eof_is_early
+    if not public_eof_is_early:
         checkpoints.extend([
             ("started-terminal-gate-held", "start", False, False, False, False),
             ("started-done-observed", "done", True, False, False, False),
@@ -1244,12 +1246,12 @@ def normalize_deferred_stream_source_cleanup(
         prefix = f"stop-after-{stop_after}"
         checkpoints.extend([
             (f"{prefix}-terminal-gate-held", "start", False, False, False, False),
-            (f"{prefix}-done-observed", "done", upstream, False, False, False),
+            (f"{prefix}-done-observed", "done", public_eof_is_early, False, False, False),
         ])
         tail_polled = stop_after == "pending-tail"
         if tail_polled:
             checkpoints.append((f"{prefix}-next-eof-gate-held", "pending", True, False, False, False))
-        if stop_after == "public-eof" and not upstream:
+        if stop_after == "public-eof" and not public_eof_is_early:
             checkpoints.extend([
                 (f"{prefix}-next-eof-gate-held", "pending", True, False, False, False),
                 (f"{prefix}-public-eof-observed", "eof", True, True, True, True),
@@ -1258,12 +1260,13 @@ def normalize_deferred_stream_source_cleanup(
             continue
         if stop_after == "public-eof":
             checkpoints.append((f"{prefix}-public-eof-observed", "eof", True, False, False, False))
-        gate_reached = upstream or tail_polled
+        gate_reached = public_eof_is_early or tail_polled
         checkpoints.extend([
-            (f"{prefix}-consumer-stopped", "stopped", gate_reached, False, not upstream, drop_settled),
-            (f"{prefix}-after-eof-release", "stopped", gate_reached, upstream, True, upstream or drop_settled),
+            (f"{prefix}-consumer-stopped", "stopped", gate_reached, False, not public_eof_is_early, drop_settled),
+            (f"{prefix}-after-eof-release", "stopped", gate_reached, public_eof_is_early, True,
+             public_eof_is_early or drop_settled),
         ])
-    if not upstream:
+    if not public_eof_is_early:
         checkpoints.extend([
             ("cancel-after-done-terminal-gate-held", "start", False, False, False, False),
             ("cancel-after-done-done-observed", "done", False, False, False, False),
@@ -1316,12 +1319,15 @@ def normalize_deferred_stream_source_cleanup(
                         upstream=upstream, dropped=dropped)
         if upstream:
             validate_pi_cleanup(name, observed, returned=False, eof=eof)
-        if drop_settled and name.startswith("stop-after-"):
+        if (drop_settled and name.startswith("stop-after-")) or (aligned_delivery and not upstream):
             finishes = step["poll_finish_source_dropped"]
             valid = (isinstance(finishes, list) and len(finishes) == int(settled)
                      and all(source_dropped is True for source_dropped in finishes))
             if not valid:
                 raise ValueError(f"{name}: expected exactly one poll finish after source release at settlement")
+        if aligned_delivery and not upstream and name == "public-eof-observed":
+            if step["cleanup_join_pending"] is not True:
+                raise ValueError("explicit cleanup join must remain pending at public EOF")
         if settled:
             if (step["spans"], step["measurements"]) != (final["spans"], final["measurements"]):
                 raise ValueError(f"{name}: expected the complete settled poll record")
@@ -1333,12 +1339,16 @@ def normalize_deferred_stream_source_cleanup(
             "poll_settled": step["spans"][0]["settled"],
         } | ({"source_finally_calls": observed["source_finally_calls"]} if upstream
              else {"source_dropped": observed["source_dropped"]})
+        if aligned_delivery:
+            released = states[name].pop("source_finally_calls") == 1 if upstream else states[name].pop("source_dropped")
+            states[name]["source_released"] = released
         if cancelled is not None:
             states[name]["local_cancelled"] = step["local_cancelled"]
-    # Compare the eager Pi entry with the started Rust entry.
+    # Compare the eager Pi entry with the public Rust fetch entry. Older
+    # traces separate direct and started collectors.
     public_delivery_names = (
         ("terminal-gate-held", "done-observed", "public-eof-observed", "source-released")
-        if upstream else
+        if public_eof_is_early else
         ("started-terminal-gate-held", "started-done-observed", "started-public-eof-observed", "started-result-observed")
     )
     return {
@@ -1354,7 +1364,7 @@ def compare_traces(upstream: dict[str, Any], rust: dict[str, Any], scenario: str
     try:
         if upstream["id"] != scenario or upstream["sourceAssertions"] != "passed":
             raise ValueError("upstream scenario/assertion identity mismatch")
-        schemas = (2, 3) if scenario == DEFERRED_STREAM_SOURCE_CLEANUP else (2,)
+        schemas = (2, 3, 4) if scenario == DEFERRED_STREAM_SOURCE_CLEANUP else (2,)
         if rust["schemaVersion"] not in schemas or rust["runtime"] != "rust" or rust["scenario"] != scenario:
             raise ValueError("Rust trace identity/schema mismatch")
         upstream_steps = indexed_steps(upstream["trace"], "step")
@@ -1434,11 +1444,17 @@ def compare_traces(upstream: dict[str, Any], rust: dict[str, Any], scenario: str
             actual, rust_state = normalize_deferred_unknown_job_id(rust_steps, upstream=False)
             difference = {"id": "deferred-unknown-job-id", "upstream": upstream_state, "rust": rust_state}
         elif scenario == DEFERRED_STREAM_SOURCE_CLEANUP:
-            expected, upstream_state = normalize_deferred_stream_source_cleanup(upstream_steps, upstream=True)
+            aligned_delivery = rust["schemaVersion"] == 4
+            expected, upstream_state = normalize_deferred_stream_source_cleanup(
+                upstream_steps, upstream=True, aligned_delivery=aligned_delivery,
+            )
             actual, rust_state = normalize_deferred_stream_source_cleanup(
                 rust_steps, upstream=False, observes_drop_finish=rust["schemaVersion"] == 3,
+                aligned_delivery=aligned_delivery,
             )
-            difference = {"id": "deferred-stream-source-cleanup", "upstream": upstream_state, "rust": rust_state}
+            difference = None if aligned_delivery and upstream_state == rust_state else {
+                "id": "deferred-stream-source-cleanup", "upstream": upstream_state, "rust": rust_state,
+            }
         else:
             details = rust["runtimeDetails"]
             if details["consumer_handle_dropped"] is not False or details["result_observed"] is not True:

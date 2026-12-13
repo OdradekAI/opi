@@ -72,7 +72,7 @@
   "arguments": "é",
   "pi_normalized": "é",
   "pi_passes_typebox": true,
-  "expected": "valid"
+  "expected": "invalid"
  },
  {
   "id": "grapheme-max-zwj",
@@ -83,7 +83,7 @@
   "arguments": "👩‍💻",
   "pi_normalized": "👩‍💻",
   "pi_passes_typebox": true,
-  "expected": "valid"
+  "expected": "invalid"
  },
  {
   "id": "grapheme-max-flag",
@@ -94,7 +94,7 @@
   "arguments": "🇨🇳",
   "pi_normalized": "🇨🇳",
   "pi_passes_typebox": true,
-  "expected": "valid"
+  "expected": "invalid"
  },
  {
   "id": "content-base64",
@@ -164,7 +164,8 @@
   "arguments": 3,
   "pi_normalized": 3,
   "pi_passes_typebox": true,
-  "expected": "valid"
+  "expected": "valid",
+  "pi_1_6_1_expected": "invalid"
  },
  {
   "id": "regex-u1680",

@@ -91,7 +91,12 @@ pub async fn resolve_direct_metadata_token(
             Some(NON_RESIDENT_TIMEOUT)
         },
     };
-    let (response, sends) = send_with_gaxios_retry(transport, request, &METADATA_BUDGET).await?;
+    let (response, sends) = send_with_gaxios_retry(
+        |request| transport.send_metadata(request),
+        request,
+        &METADATA_BUDGET,
+    )
+    .await?;
     if response.status != 200 {
         return Err(AdcResolutionError::ExchangeRejected {
             status: response.status,

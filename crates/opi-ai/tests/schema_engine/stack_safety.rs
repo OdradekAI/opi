@@ -1,6 +1,6 @@
 //! Deep schema lifecycle checks in a child process with a 2 MiB worker stack.
 
-use opi_ai::schema::{SchemaError, compile};
+use opi_ai::schema::{CompileOptions, Draft, SchemaError, compile, compile_with_options};
 use serde_json::{Value, json};
 
 fn ordinary_stack_subprocess(name: &str, test: fn()) {
@@ -69,9 +69,13 @@ fn deep_local_ref_search() {
                 .as_object_mut()
                 .unwrap()
                 .insert("$ref".into(), json!(reference));
-            let compiled = compile(schema).unwrap();
-            assert_eq!(compiled.check(&json!(1)), Ok(reference == "#target"));
-            drop(compiled);
+            match compile(schema) {
+                Ok(compiled) if reference == "#target" => {
+                    assert_eq!(compiled.check(&json!(1)), Ok(true))
+                }
+                Err(SchemaError::UnresolvedRef { reference }) => assert_eq!(reference, "#missing"),
+                other => panic!("unexpected admission result: {other:?}"),
+            }
         }
     });
 }
@@ -81,5 +85,54 @@ fn deep_compile_error_releases_owned_schema() {
     ordinary_stack_subprocess("deep_compile_error_releases_owned_schema", || {
         let schema = nested_all_of(json!({"pattern":"["}));
         assert!(matches!(compile(schema), Err(SchemaError::Regex { .. })));
+    });
+}
+
+#[test]
+fn late_regex_error_releases_deep_conversion_copies() {
+    ordinary_stack_subprocess("late_regex_error_releases_deep_conversion_copies", || {
+        let mut deep = Value::Null;
+        for _ in 0..10_000 {
+            deep = Value::Array(vec![deep]);
+        }
+        let mut input = json!({"child": {}});
+        input["deep"] = deep;
+        // The optional-null pass reaches an ignored child. The primitive pass
+        // separately reaches an ignored applicator after resolving the ref.
+        for (keyword, schema, path) in [
+            (
+                "properties",
+                json!({"child": {"patternProperties": {"[": true}}}),
+                "/properties/child/patternProperties/[",
+            ),
+            (
+                "allOf",
+                json!([{"type":"object", "patternProperties": {"[": true}}]),
+                "/allOf/0/patternProperties/[",
+            ),
+        ] {
+            let mut root = json!({
+                "$ref": "#/definitions/object",
+                "definitions": {"object": {"type": "object"}}
+            });
+            root[keyword] = schema;
+            let compiled = compile_with_options(
+                root,
+                CompileOptions {
+                    draft: Draft::Draft7,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(compiled.check(&input), Ok(true));
+            assert!(
+                matches!(compiled.coerce(&input), Err(SchemaError::Regex { path: actual, .. }) if actual == path)
+            );
+        }
+        // The unmodified caller-owned JSON still uses serde_json's drop.
+        let mut remaining = input.as_object_mut().unwrap().shift_remove("deep").unwrap();
+        while let Value::Array(mut array) = remaining {
+            remaining = array.pop().unwrap();
+        }
     });
 }

@@ -1,0 +1,120 @@
+[
+  {
+    "id": "aws-explicit", "provider": "amazon-bedrock", "storedKey": "stored-aws", "apiKey": "explicit-aws",
+    "lookup": "ready", "key": "explicit-aws", "reads": 0, "result": "text", "modelAuth": "Bearer explicit-aws"
+  },
+  {
+    "id": "aws-unavailable-store", "provider": "amazon-bedrock", "storeUnavailable": true, "apiKey": "offline-aws",
+    "lookup": "ready", "key": "offline-aws", "reads": 0, "result": "text", "modelAuth": "Bearer offline-aws"
+  },
+  {
+    "id": "aws-empty-explicit", "provider": "amazon-bedrock", "storedKey": "stored-aws", "apiKey": "",
+    "env": {"AWS_BEARER_TOKEN_BEDROCK": "scoped-aws"},
+    "lookup": "ready", "resolvedKey": "scoped-aws", "reads": 0, "result": "text", "modelAuth": "Bearer scoped-aws"
+  },
+  {
+    "id": "aws-scoped-bearer", "provider": "amazon-bedrock", "env": {"AWS_BEARER_TOKEN_BEDROCK": "scoped-aws"},
+    "ambient": {"AWS_BEARER_TOKEN_BEDROCK": "ambient-aws"},
+    "lookup": "ready", "resolvedKey": "scoped-aws", "reads": 1, "result": "text", "modelAuth": "Bearer scoped-aws"
+  },
+  {
+    "id": "aws-scoped-pair", "provider": "amazon-bedrock",
+    "storedEnv": {"AWS_ACCESS_KEY_ID": "stored-access", "AWS_SECRET_ACCESS_KEY": "stored-secret", "AWS_REGION": "us-east-1"},
+    "env": {"AWS_ACCESS_KEY_ID": "scoped-access", "AWS_SECRET_ACCESS_KEY": "scoped-secret", "AWS_SESSION_TOKEN": "scoped-session", "AWS_REGION": "us-west-2"},
+    "lookup": "ready", "reads": 1, "result": "text", "modelAuth": "SigV4 scoped-access@us-west-2", "session": "scoped-session"
+  },
+  {
+    "id": "aws-missing", "provider": "amazon-bedrock", "apiKey": "",
+    "lookup": "missing", "reads": 0, "result": "error"
+  },
+  {
+    "id": "aws-cancelled", "provider": "amazon-bedrock", "storedKey": "stored-aws", "apiKey": "cancelled-aws", "cancelled": true,
+    "lookup": "cancelled", "reads": 0, "result": "cancelled"
+  },
+  {
+    "id": "aws-forbidden", "provider": "amazon-bedrock", "apiKey": "forbidden-aws", "forbidden": true,
+    "lookup": "ready", "key": "forbidden-aws", "reads": 0, "result": "error", "modelAuth": "Bearer forbidden-aws"
+  },
+  {
+    "id": "vertex-explicit", "provider": "google-vertex", "storedKey": "stored-vertex", "apiKey": "explicit-vertex",
+    "ambient": {"GOOGLE_CLOUD_API_KEY": "ambient-vertex"},
+    "lookup": "ready", "key": "explicit-vertex", "reads": 0, "result": "text", "modelAuth": "API key explicit-vertex"
+  },
+  {
+    "id": "vertex-unavailable-store", "provider": "google-vertex", "storeUnavailable": true, "apiKey": "offline-vertex",
+    "lookup": "ready", "key": "offline-vertex", "reads": 0, "result": "text", "modelAuth": "API key offline-vertex"
+  },
+  {
+    "id": "vertex-scoped-key", "provider": "google-vertex", "env": {"GOOGLE_CLOUD_API_KEY": "scoped-vertex"},
+    "ambient": {"GOOGLE_CLOUD_API_KEY": "ambient-vertex"},
+    "lookup": "ready", "key": "scoped-vertex", "reads": 1, "result": "text", "modelAuth": "API key scoped-vertex"
+  },
+  {
+    "id": "vertex-stored-key", "provider": "google-vertex", "storedKey": "stored-vertex", "env": {"GOOGLE_CLOUD_API_KEY": "scoped-vertex"},
+    "lookup": "ready", "key": "stored-vertex", "reads": 1, "result": "text", "modelAuth": "API key stored-vertex"
+  },
+  {
+    "id": "vertex-empty-explicit", "provider": "google-vertex", "storedKey": "stored-vertex", "apiKey": "",
+    "ambient": {"GOOGLE_CLOUD_API_KEY": "ambient-vertex"},
+    "lookup": "missing", "reads": 0, "result": "error"
+  },
+  {
+    "id": "vertex-scoped-adc", "provider": "google-vertex", "adc": true,
+    "storedEnv": {"GOOGLE_APPLICATION_CREDENTIALS": "@missing", "GOOGLE_CLOUD_PROJECT": "stored-project", "GOOGLE_CLOUD_LOCATION": "us-central1"},
+    "env": {"GOOGLE_APPLICATION_CREDENTIALS": "@adc", "GOOGLE_CLOUD_PROJECT": "scoped-project", "GOOGLE_CLOUD_LOCATION": "global"},
+    "lookup": "ready", "resolvedKey": "fixture-sts-token", "reads": 1, "result": "text", "modelAuth": "Bearer fixture-sts-token"
+  },
+  {
+    "id": "vertex-marker-adc", "provider": "google-vertex", "adc": true, "storedKey": "stored-vertex", "apiKey": "gcp-vertex-credentials",
+    "ambient": {"GOOGLE_CLOUD_API_KEY": "ambient-vertex"},
+    "env": {"GOOGLE_APPLICATION_CREDENTIALS": "@adc", "GOOGLE_CLOUD_PROJECT": "scoped-project", "GOOGLE_CLOUD_LOCATION": "global"},
+    "lookup": "ready", "key": "gcp-vertex-credentials", "resolvedKey": "fixture-sts-token", "reads": 0, "result": "text", "modelAuth": "Bearer fixture-sts-token"
+  },
+  {
+    "id": "vertex-cancelled", "provider": "google-vertex", "storedKey": "stored-vertex", "apiKey": "cancelled-vertex", "cancelled": true,
+    "lookup": "cancelled", "reads": 0, "result": "cancelled"
+  },
+  {
+    "id": "vertex-forbidden", "provider": "google-vertex", "apiKey": "forbidden-vertex", "forbidden": true,
+    "lookup": "ready", "key": "forbidden-vertex", "reads": 0, "result": "error", "modelAuth": "API key forbidden-vertex"
+  },
+  {
+    "id": "vertex-express-prefix", "provider": "google-vertex", "apiKey": "fixture-vertex",
+    "vertexEndpoint": {"dedicated": "/edge/", "prefix": "edge/v1"},
+    "lookup": "ready", "key": "fixture-vertex", "reads": 0, "result": "text", "modelAuth": "API key fixture-vertex"
+  },
+  {
+    "id": "vertex-adc-prefix", "provider": "google-vertex", "adc": true,
+    "vertexEndpoint": {"dedicated": "/edge/", "prefix": "edge/v1"},
+    "env": {"GOOGLE_APPLICATION_CREDENTIALS": "@adc", "GOOGLE_CLOUD_PROJECT": "scoped-project", "GOOGLE_CLOUD_LOCATION": "global"},
+    "lookup": "ready", "resolvedKey": "fixture-sts-token", "reads": 1, "result": "text", "modelAuth": "Bearer fixture-sts-token"
+  },
+  {
+    "id": "vertex-express-versioned", "provider": "google-vertex", "apiKey": "fixture-vertex",
+    "vertexEndpoint": {"dedicated": "/edge/v1beta1/nested/", "prefix": "edge/v1beta1/nested"},
+    "lookup": "ready", "key": "fixture-vertex", "reads": 0, "result": "text", "modelAuth": "API key fixture-vertex"
+  },
+  {
+    "id": "vertex-adc-versioned", "provider": "google-vertex", "adc": true,
+    "vertexEndpoint": {"dedicated": "/v1/projects/deployed/locations/us-east4/", "prefix": "v1/projects/deployed/locations/us-east4"},
+    "env": {"GOOGLE_APPLICATION_CREDENTIALS": "@adc", "GOOGLE_CLOUD_PROJECT": "scoped-project", "GOOGLE_CLOUD_LOCATION": "global"},
+    "lookup": "ready", "resolvedKey": "fixture-sts-token", "reads": 1, "result": "text", "modelAuth": "Bearer fixture-sts-token"
+  },
+  {
+    "id": "vertex-adc-generic", "provider": "google-vertex", "adc": true,
+    "vertexEndpoint": {"generic": "/gateway/v2/", "prefix": "gateway/v2"},
+    "env": {"GOOGLE_APPLICATION_CREDENTIALS": "@adc", "GOOGLE_CLOUD_PROJECT": "scoped-project", "GOOGLE_CLOUD_LOCATION": "global"},
+    "lookup": "ready", "resolvedKey": "fixture-sts-token", "reads": 1, "result": "text", "modelAuth": "Bearer fixture-sts-token"
+  },
+  {
+    "id": "vertex-adc-dedicated-precedence", "provider": "google-vertex", "adc": true,
+    "vertexEndpoint": {"dedicated": "/selected/v1beta/", "generic": "/alternate/v2/", "prefix": "selected/v1beta"},
+    "env": {"GOOGLE_APPLICATION_CREDENTIALS": "@adc", "GOOGLE_CLOUD_PROJECT": "scoped-project", "GOOGLE_CLOUD_LOCATION": "global"},
+    "lookup": "ready", "resolvedKey": "fixture-sts-token", "reads": 1, "result": "text", "modelAuth": "Bearer fixture-sts-token"
+  },
+  {
+    "id": "vertex-express-version-lookalike", "provider": "google-vertex", "apiKey": "fixture-vertex",
+    "vertexEndpoint": {"dedicated": "/edge/v1beta-test/", "prefix": "edge/v1beta-test/v1"},
+    "lookup": "ready", "key": "fixture-vertex", "reads": 0, "result": "text", "modelAuth": "API key fixture-vertex"
+  }
+]

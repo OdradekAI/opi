@@ -5,6 +5,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use opi_ai::auth::adc::native::{
+    AdcSourceHttpError, AdcSourceRequest, AdcSourceTransport, ReqwestAdcTransport,
+};
 use opi_ai::http::{HttpClient, HttpClientBuilder, ProxyConfig, TlsOptions};
 use rustls::{
     ServerConfig,
@@ -192,6 +195,114 @@ async fn https_proxy_outer_tls_connect_tunnel_inner_tls() {
     let _ = proxy_task.await;
     let _ = target_stop.send(());
     let _ = target_task.await;
+}
+
+#[tokio::test]
+async fn adc_http_source_tunnels_only_through_a_trusted_https_proxy() {
+    use std::time::Duration;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let origin = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(header("authorization", "Basic synthetic-credential"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("fixture token response"))
+        .expect(1)
+        .mount(&origin)
+        .await;
+    let (proxy_url, connects, stop, proxy_task) = start_https_proxy(*origin.address()).await;
+    let request = AdcSourceRequest {
+        method: "POST".to_owned(),
+        url: format!("{}/token?fixture=1", origin.uri()),
+        headers: vec![(
+            "authorization".to_owned(),
+            "Basic synthetic-credential".to_owned(),
+        )],
+        body: Some("subject_token=synthetic".to_owned()),
+        timeout: Some(Duration::from_secs(5)),
+    };
+
+    let untrusted = ReqwestAdcTransport::with_extra_roots_pem(
+        tls_fixtures::CERT_OTHER_CA.as_bytes(),
+        Some(&proxy_url),
+    )
+    .unwrap();
+    assert_eq!(
+        untrusted.send(request.clone()).await.unwrap_err(),
+        AdcSourceHttpError::Network
+    );
+    assert_eq!(connects.load(Ordering::SeqCst), 0);
+    assert!(origin.received_requests().await.unwrap().is_empty());
+
+    let trusted = ReqwestAdcTransport::with_extra_roots_pem(
+        tls_fixtures::CERT_CA.as_bytes(),
+        Some(&proxy_url),
+    )
+    .unwrap();
+    let reply = trusted.send(request).await.unwrap();
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, b"fixture token response");
+    assert_eq!(connects.load(Ordering::SeqCst), 1);
+    let observed = origin.received_requests().await.unwrap();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].url.query(), Some("fixture=1"));
+    assert_eq!(observed[0].body, b"subject_token=synthetic");
+    let _ = stop.send(());
+    proxy_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn aws_source_tls_proxy_carries_service_requests_and_keeps_metadata_direct() {
+    use std::time::Duration;
+
+    use opi_ai::auth::aws::source_http::{
+        AwsSourceTransport, ReqwestSourceTransport, SourceHttpMethod, SourceHttpRequest,
+    };
+
+    let (url, stats, target_stop, target) = start_tls_target().await;
+    let addr = url.trim_start_matches("https://").parse().unwrap();
+    let (proxy_url, connects, proxy_stop, proxy) = start_https_proxy(addr).await;
+    let sources = ReqwestSourceTransport::with_extra_roots_pem(
+        tls_fixtures::CERT_CA.as_bytes(),
+        Some(&proxy_url),
+    )
+    .unwrap();
+    let service = sources
+        .send_service(SourceHttpRequest {
+            method: SourceHttpMethod::Post,
+            url: format!("{url}/sts"),
+            headers: vec![(
+                "authorization".to_owned(),
+                "Bearer synthetic-service".to_owned(),
+            )],
+            body: Some(b"token=synthetic".to_vec()),
+            timeout: Some(Duration::from_secs(5)),
+        })
+        .await
+        .unwrap();
+    assert_eq!(service.status, 200);
+    let metadata = sources
+        .send(SourceHttpRequest {
+            method: SourceHttpMethod::Get,
+            url: format!("{url}/metadata"),
+            headers: Vec::new(),
+            body: None,
+            timeout: Some(Duration::from_secs(5)),
+        })
+        .await
+        .unwrap();
+    assert_eq!(metadata.status, 200);
+    assert_eq!(connects.load(Ordering::SeqCst), 1);
+    let observed = stats.requests();
+    assert_eq!(observed.len(), 2);
+    assert_eq!(bearer_of(&observed[0]), Some("Bearer synthetic-service"));
+    assert_eq!(bearer_of(&observed[1]), None);
+
+    let _ = proxy_stop.send(());
+    proxy.await.unwrap();
+    let _ = target_stop.send(());
+    target.await.unwrap();
 }
 
 #[tokio::test]

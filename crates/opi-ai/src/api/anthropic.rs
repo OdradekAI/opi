@@ -4,14 +4,20 @@
 //! serialization, status/auth handling, streaming and native chat options.
 //! The Provider profile lives in [`crate::providers::anthropic`].
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use futures_util::{StreamExt, stream};
 use secrecy::ExposeSecret;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::api::shared::copilot_headers::github_copilot_route_headers;
+use crate::api::github_copilot_headers::{
+    github_copilot_route_headers, is_github_copilot_managed_header, project_copilot_auth,
+};
+use crate::api::shared::headers::chat::{ChatHeaders, OptionsOverlay, anthropic_beta_option};
+use crate::api::shared::headers::fetch_header_value;
+use crate::api::strict_tool_limits;
+use crate::auth::anthropic_federation::{FederationCache, OAUTH_API_BETA};
 use crate::auth::{AuthInvalidPolicy, AuthScheme, ResolvedAuth};
 use crate::message::{AssistantContent, AssistantMessage, ToolCall};
 use crate::model_info::{AnthropicMessagesCompat, ModelInfo, WireCompat};
@@ -22,6 +28,8 @@ use crate::provider::{
 use crate::stream::{
     AssistantStreamEvent, CancelAwareReceiverStream, StopReason, Usage, send_or_cancel,
 };
+
+pub(crate) mod threads;
 
 // ---------------------------------------------------------------------------
 // SSE line parser
@@ -696,6 +704,7 @@ fn project_oauth_tool_names(body: &mut serde_json::Value) {
 
 struct CompiledAnthropicRequest {
     body: serde_json::Value,
+    message_threads: bool,
     provider_thinking_level: Option<String>,
     preferred_strict_names: Vec<String>,
     strict_tools: Vec<crate::message::ToolDef>,
@@ -721,6 +730,7 @@ fn preferred_strict_names(tools: &[crate::message::ToolDef]) -> Vec<String> {
 pub struct AnthropicMapper {
     snapshot: crate::stream::ProducerSnapshot,
     partial: AssistantMessage,
+    started: bool,
     /// Trusted declarations of the strict-dispatched tools on this call
     /// (task 20.11): their returned arguments normalize nulls back onto the
     /// original schema at finalization.
@@ -744,6 +754,8 @@ enum BlockState {
         id: String,
         name: String,
         partial_json: String,
+        draft: crate::streaming_json::text::DraftText,
+        closed: bool,
     },
     Thinking {
         thinking: String,
@@ -855,6 +867,20 @@ impl AnthropicMapper {
         if let Some(model_info) = &self.model_info {
             model_info.apply_response_cost(&mut self.partial);
         }
+        if matches!(
+            self.partial.stop_reason,
+            StopReason::Stop | StopReason::ToolUse
+        ) && self
+            .blocks
+            .iter()
+            .any(|block| matches!(block, BlockState::ToolUse { closed: false, .. }))
+        {
+            return vec![Err(self.failure(ProviderError::StreamError(
+                ProviderErrorSummary::attested_static(
+                    "Anthropic completed with an unfinished tool block",
+                ),
+            )))];
+        }
         vec![Ok(AssistantStreamEvent::Done {
             reason: self.partial.stop_reason,
             message: self.partial.clone(),
@@ -874,6 +900,7 @@ impl AnthropicMapper {
         Self {
             snapshot: crate::stream::ProducerSnapshot::default(),
             partial: empty_assistant_message(provider_id),
+            started: false,
             strict_tools: std::collections::HashMap::new(),
             oauth_tool_names: Vec::new(),
             blocks: Vec::new(),
@@ -887,6 +914,12 @@ impl AnthropicMapper {
 
     pub(crate) fn set_model_info(&mut self, model_info: Option<crate::model_info::ModelInfo>) {
         self.model_info = model_info;
+    }
+
+    fn take_start(&mut self) -> Option<AssistantStreamEvent> {
+        (!std::mem::replace(&mut self.started, true)).then(|| AssistantStreamEvent::Start {
+            partial: self.partial.clone(),
+        })
     }
 
     /// Record the strict-dispatched tools of this call (task 20.11,
@@ -940,8 +973,7 @@ impl AnthropicMapper {
                 if let Some(model_info) = &self.model_info {
                     model_info.apply_response_cost(&mut self.partial);
                 }
-                let start = self.partial.clone();
-                vec![Ok(AssistantStreamEvent::Start { partial: start })]
+                self.take_start().map(Ok).into_iter().collect()
             }
             AnthropicEvent::ContentBlockStart {
                 index: _,
@@ -973,12 +1005,15 @@ impl AnthropicMapper {
                             id: id.clone(),
                             name: name.clone(),
                             partial_json: String::new(),
+                            draft: Default::default(),
+                            closed: false,
                         });
                         self.partial.content.push(AssistantContent::ToolCall {
                             tool_call: ToolCall {
                                 id,
                                 name,
                                 arguments: String::new(),
+                                namespace: None,
                                 arguments_error: None,
                                 signature: None,
                             },
@@ -1040,21 +1075,31 @@ impl AnthropicMapper {
                         })]
                     }
                     DeltaData::InputJson { partial_json } => {
-                        if let Some(BlockState::ToolUse {
-                            partial_json: acc, ..
-                        }) = self.blocks.get_mut(index)
-                        {
-                            acc.push_str(&partial_json);
-                        }
                         if let Some(AssistantContent::ToolCall { tool_call }) =
                             self.partial.content.get_mut(index)
                         {
                             tool_call.arguments.push_str(&partial_json);
                         }
+                        let partial = if let Some(BlockState::ToolUse {
+                            partial_json: acc,
+                            draft,
+                            ..
+                        }) = self.blocks.get_mut(index)
+                        {
+                            acc.push_str(&partial_json);
+                            crate::stream::ToolCallDeltaPartial::from_append(
+                                &mut self.partial,
+                                content_index,
+                                draft,
+                                &partial_json,
+                            )
+                        } else {
+                            self.partial.clone().into()
+                        };
                         vec![Ok(AssistantStreamEvent::ToolCallDelta {
                             content_index,
                             delta: partial_json,
-                            partial: self.partial.clone(),
+                            partial,
                         })]
                     }
                     DeltaData::Thinking { thinking } => {
@@ -1086,7 +1131,7 @@ impl AnthropicMapper {
             }
             AnthropicEvent::ContentBlockStop { index } => {
                 let content_index = index;
-                match self.blocks.get(index) {
+                match self.blocks.get_mut(index) {
                     Some(BlockState::Text { text }) => {
                         let content = text.clone();
                         vec![Ok(AssistantStreamEvent::TextEnd {
@@ -1099,7 +1144,11 @@ impl AnthropicMapper {
                         id,
                         name,
                         partial_json,
+                        draft,
+                        closed,
                     }) => {
+                        *closed = true;
+                        *draft = Default::default();
                         // Final textual arguments are parsed once at block
                         // end: empty normalizes to `{}`, repairable escapes
                         // stay literal, anything else keeps the owned raw
@@ -1126,6 +1175,7 @@ impl AnthropicMapper {
                             id: id.clone(),
                             name: name.clone(),
                             arguments: arguments.clone(),
+                            namespace: None,
                             arguments_error,
                             signature: None,
                         };
@@ -1173,18 +1223,12 @@ impl AnthropicMapper {
                 Vec::new()
             }
             AnthropicEvent::MessageStop => {
-                if let Some(model_info) = &self.model_info {
-                    model_info.apply_response_cost(&mut self.partial);
-                }
+                self.pending_terminal = true;
                 if self.defer_terminal {
-                    self.pending_terminal = true;
-                    return Vec::new();
+                    Vec::new()
+                } else {
+                    self.flush_pending_terminal()
                 }
-                self.saw_done = true;
-                vec![Ok(AssistantStreamEvent::Done {
-                    reason: self.partial.stop_reason,
-                    message: self.partial.clone(),
-                })]
             }
             AnthropicEvent::Error { message: _ } => {
                 // Preserve state that did not produce a public event (usage,
@@ -1238,7 +1282,7 @@ fn empty_assistant_message(provider_id: &str) -> AssistantMessage {
 
 /// Required tags for the pinned Anthropic OAuth protocol. Header-owned bearer
 /// auth and proxy credentials do not select this protocol.
-const ANTHROPIC_OAUTH_BETA_HEADER: &str = "claude-code-20250219,oauth-2025-04-20";
+const CLAUDE_CODE_USER_AGENT: &str = "claude-cli/2.1.322";
 
 /// Neutral public text substituted for the raw upstream Anthropic
 /// `error.message`. A proxy may echo credential material or request fragments
@@ -1334,6 +1378,7 @@ pub struct AnthropicMessagesWireAdapter {
     headers: crate::api::shared::headers::ProviderHeaders,
     auth_invalid_policy: AuthInvalidPolicy,
     direct_oauth_beta: bool,
+    beta_messages_query: bool,
     copilot_headers: bool,
     client: Arc<crate::http::HttpClient>,
     federation: crate::auth::anthropic_federation::FederationCache,
@@ -1365,6 +1410,7 @@ impl AnthropicMessagesWireAdapter {
             headers: provider.headers,
             auth_invalid_policy: provider.auth_invalid_policy,
             direct_oauth_beta: provider.direct_oauth_beta,
+            beta_messages_query: provider.beta_messages_query,
             copilot_headers: provider.copilot_headers,
             client: provider.client,
             federation: provider.federation,
@@ -1432,18 +1478,47 @@ impl AnthropicMessagesWireAdapter {
             ) => StrictToolDisposition::StrictRequire,
             _ => StrictToolDisposition::NotStrict,
         };
-        let mut wire = serde_json::json!({
-            "name": tool.name,
-            "description": tool.description,
-            "input_schema": tool.input_schema,
-        });
-        if strict == Some(true) {
-            let converted = crate::constrained_sampling::make_strict_json_schema(
+        let mut input_schema = if strict == Some(true) {
+            crate::constrained_sampling::make_strict_json_schema(
                 &tool.input_schema,
                 &AnthropicStrictKeywordAdmission,
             )
-            .expect("resolve succeeded so the conversion succeeds");
-            wire["input_schema"] = converted;
+            .expect("resolve succeeded so the conversion succeeds")
+        } else {
+            // Anthropic accepts object declarations with these root fields.
+            // Keep nested schema keywords and the definitions they resolve against.
+            let mut projected = serde_json::json!({"type": "object"});
+            for key in [
+                "properties",
+                "required",
+                "additionalProperties",
+                "$schema",
+                "$defs",
+                "definitions",
+            ] {
+                if let Some(value) = tool.input_schema.get(key)
+                    && (!matches!(key, "properties" | "required") || !value.is_null())
+                {
+                    projected[key] = value.clone();
+                }
+            }
+            projected
+        };
+        let schema = input_schema
+            .as_object_mut()
+            .expect("projected tool schema is an object");
+        schema
+            .entry("properties")
+            .or_insert_with(|| serde_json::json!({}));
+        schema
+            .entry("required")
+            .or_insert_with(|| serde_json::json!([]));
+        let mut wire = serde_json::json!({
+            "name": tool.name,
+            "description": tool.description,
+            "input_schema": input_schema,
+        });
+        if strict == Some(true) {
             wire["strict"] = serde_json::Value::Bool(true);
         }
         Ok((wire, disposition))
@@ -1458,6 +1533,7 @@ impl AnthropicMessagesWireAdapter {
         &self,
         current_tools: &[crate::message::ToolDef],
         supports_strict: bool,
+        eager_input: bool,
         disable_preferred_strict: bool,
     ) -> Result<
         (Vec<serde_json::Value>, bool, Vec<crate::message::ToolDef>),
@@ -1467,8 +1543,11 @@ impl AnthropicMessagesWireAdapter {
         let mut has_preferred_strict = false;
         let mut strict_tools = Vec::new();
         for tool in current_tools {
-            let (wire, disposition) =
+            let (mut wire, disposition) =
                 self.project_wire_tool(tool, supports_strict, disable_preferred_strict)?;
+            if eager_input {
+                wire["eager_input_streaming"] = true.into();
+            }
             match disposition {
                 StrictToolDisposition::StrictPrefer => has_preferred_strict = true,
                 StrictToolDisposition::StrictRequire | StrictToolDisposition::NotStrict => {}
@@ -1487,20 +1566,39 @@ impl AnthropicMessagesWireAdapter {
     /// `supports_cache_control`, the request does not disable caching
     /// (`CacheRetention::Disabled`). `None` preserves the provider default,
     /// which is the ordinary ephemeral marker used by `Short`. Markers
-    /// land on the system prompt block, the last user-message text block
-    /// and the last assistant-message text block. The last real request-level
+    /// land on the system prompt and the eligible final block of a trailing
+    /// user or system message. The last real request-level
     /// tool definition carries a marker only when the resolved compatibility
     /// also permits cache control on tools; inline additions and the deferred
     /// placeholder do not inherit that breakpoint.
     /// TTL `"1h"` is used only when the model also advertises
     /// `supports_long_cache_retention`, resolved compatibility permits long
     /// retention, and the request retention is `Long`.
+    /// Applies the current session preference for strict tools and explicit
+    /// model/call beta options. This preview returns the full request and
+    /// does not execute callbacks or reserve a server-side thread.
     pub fn build_request_body(
         &self,
         request: &Request,
     ) -> Result<serde_json::Value, crate::provider::ProviderError> {
-        self.build_request_body_variant(request, false, false)
-            .map(|compiled| compiled.body)
+        let mut compiled = self.build_request_body_variant(
+            request,
+            strict_tool_limits::has_exceeded(request.session_id.as_deref()),
+            false,
+        )?;
+        let model_id = request
+            .model
+            .split_once(':')
+            .map_or(request.model.as_str(), |(_, id)| id);
+        let configured_beta =
+            anthropic_beta_option(request.callbacks.chat_headers()).or_else(|| {
+                self.models
+                    .iter()
+                    .find(|model| model.id == model_id)
+                    .and_then(|model| anthropic_beta_option(&model.headers))
+            });
+        apply_configured_beta(&mut compiled.body, configured_beta);
+        Ok(compiled.body)
     }
 
     /// The variant-aware body compiler (task 20.11): the wire body plus the
@@ -1552,14 +1650,7 @@ impl AnthropicMessagesWireAdapter {
         let simple = native.is_some_and(AnthropicMessagesOptions::is_simple);
         let native_enabled = native
             .and_then(|options| options.thinking_enabled)
-            .or_else(|| {
-                // Vercel simple calls also set the state for numeric thinking.
-                (simple
-                    && (compat.supports_mid_convo_effort
-                        || compat.force_adaptive_thinking
-                        || self.provider_id == "vercel-ai-gateway"))
-                    .then_some(request.thinking.enabled)
-            });
+            .or_else(|| simple.then_some(request.thinking.enabled));
         let neutral_enabled = request.thinking.enabled || native_enabled == Some(true);
         let thinking_disabled = native_enabled == Some(false)
             && model_caps.is_some_and(|model| {
@@ -1640,7 +1731,8 @@ impl AnthropicMessagesWireAdapter {
             .unwrap_or_default();
         let native_tool_changes = compat.supports_mid_convo_system_messages
             && compat.supports_mid_convo_tool_changes
-            && !initial_tools.is_empty();
+            && crate::transcript::get_initial_system_message(request.context.messages())
+                .is_some_and(|head| !head.tools_added.is_empty());
 
         // Canonical replay projection (task 20.7): association is
         // validated and lossy transforms applied before the body is
@@ -1655,11 +1747,13 @@ impl AnthropicMessagesWireAdapter {
         let (mut tools, _, strict_tools) = self.compile_wire_tools(
             request_level_tools,
             compat.supports_strict_tools,
+            compat.supports_eager_tool_input_streaming,
             disable_preferred_strict,
         )?;
         let mut tool_projector = NativeToolChanges {
             provider: self,
             supports_strict: compat.supports_strict_tools,
+            eager_input: compat.supports_eager_tool_input_streaming,
             disable_preferred_strict,
             preferred_strict_names: preferred_strict_names(&strict_tools),
             strict_tools,
@@ -1681,8 +1775,8 @@ impl AnthropicMessagesWireAdapter {
             "messages": messages,
         });
 
-        // System prompt: when caching is active, wrap the bare string as a
-        // singled-content-block array so the marker has a place to live.
+        // Messages sends system instructions as text blocks, with an
+        // optional cache marker on the text.
         if oauth {
             let mut blocks = vec![serde_json::json!({
                 "type": "text",
@@ -1698,15 +1792,11 @@ impl AnthropicMessagesWireAdapter {
             }
             body["system"] = serde_json::Value::Array(blocks);
         } else if !system_prompt.is_empty() {
+            let mut block = serde_json::json!({"type": "text", "text": system_prompt});
             if emit_cache {
-                body["system"] = serde_json::json!([{
-                    "type": "text",
-                    "text": system_prompt,
-                    "cache_control": cache_marker,
-                }]);
-            } else {
-                body["system"] = serde_json::Value::String(system_prompt.clone());
+                block["cache_control"] = cache_marker.clone();
             }
+            body["system"] = serde_json::json!([block]);
         }
         let max_tokens = request
             .max_tokens
@@ -1755,6 +1845,14 @@ impl AnthropicMessagesWireAdapter {
                     .collect(),
             );
         }
+        if let Some(user_id) = request
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("user_id"))
+            .and_then(serde_json::Value::as_str)
+        {
+            body["metadata"] = serde_json::json!({"user_id": user_id});
+        }
         // Thinking assembly (task 20.39): native tri-state first, then the
         // neutral request intent. Enabled budgets follow the source
         // `|| 1024` semantics; the enabled display defaults to summarized
@@ -1771,7 +1869,9 @@ impl AnthropicMessagesWireAdapter {
                 "type": "adaptive", "display": display.wire_str(),
                 "block_binding": {"prefix_mismatch_behavior": "drop_block"},
             });
-            body["output_config"] = serde_json::json!({"effort": "high"});
+            // Per-turn markers carry the actual effort. The fixed prelude
+            // stays within organization caps and preserves the cached prefix.
+            body["output_config"] = serde_json::json!({"effort": "low"});
         } else if neutral_enabled {
             let display = native
                 .and_then(|options| options.thinking_display)
@@ -1801,12 +1901,14 @@ impl AnthropicMessagesWireAdapter {
             }
         }
 
-        // Betas (task 20.39): interleaved thinking only for enabled
-        // non-adaptive thinking that did not opt out; inline-tools only
-        // when native tool changes anchor the request tool list.
+        // These features belong to the payload callback's Messages parameters.
+        // The HTTP stage moves the final list to a header before sending.
         let mut betas: Vec<&str> = Vec::new();
         if oauth {
-            betas.extend(["claude-code-20250219", "oauth-2025-04-20"]);
+            betas.extend(["claude-code-20250219", OAUTH_API_BETA]);
+        }
+        if !current_tools.is_empty() && !compat.supports_eager_tool_input_streaming {
+            betas.push("fine-grained-tool-streaming-2025-05-14");
         }
         let interleaved_enabled = if compat.supports_mid_convo_effort {
             native_enabled == Some(true)
@@ -1836,6 +1938,16 @@ impl AnthropicMessagesWireAdapter {
         }
         if native_tool_changes {
             betas.push("inline-tools-2026-09-15");
+        }
+        let message_threads = threads::eligible(
+            request,
+            compat.supports_message_threads,
+            model_caps
+                .and_then(|model| model.base_url.as_deref())
+                .unwrap_or(&self.default_base_url),
+        );
+        if message_threads {
+            betas.push(threads::BETA);
         }
         if !betas.is_empty() {
             body["betas"] = serde_json::Value::Array(
@@ -1884,6 +1996,7 @@ impl AnthropicMessagesWireAdapter {
             .collect();
         Ok(CompiledAnthropicRequest {
             body,
+            message_threads,
             provider_thinking_level,
             preferred_strict_names,
             strict_tools: tool_projector.strict_tools,
@@ -1926,7 +2039,7 @@ impl AnthropicMessagesWireAdapter {
         &self,
         mut request: Request,
         mut resolved: crate::auth::ResolvedAuth,
-        variant: crate::provider::PayloadVariant,
+        attempt: crate::provider::AttemptContext,
     ) -> EventStream {
         let projection = /* frozen call */ match crate::provider::request_projection(self, &request, crate::WireApi::AnthropicMessages) {
             Ok(facts) => facts,
@@ -1961,7 +2074,7 @@ impl AnthropicMessagesWireAdapter {
                 } else {
                     configured.default_base_url = effective_base;
                 }
-                return configured.stream_dispatch(request, resolved, variant);
+                return configured.stream_dispatch(request, resolved, attempt);
             }
             request.callbacks = request.callbacks.ensure_call_scope();
             // Same as `stream` but skips per-call auth resolution: the collection
@@ -1971,7 +2084,10 @@ impl AnthropicMessagesWireAdapter {
             }
             let default_base_url = self.default_base_url.clone();
             let provider_id = self.provider_id.clone();
-            let auth_invalid_policy = self.auth_invalid_policy;
+            let canonical_copilot = provider_id == "github-copilot";
+            let auth_invalid_policy = self
+                .auth_invalid_policy
+                .for_copilot_source(&provider_id, &resolved);
             let header_owned = matches!(&resolved.provenance.source,
             crate::auth::AuthProvenanceSource::Environment { name } if name == "ANTHROPIC_AUTH_TOKEN");
             let direct_oauth_beta = !header_owned
@@ -1980,7 +2096,9 @@ impl AnthropicMessagesWireAdapter {
                 && ((matches!(resolved.scheme, AuthScheme::ApiKey)
                     && resolved.secret.expose_secret().contains("sk-ant-oat"))
                     || (self.direct_oauth_beta && matches!(resolved.scheme, AuthScheme::Bearer)));
-            if direct_oauth_beta {
+            if canonical_copilot {
+                project_copilot_auth(&mut resolved);
+            } else if direct_oauth_beta {
                 resolved.scheme = AuthScheme::Bearer;
             }
             let oauth_tool_names = if direct_oauth_beta {
@@ -2006,10 +2124,21 @@ impl AnthropicMessagesWireAdapter {
                 .iter()
                 .find(|model| model.id == model_id)
                 .and_then(|model| model.base_url.clone());
-            let disable_preferred_strict =
+            let base_url = crate::auth::builtin::effective_base_url(
+                &provider_id,
+                model_base_url.as_deref().unwrap_or(&default_base_url),
+                &resolved,
+            );
+            let variant = attempt.payload_variant;
+            let rebuilt_strict_variant =
                 variant == crate::provider::PayloadVariant::AnthropicStrictDowngrade;
+            let disable_preferred_strict = rebuilt_strict_variant
+                || request
+                    .callbacks
+                    .disable_preferred_strict(request.session_id.as_deref());
             let CompiledAnthropicRequest {
-                body,
+                mut body,
+                message_threads,
                 provider_thinking_level,
                 preferred_strict_names,
                 strict_tools,
@@ -2026,20 +2155,37 @@ impl AnthropicMessagesWireAdapter {
 
             let cancel = request.cancel.clone();
             let timeout = request.timeout;
+            let continue_thread = message_threads && !request.projection.disable_continuation;
             let copilot_headers = if self.copilot_headers {
-                github_copilot_route_headers(&request)
+                let native_system_messages = model_info.as_ref().is_some_and(|info| {
+                    matches!(&info.compat, crate::WireCompat::AnthropicMessages(compat)
+                        if compat.supports_mid_convo_system_messages)
+                });
+                github_copilot_route_headers(
+                    &request,
+                    self.headers.configured(),
+                    &[],
+                    model_info
+                        .as_ref()
+                        .map_or(&[], |model| model.headers.as_slice()),
+                    native_system_messages,
+                )
             } else {
                 Ok(Vec::new())
             };
-            let extra_headers = copilot_headers.and_then(|mut route_headers| {
-                if direct_oauth_beta {
+            let extra_headers = copilot_headers.map(|mut route_headers| {
+                if direct_oauth_beta || canonical_copilot {
                     route_headers.extend([
                         ("accept".into(), "application/json".into()),
                         (
                             "anthropic-dangerous-direct-browser-access".into(),
                             "true".into(),
                         ),
-                        ("user-agent".into(), "claude-cli/2.1.280".into()),
+                    ]);
+                }
+                if direct_oauth_beta {
+                    route_headers.extend([
+                        ("user-agent".into(), CLAUDE_CODE_USER_AGENT.into()),
                         ("x-app".into(), "cli".into()),
                     ]);
                 }
@@ -2058,6 +2204,7 @@ impl AnthropicMessagesWireAdapter {
                         .and_then(|compat| compat.send_session_affinity_headers)
                         .unwrap_or(openrouter);
                     if enabled
+                        && request.cache_retention != CacheRetention::Disabled
                         && let Some(session) =
                             request.session_id.as_deref().filter(|id| !id.is_empty())
                     {
@@ -2071,44 +2218,46 @@ impl AnthropicMessagesWireAdapter {
                             Some(AnthropicSessionAffinityFormat::OpenRouter) => "x-session-id",
                             None => "x-session-affinity",
                         };
-                        // Affinity is independent of cache retention on this
-                        // wire. Generate before the ordinary header merge so
-                        // lawful model/caller overrides and removals win.
                         route_headers.push((name.into(), session.to_owned()));
                     }
                 }
-                self.headers.merge_model_request(
-                    self.models
-                        .iter()
-                        .find(|model| model.id == model_id)
-                        .map(|model| model.headers.as_slice())
-                        .unwrap_or_default(),
+                self.headers.prepare_chat_headers(
+                    model_info.as_ref(),
+                    (&provider_id, &base_url),
                     &route_headers,
-                    &request.extra_headers,
+                    &request,
+                    OptionsOverlay::Exact {
+                        anthropic_beta: true,
+                    },
+                    self.copilot_headers
+                        .then_some(is_github_copilot_managed_header),
                 )
             });
             let callbacks = request.callbacks.clone();
-            let http_client = self.client.client().clone();
+            let http_client = self.client.clone();
+            let beta_messages_query = self.beta_messages_query || canonical_copilot;
             let federation = self.federation.clone();
-            let federation_client = self.client.clone();
-            // The downgrade diagnostic rides the rebuilt variant's message from
-            // Start through the terminal (V-34: one recorded downgrade).
-            let diagnostics_seed =
-                if variant == crate::provider::PayloadVariant::AnthropicStrictDowngrade {
-                    vec![crate::stream::AssistantDiagnostic {
-                        kind: "anthropic_strict_tools_fallback".into(),
-                        reason: "strict_tool_limits_exceeded".into(),
-                        detail: None,
-                    }]
-                } else {
-                    Vec::new()
-                };
+            // Keep the downgrade on the rebuilt variant's partial even when
+            // it fails or is cancelled before the first stream event.
+            let diagnostics_seed = if rebuilt_strict_variant {
+                vec![crate::stream::AssistantDiagnostic {
+                    kind: "anthropic_strict_tools_fallback".into(),
+                    reason: "strict_tool_limits_exceeded".into(),
+                    detail: None,
+                }]
+            } else {
+                Vec::new()
+            };
 
             let snapshot = crate::stream::ProducerSnapshot::with_projection(projection);
-            if let Some(effort) = &provider_thinking_level {
+            if provider_thinking_level.is_some() || !diagnostics_seed.is_empty() {
                 let mut partial = empty_assistant_message(&provider_id);
                 partial.model = model_id.to_owned();
-                partial.provider_thinking_level = Some(effort.clone());
+                partial.provider_thinking_level = provider_thinking_level.clone();
+                partial.diagnostics.clone_from(&diagnostics_seed);
+                if rebuilt_strict_variant {
+                    partial.response_model = Some(String::new());
+                }
                 snapshot.record(&partial);
             }
             let producer_snapshot = snapshot.clone();
@@ -2116,6 +2265,7 @@ impl AnthropicMessagesWireAdapter {
             let tx_closed = tx.clone();
             let producer_cancel = cancel.clone();
             let stream_cancel = cancel.clone();
+            let session_id = request.session_id;
             // Explicit frozen telemetry context (task 20.54/AIR-055): the producer
             // task runs under the captured parent/Dispatch when provided;
             // omission observes nothing.
@@ -2123,21 +2273,26 @@ impl AnthropicMessagesWireAdapter {
 
             let producer = async move {
                 let work = async {
-                    let extra_headers = match extra_headers {
+                    let headers = async {
+                        extra_headers?
+                            .resolve(&callbacks)
+                            .await?
+                            .transform_assembled(&callbacks, &[])
+                            .await
+                    }
+                    .await;
+                    let mut extra_headers = match headers {
                         Ok(headers) => headers,
                         Err(error) => {
                             let _ = send_or_cancel(&producer_cancel, &tx, Err(error)).await;
                             return;
                         }
                     };
-                    let extra_headers =
-                        match callbacks.apply_header_transform_async(&extra_headers).await {
-                            Ok(headers) => headers,
-                            Err(error) => {
-                                let _ = send_or_cancel(&producer_cancel, &tx, Err(error)).await;
-                                return;
-                            }
-                        };
+                    let beta = std::mem::take(&mut extra_headers.anthropic_beta);
+                    apply_configured_beta(
+                        &mut body,
+                        beta.configured.as_ref().map(Option::as_deref),
+                    );
                     let body = match callbacks.apply_payload_async(variant.label(), body).await {
                         Ok(body) => body,
                         Err(error) => {
@@ -2178,54 +2333,25 @@ impl AnthropicMessagesWireAdapter {
                                             .any(|preferred| preferred == name)
                                     })
                         });
-                    let base_url = crate::auth::builtin::effective_base_url(
-                        &provider_id,
-                        &model_base_url.unwrap_or(default_base_url),
-                        &resolved,
-                    );
-                    let federation = if matches!(resolved.scheme, AuthScheme::AnthropicFederation) {
-                        let result = if provider_id == "anthropic" {
-                            federation.bind(&base_url, &resolved, &federation_client)
-                        } else {
-                            Err(ProviderError::Config(
-                                ProviderErrorSummary::attested_static(
-                                    "Federation is only supported by the anthropic provider",
-                                ),
-                            ))
-                        };
-                        match result {
-                            Ok(entry) => match entry.token().await {
-                                Ok(token) => {
-                                    resolved.secret = token;
-                                    Some(entry)
-                                }
-                                Err(error) => {
-                                    let _ = tx.send(Err(error)).await;
-                                    return;
-                                }
-                            },
-                            Err(error) => {
-                                let _ = tx.send(Err(error)).await;
-                                return;
-                            }
-                        }
-                    } else {
-                        None
-                    };
                     if let Err(e) = Self::stream_http(
                         http_client,
                         resolved,
                         base_url,
                         provider_id,
                         auth_invalid_policy,
-                        direct_oauth_beta,
                         has_preferred_strict,
+                        session_id.as_deref(),
+                        continue_thread,
+                        attempt,
                         strict_tools,
                         oauth_tool_names,
                         diagnostics_seed,
                         provider_thinking_level,
                         model_info,
+                        direct_oauth_beta,
+                        beta_messages_query,
                         body,
+                        beta.fallback,
                         cancel,
                         timeout,
                         extra_headers,
@@ -2253,155 +2379,96 @@ impl AnthropicMessagesWireAdapter {
                 tokio::spawn(producer);
             }
 
-            Box::pin(CancelAwareReceiverStream::with_snapshot(
-                rx,
-                stream_cancel,
-                snapshot,
-            ))
+            Box::pin(
+                CancelAwareReceiverStream::with_snapshot(rx, stream_cancel, snapshot)
+                    .with_cancellation_tail(crate::stream::CancellationTail::InFlightFrame),
+            )
         })
     }
 
     /// Real HTTP streaming: POST to Anthropic Messages API and parse SSE from the byte stream.
     #[allow(clippy::too_many_arguments)]
     async fn stream_http(
-        client: reqwest::Client,
-        resolved: ResolvedAuth,
+        client: Arc<crate::http::HttpClient>,
+        mut resolved: ResolvedAuth,
         base_url: String,
         provider_id: String,
         auth_invalid_policy: AuthInvalidPolicy,
-        direct_oauth_beta: bool,
         has_preferred_strict: bool,
+        session_id: Option<&str>,
+        continue_thread: bool,
+        attempt: crate::provider::AttemptContext,
         strict_tools: Vec<crate::message::ToolDef>,
         oauth_tool_names: Vec<String>,
-        diagnostics_seed: Vec<crate::stream::AssistantDiagnostic>,
+        mut diagnostics_seed: Vec<crate::stream::AssistantDiagnostic>,
         provider_thinking_level: Option<String>,
         model_info: Option<ModelInfo>,
+        direct_oauth_beta: bool,
+        beta_messages_query: bool,
         mut body: serde_json::Value,
+        beta_fallback: Option<http::HeaderValue>,
         cancel: CancellationToken,
         timeout: Option<std::time::Duration>,
-        extra_headers: Vec<(String, String)>,
+        extra_headers: ChatHeaders,
         callbacks: crate::callbacks::RequestCallbacks,
         snapshot: crate::stream::ProducerSnapshot,
-        federation: Option<Arc<crate::auth::anthropic_federation::FederationEntry>>,
+        federation: FederationCache,
         tx: &tokio::sync::mpsc::Sender<Result<AssistantStreamEvent, ProviderError>>,
     ) -> Result<(), ProviderError> {
-        let secret = resolved.secret.expose_secret();
-        let mut request = client
-            .post(format!("{base_url}/v1/messages"))
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json");
-        if provider_id == "vercel-ai-gateway" {
-            // The gateway uses the beta Messages endpoint. Payload callbacks
-            // see the beta list before HTTP moves it into the request header.
-            request = request.query(&[("beta", "true")]);
-            if let Some(betas) = body
-                .as_object_mut()
-                .and_then(|params| params.shift_remove("betas"))
-            {
-                let betas: Option<Vec<String>> = serde_json::from_value(betas).map_err(|_| {
-                    ProviderError::CallbackPhase(ProviderErrorSummary::attested_static(
-                        "Vercel Messages betas must be a list of strings",
-                    ))
-                })?;
-                if let Some(betas) = betas {
-                    request = request.header("anthropic-beta", betas.join(","));
-                }
+        let federated = matches!(resolved.scheme, AuthScheme::AnthropicFederation);
+        let output_config = project_legacy_output_config(&body);
+        let beta = project_beta_header(&mut body, beta_fallback, federated);
+        let selectors = project_messages_selectors(&mut body);
+        let rebuilt =
+            attempt.payload_variant == crate::provider::PayloadVariant::AnthropicStrictDowngrade;
+        let thread = session_id.filter(|_| continue_thread).and_then(|session| {
+            let beta = beta.as_ref().ok()?;
+            let plans = callbacks.anthropic_thread_plans();
+            if rebuilt && let Some(diagnostic) = plans.ordinary_diagnostic() {
+                diagnostics_seed.insert(0, diagnostic);
             }
+            threads::ThreadAttempt::new(
+                plans,
+                rebuilt,
+                session,
+                &provider_id,
+                &base_url,
+                &body,
+                beta.as_ref(),
+            )
+        });
+        // Pi claims the matching reply before Messages validates output options.
+        // The fingerprint uses the callback's original output_config.
+        let output_config = output_config?;
+        let beta = beta?;
+        let mut payload_headers = selectors?;
+        if let Some(beta) = beta {
+            payload_headers.insert("anthropic-beta", beta);
         }
-        request = request.body(serde_json::to_string(&body).unwrap_or_default());
-        // Apply extra headers from Request (validated by caller).
-        for (name, value) in &extra_headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        // Apply per-request timeout.
-        if let Some(d) = timeout {
-            request = request.timeout(d);
-        }
-        let request = match resolved.scheme {
-            AuthScheme::ApiKey if provider_id == "cloudflare-ai-gateway" => {
-                request.header("cf-aig-authorization", format!("Bearer {secret}"))
-            }
-            AuthScheme::ApiKey => request.header("x-api-key", secret),
-            // OAuth Bearer credential: the required beta header rides the same
-            // arm. API-key construction never enters this arm.
-            AuthScheme::Bearer if direct_oauth_beta => request
-                .header("authorization", format!("Bearer {secret}"))
-                .header("anthropic-beta", ANTHROPIC_OAUTH_BETA_HEADER),
-            AuthScheme::Bearer => request.header("authorization", format!("Bearer {secret}")),
-            AuthScheme::AnthropicFederation => request
-                .header("authorization", format!("Bearer {secret}"))
-                .header("anthropic-beta", "oauth-2025-04-20"),
-            AuthScheme::AwsSigV4(_) => {
+        let federation = if federated {
+            if provider_id != "anthropic" {
                 return Err(ProviderError::Config(
                     ProviderErrorSummary::attested_static(
-                        "Anthropic cannot dispatch the selected authentication scheme",
+                        "Federation is only supported by the anthropic provider",
                     ),
                 ));
             }
+            let entry = federation.bind(&base_url, &resolved, &client)?;
+            resolved.secret = entry.token().await?;
+            Some(entry)
+        } else {
+            None
         };
-        let response = request.send().await.map_err(|e| {
-            if e.is_timeout() {
-                ProviderError::Timeout
-            } else {
-                ProviderError::Network(ProviderErrorSummary::sanitized(e.to_string()))
-            }
-        })?;
-
-        // Response observer (task 20.51): fires once the status and headers
-        // exist, before any body processing or error mapping. Failures that
-        // never produce a response are not notified.
-        let observed_headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_ascii_lowercase(),
-                    value.to_str().unwrap_or_default().to_string(),
-                )
-            })
-            .collect();
-        let status = response.status();
-        if status.as_u16() == 401
-            && let Some(federation) = &federation
-        {
-            federation.invalidate();
+        let client = federation
+            .as_ref()
+            .map_or_else(|| client.client(), |entry| entry.messages_client());
+        if let Some(diagnostic) = thread.as_ref().and_then(threads::ThreadAttempt::diagnostic) {
+            diagnostics_seed.push(diagnostic);
         }
-        if !status.is_success() {
-            // The source-qualified strict-limit downgrade (task 20.11,
-            // V-34): a 400 invalid_request_error whose message carries one
-            // of the documented strict-tool limit markers, on a request that
-            // actually dispatched prefer-strict tools, is typed so the
-            // acquisition owner may admit exactly one rebuilt variant. Any
-            // other 400 stays the ordinary provider-side failure.
-            if status.as_u16() == 400 && has_preferred_strict {
-                let body_text = response.text().await.unwrap_or_default();
-                if let Some(error) = body_text
-                    .parse::<serde_json::Value>()
-                    .ok()
-                    .and_then(|value| value.get("error").cloned())
-                    && error.get("type").and_then(serde_json::Value::as_str)
-                        == Some("invalid_request_error")
-                    && let Some(message) = error.get("message").and_then(serde_json::Value::as_str)
-                    && crate::constrained_sampling::is_strict_tool_limit_message(message)
-                {
-                    return Err(ProviderError::StrictToolLimits {
-                        detail: ProviderErrorSummary::sanitized(message),
-                    });
-                }
-                // A 400 carries no retry-after hint; the ordinary
-                // provider-side mapping for this status needs no headers.
-                return Err(ProviderError::ProviderSide(
-                    ProviderErrorSummary::from_http_response(400),
-                ));
-            }
-            let headers = response.headers().clone();
-            return Err(map_http_status(
-                status,
-                &headers,
-                auth_invalid_policy,
-                &provider_id,
-            ));
-        }
+        let mut has_pre_send_diagnostics = !diagnostics_seed.is_empty();
+        let allow_empty_signature = model_info.as_ref().is_some_and(|model| {
+            matches!(&model.compat, WireCompat::AnthropicMessages(compat) if compat.allow_empty_signature)
+        });
         let mut mapper = AnthropicMapper::new_for_provider(&provider_id).with_deferred_terminal();
         mapper.set_model_info(model_info);
         mapper.set_strict_tools(strict_tools);
@@ -2415,16 +2482,160 @@ impl AnthropicMessagesWireAdapter {
         // alias when the Agent derives actual-route evidence.
         mapper.partial.response_model = Some(String::new());
 
+        let secret = resolved.secret.expose_secret();
+        let url = format!("{}/v1/messages", base_url.trim_end_matches('/'));
+        let mut template = client
+            .post(url)
+            .header("anthropic-version", "2023-06-01")
+            .header("content-type", "application/json");
+        if beta_messages_query || callbacks.uses_opencode_factory() {
+            template = template.query(&[("beta", "true")]);
+        }
+        // The SDK applies resource-specific fields after client defaults.
+        template = extra_headers.apply(template)?.headers(payload_headers);
+        if let Some(d) = timeout {
+            template = template.timeout(d);
+        }
+        let template = match resolved.scheme {
+            AuthScheme::ApiKey if provider_id == "cloudflare-ai-gateway" => {
+                template.header("cf-aig-authorization", format!("Bearer {secret}"))
+            }
+            AuthScheme::ApiKey => template.header("x-api-key", secret),
+            AuthScheme::Bearer | AuthScheme::AnthropicFederation => {
+                template.header("authorization", format!("Bearer {secret}"))
+            }
+            AuthScheme::AwsSigV4(_) => {
+                return Err(ProviderError::Config(
+                    ProviderErrorSummary::attested_static(
+                        "Anthropic cannot dispatch the selected authentication scheme",
+                    ),
+                ));
+            }
+        };
+        let template = template.build().map_err(http_request_error)?;
+        let response = loop {
+            if cancel.is_cancelled() {
+                return Err(snapshot.failure(ProviderError::Cancelled));
+            }
+            let mut wire_body = thread
+                .as_ref()
+                .map_or_else(|| Cow::Borrowed(&body), |thread| thread.body(&body));
+            if let Some(config) = &output_config {
+                let params = wire_body.to_mut().as_object_mut().expect("Messages object");
+                params.shift_remove("output_format");
+                params.insert("output_config".into(), config.clone());
+            }
+            let mut request = template.try_clone().expect("request template has no body");
+            *request.body_mut() = Some(
+                serde_json::to_string(wire_body.as_ref())
+                    .unwrap_or_default()
+                    .into(),
+            );
+            if has_pre_send_diagnostics {
+                snapshot.record(&mapper.partial);
+            }
+            let response = client.execute(request).await.map_err(|error| {
+                let error = http_request_error(error);
+                if has_pre_send_diagnostics {
+                    snapshot.failure(error)
+                } else {
+                    error
+                }
+            })?;
+            let status = response.status();
+            if status.is_success() {
+                break response;
+            }
+            if status.as_u16() == 401
+                && let Some(federation) = &federation
+            {
+                federation.invalidate();
+            }
+
+            let headers = response.headers().clone();
+            let retry = crate::retry::HttpRetryAdvice::for_chat(status.as_u16(), Some(&headers));
+            let inspect_strict = status.as_u16() == 400 && has_preferred_strict;
+            let can_resend = !matches!(status.as_u16(), 401 | 403)
+                && (!retry.retryable() || attempt.attempt >= attempt.max_attempts)
+                && thread
+                    .as_ref()
+                    .is_some_and(threads::ThreadAttempt::can_resend);
+            let bytes = crate::http::observe_chat_rejection(
+                response,
+                &callbacks,
+                &cancel,
+                timeout,
+                true,
+                inspect_strict || can_resend,
+            )
+            .await
+            .map_err(|error| {
+                if has_pre_send_diagnostics {
+                    snapshot.failure(error)
+                } else {
+                    error
+                }
+            })?;
+            if cancel.is_cancelled() {
+                return Err(snapshot.failure(ProviderError::Cancelled));
+            }
+            let rejection = bytes
+                .as_deref()
+                .filter(|_| inspect_strict || can_resend)
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok());
+            let error = rejection.as_ref().and_then(|body| body.get("error"));
+            // The resend changes the request shape once. A transport retry
+            // uses that same shape and the acquisition owner's remaining budget.
+            if can_resend
+                && let (Some(thread), Some(error)) = (&thread, error)
+                && thread.resend(status.as_u16(), error)
+            {
+                mapper.partial.diagnostics.extend(thread.diagnostic());
+                has_pre_send_diagnostics = true;
+                continue;
+            }
+            // Keep strict-tool downgrade separate from thread rejection.
+            if inspect_strict
+                && let Some(error) = error
+                && error["type"] == "invalid_request_error"
+                && let Some(message) = error["message"].as_str()
+                && strict_tool_limits::is_limit_message(message)
+            {
+                strict_tool_limits::mark_exceeded(session_id);
+                return Err(ProviderError::StrictToolLimits {
+                    detail: ProviderErrorSummary::sanitized(message),
+                });
+            }
+            return Err(snapshot
+                .failure(map_http_status(
+                    status,
+                    &headers,
+                    auth_invalid_policy,
+                    &provider_id,
+                ))
+                .with_assistant_error_detail(crate::http::context_rejection_detail(
+                    status,
+                    bytes.as_deref(),
+                    false,
+                ))
+                .with_http_retry(retry));
+        };
+        if let Some(thread) = &thread {
+            thread.received_headers();
+        }
+        let status = response.status();
         // Successful headers hand off response ownership before callbacks
         // or body processing. A later error cannot authorize another send.
         snapshot.received_response();
-        mapper.set_snapshot(snapshot);
-        // Only the successfully acquired response is observed; strict-limit
-        // rejections never masquerade as a success callback.
-        callbacks
-            .notify_response_async(status.as_u16(), &observed_headers)
+        mapper.set_snapshot(snapshot.clone());
+        crate::http::notify_response(&callbacks, status, response.headers())
             .await
             .map_err(|error| mapper.failure(error))?;
+        if let Some(start) = mapper.take_start()
+            && !send_or_cancel(&cancel, tx, Ok(start)).await?
+        {
+            return Ok(());
+        }
         let mut byte_stream = response.bytes_stream();
         let mut buffer = Vec::new();
         let is_openrouter = provider_id == "openrouter" || base_url.contains("openrouter.ai");
@@ -2456,6 +2667,9 @@ impl AnthropicMessagesWireAdapter {
                 }
 
                 for (parsed, raw) in drain_sse_events(&mut buffer, eof, is_openrouter)? {
+                    if cancel.is_cancelled() {
+                        return Ok(());
+                    }
                     // A typed transport error (for example a mid-output
                     // fallback) terminates the source immediately. A
                     // successful message_stop is only pending, so its tail
@@ -2467,6 +2681,12 @@ impl AnthropicMessagesWireAdapter {
                     // wire order; its failure ends the call with the partial
                     // preserved (task 20.51).
                     if let Some(raw) = raw.as_ref()
+                        && !matches!(
+                            parsed,
+                            TransportParsedEvent::Public(ParsedEvent::Valid(
+                                AnthropicEvent::Error { .. }
+                            ))
+                        )
                         && let Err(error) = callbacks.notify_raw_async(raw).await
                     {
                         return Err(mapper.failure(error));
@@ -2476,7 +2696,12 @@ impl AnthropicMessagesWireAdapter {
                             return Err(mapper.failure(error));
                         }
                         parsed => {
-                            for item in mapper.process_transport(parsed) {
+                            let items = mapper.process_transport(parsed);
+                            if cancel.is_cancelled() {
+                                snapshot.retain_cancelled_frame(items);
+                                return Ok(());
+                            }
+                            for item in items {
                                 if !send_or_cancel(&cancel, tx, item).await? {
                                     return Ok(()); // receiver dropped
                                 }
@@ -2490,6 +2715,17 @@ impl AnthropicMessagesWireAdapter {
             }
 
             if mapper.has_pending_terminal() {
+                if let Some(thread) = &thread
+                    && thread.is_threaded()
+                    && !cancel.is_cancelled()
+                {
+                    record_thread_reply(
+                        thread,
+                        &mapper.partial,
+                        direct_oauth_beta,
+                        allow_empty_signature,
+                    );
+                }
                 for item in mapper.flush_pending_terminal() {
                     if !send_or_cancel(&cancel, tx, item).await? {
                         return Ok(());
@@ -2507,6 +2743,52 @@ impl AnthropicMessagesWireAdapter {
         }
         .await;
         result.map_err(|cause| mapper.failure(cause))
+    }
+}
+
+fn http_request_error(error: reqwest::Error) -> ProviderError {
+    if error.is_timeout() {
+        ProviderError::Timeout
+    } else {
+        ProviderError::Network(ProviderErrorSummary::sanitized(error.to_string()))
+    }
+}
+
+fn record_thread_reply(
+    thread: &threads::ThreadAttempt<'_>,
+    message: &AssistantMessage,
+    oauth: bool,
+    allow_empty_signature: bool,
+) {
+    if !matches!(
+        message.stop_reason,
+        StopReason::Stop | StopReason::Length | StopReason::ToolUse
+    ) || message.response_model.as_deref() != Some(message.model.as_str())
+    {
+        return;
+    }
+    let Some(id) = &message.response_id else {
+        return;
+    };
+    let Ok(reply) = serialize_messages(
+        &[crate::message::Message::Assistant(message.clone())],
+        false,
+        &serde_json::Value::Null,
+        false,
+        allow_empty_signature,
+        None,
+        None,
+    ) else {
+        return;
+    };
+    // Convert the reply exactly as the next full request will, including
+    // OAuth tool names, without manufacturing a tool-result placeholder.
+    let mut payload = serde_json::json!({"messages": reply});
+    if oauth {
+        project_oauth_tool_names(&mut payload);
+    }
+    if let Some(reply) = payload["messages"].as_array() {
+        thread.record_reply(id, reply);
     }
 }
 
@@ -2577,6 +2859,131 @@ fn drain_sse_events(
         ));
     }
     Ok(events)
+}
+
+fn apply_configured_beta(body: &mut serde_json::Value, configured: Option<Option<&str>>) {
+    let Some(configured) = configured else {
+        return;
+    };
+    let mut features = Vec::new();
+    for feature in configured
+        .unwrap_or_default()
+        .split(',')
+        .map(crate::schema::ecma_number::js_trim)
+    {
+        if !feature.is_empty() && !features.contains(&feature) {
+            features.push(feature);
+        }
+    }
+    if features.is_empty() {
+        if let Some(params) = body.as_object_mut() {
+            params.shift_remove("betas");
+        }
+    } else {
+        body["betas"] = serde_json::json!(features);
+    }
+}
+
+/// Move Messages selectors out of the payload before any federation exchange.
+/// Missing and null selectors leave the client defaults in place.
+fn project_messages_selectors(
+    body: &mut serde_json::Value,
+) -> Result<http::HeaderMap, ProviderError> {
+    let mut headers = http::HeaderMap::new();
+    if let Some(params) = body.as_object_mut() {
+        for (field, name) in [
+            ("user_profile_id", "anthropic-user-profile-id"),
+            ("workspace_id", "anthropic-workspace-id"),
+        ] {
+            let Some(value) = params.shift_remove(field).filter(|value| !value.is_null()) else {
+                continue;
+            };
+            let Some(mut value) = value.as_str().and_then(fetch_header_value) else {
+                return Err(ProviderError::RequestFailed(
+                    ProviderErrorSummary::sanitized(format!("invalid Messages {name} header")),
+                ));
+            };
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+    }
+    Ok(headers)
+}
+
+/// Return the SDK's wire-only replacement for the deprecated field.
+fn project_legacy_output_config(
+    body: &serde_json::Value,
+) -> Result<Option<serde_json::Value>, ProviderError> {
+    let truthy = |value: &serde_json::Value| match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(value) => *value,
+        serde_json::Value::Number(value) => value.as_f64().is_some_and(|value| value != 0.0),
+        serde_json::Value::String(value) => !value.is_empty(),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => true,
+    };
+    let Some(format) = body.get("output_format").filter(|value| truthy(value)) else {
+        return Ok(None);
+    };
+    if body.pointer("/output_config/format").is_some_and(truthy) {
+        return Err(ProviderError::RequestFailed(
+            ProviderErrorSummary::attested_static(
+                "Both output_format and output_config.format were provided. Please use only output_config.format (output_format is deprecated).",
+            ),
+        ));
+    }
+    let mut config = body["output_config"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    config.insert("format".into(), format.clone());
+    Ok(Some(serde_json::Value::Object(config)))
+}
+
+/// A configured default survives when the payload supplies no beta list.
+fn project_beta_header(
+    body: &mut serde_json::Value,
+    fallback: Option<http::HeaderValue>,
+    federated: bool,
+) -> Result<Option<http::HeaderValue>, ProviderError> {
+    let betas = body
+        .as_object_mut()
+        .and_then(|params| params.shift_remove("betas"));
+    let betas: Option<Vec<String>> = match betas {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(serde_json::from_value(value).map_err(|_| {
+            ProviderError::CallbackPhase(ProviderErrorSummary::attested_static(
+                "Messages betas must be a list of strings",
+            ))
+        })?),
+    };
+    let invalid = || {
+        ProviderError::RequestFailed(ProviderErrorSummary::attested_static(
+            "invalid Messages anthropic-beta header",
+        ))
+    };
+    let header = match betas {
+        Some(betas) => Some(fetch_header_value(&betas.join(",")).ok_or_else(invalid)?),
+        None => fallback,
+    };
+    if !federated {
+        return Ok(header);
+    }
+    let Some(header) = header else {
+        return Ok(Some(http::HeaderValue::from_static(OAUTH_API_BETA)));
+    };
+    // Fetch carries ByteString values, including non-ASCII Latin-1.
+    let value: String = header.as_bytes().iter().copied().map(char::from).collect();
+    let mut features: Vec<_> = value
+        .split(',')
+        .map(crate::schema::ecma_number::js_trim)
+        .collect();
+    if features.contains(&OAUTH_API_BETA) {
+        return Ok(Some(header));
+    }
+    features.push(OAUTH_API_BETA);
+    Ok(Some(
+        fetch_header_value(&features.join(",")).ok_or_else(invalid)?,
+    ))
 }
 
 /// Map an HTTP status code and headers to a `ProviderError`.
@@ -2697,7 +3104,6 @@ fn serialize_messages(
             }
             crate::message::Message::Assistant(a) => {
                 flush_tool_turn(&mut array, &mut turn_tool_results, &mut turn_error_images);
-                flush_pending_system(&mut array, &mut pending_system);
                 // The replay projection already applied the continuation
                 // identity rules (AIR-010/RP-02): every thinking block in
                 // this list is same-identity, and malformed proposals on
@@ -2748,6 +3154,7 @@ fn serialize_messages(
                     }))
                     .collect();
                 if !content.is_empty() {
+                    flush_pending_system(&mut array, &mut pending_system);
                     if let Some((provider, _)) = managed_effort
                         && a.provider == provider
                         && a.wire == Some(crate::WireApi::AnthropicMessages)
@@ -2762,21 +3169,21 @@ fn serialize_messages(
                 }
             }
             crate::message::Message::System(system) => {
-                // Task 20.39: native tool changes keep later system messages
-                // on the wire; the collapse projection removed them on every
-                // other route, so without the projector this stays
-                // unreachable.
-                let Some(projector) = tool_changes.as_mut() else {
-                    unreachable!("system messages are projected out of the body list")
-                };
-                pending_system.push(serde_json::json!({
-                    "role": "system",
-                    "content": projector.system_blocks(system)?,
-                }));
+                let mut blocks = Vec::new();
+                let text = crate::transcript::render_system_message_update(system);
+                if !text.is_empty() {
+                    blocks.push(serde_json::json!({"type": "text", "text": text}));
+                }
+                if let Some(projector) = tool_changes.as_mut() {
+                    blocks.extend(projector.system_blocks(system)?);
+                }
+                if !blocks.is_empty() {
+                    pending_system.push(serde_json::json!({"role": "system", "content": blocks}));
+                }
             }
             crate::message::Message::ToolResult(t) => {
-                // Success results keep their tool association, ordering and
-                // failure flag: real image blocks ride the content array on
+                // Results keep their tool association, ordering and explicit
+                // failure flag. Real image blocks ride the content array on
                 // image-capable routes (AIR-014/V-08). Error results cannot
                 // carry images on this wire: they are split out and sent
                 // after the turn's tool results in the same user message
@@ -2785,72 +3192,32 @@ fn serialize_messages(
                     .content
                     .iter()
                     .any(|c| matches!(c, OutputContent::Image { .. }));
-                let is_error_with_images = t.is_error && has_images && supports_images;
-                if !supports_images || !has_images || is_error_with_images {
-                    // Replay already replaced images with text placeholders
-                    // on non-image routes; an error result about to be split
-                    // keeps its text with a placeholder in place of each
-                    // image run.
-                    let text = t
-                        .content
-                        .iter()
-                        .filter_map(|c| match c {
-                            OutputContent::Text { text } => Some(text.clone()),
-                            OutputContent::Image { .. } => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("");
-                    let mut block = serde_json::json!({
+                if supports_images
+                    && let Some(split) = crate::replay::split_error_tool_result_images(t)
+                {
+                    turn_tool_results.push(serde_json::json!({
                         "type": "tool_result",
                         "tool_use_id": t.tool_call_id,
-                        "content": text,
-                    });
-                    if is_error_with_images {
-                        // Placeholder text notes the deferred images; the
-                        // split payload follows all of this turn's results
-                        // in the same user message.
-                        let mut content = vec![serde_json::json!({
-                            "type": "text",
-                            "text": text,
-                        })];
-                        if !text.is_empty() {
-                            content.push(serde_json::json!({
-                                "type": "text",
-                                "text": "(image attached after the tool results)",
-                            }));
-                        } else {
-                            content = vec![serde_json::json!({
-                                "type": "text",
-                                "text": "(image attached after the tool results)",
-                            })];
-                        }
-                        block["content"] = serde_json::Value::Array(content);
-                        let images: Vec<serde_json::Value> = t
-                            .content
-                            .iter()
-                            .filter_map(|c| match c {
-                                OutputContent::Image { source, media_type } => {
-                                    Some(image_block(source, media_type))
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        turn_error_images.push((
-                            format!(
-                                "Images from the error result of tool call {} ({}):",
-                                t.tool_call_id, t.tool_name
-                            ),
-                            images,
-                        ));
-                        block["is_error"] = serde_json::Value::Bool(true);
-                    } else if t.is_error {
-                        // The Anthropic Messages API documents `is_error` on
-                        // the tool_result content block as the failure
-                        // signal. Emit it only on failure so successful
-                        // results keep their established wire shape.
-                        block["is_error"] = serde_json::Value::Bool(true);
-                    }
-                    turn_tool_results.push(block);
+                        "content": split.content.join("\n"),
+                        "is_error": true,
+                    }));
+                    turn_error_images.push((
+                        split.caption,
+                        split
+                            .images
+                            .into_iter()
+                            .map(|(source, media_type)| image_block(source, &media_type))
+                            .collect(),
+                    ));
+                    continue;
+                }
+                if !supports_images || !has_images {
+                    turn_tool_results.push(serde_json::json!({
+                        "type": "tool_result",
+                        "tool_use_id": t.tool_call_id,
+                        "content": crate::message::output_content_text(&t.content),
+                        "is_error": t.is_error,
+                    }));
                     continue;
                 }
                 let blocks: Vec<serde_json::Value> = t
@@ -2869,6 +3236,7 @@ fn serialize_messages(
                     "type": "tool_result",
                     "tool_use_id": t.tool_call_id,
                     "content": blocks,
+                    "is_error": t.is_error,
                 }));
             }
         }
@@ -2876,19 +3244,28 @@ fn serialize_messages(
     flush_tool_turn(&mut array, &mut turn_tool_results, &mut turn_error_images);
     flush_pending_system(&mut array, &mut pending_system);
 
-    // Post-process: when caching is active, mark the last text block in the
-    // last user message and the last text block in the last assistant message.
-    if emit_cache && !array.is_empty() {
-        mark_last_role_text(&mut array, "user", cache_marker);
-        mark_last_role_text(&mut array, "assistant", cache_marker);
-    }
-
     array.retain(|message| {
         message["role"] != "assistant"
             || message["content"]
                 .as_array()
                 .is_none_or(|content| !content.is_empty())
     });
+
+    // Move the conversation breakpoint with the latest input. A trailing
+    // assistant reply and an empty or ineligible final block leave it absent.
+    if emit_cache
+        && let Some(last) = array.last_mut()
+        && matches!(last["role"].as_str(), Some("user" | "system"))
+        && let Some(block) = last["content"]
+            .as_array_mut()
+            .and_then(|blocks| blocks.last_mut())
+        && matches!(
+            block["type"].as_str(),
+            Some("text" | "image" | "tool_result" | "tool_addition" | "tool_removal")
+        )
+    {
+        block["cache_control"] = cache_marker.clone();
+    }
 
     if let Some((_, effort)) = managed_effort {
         array.push(serde_json::json!({
@@ -2906,6 +3283,7 @@ fn serialize_messages(
 struct NativeToolChanges<'a> {
     provider: &'a AnthropicMessagesWireAdapter,
     supports_strict: bool,
+    eager_input: bool,
     disable_preferred_strict: bool,
     preferred_strict_names: Vec<String>,
     strict_tools: Vec<crate::message::ToolDef>,
@@ -2917,9 +3295,6 @@ impl NativeToolChanges<'_> {
         system: &crate::transcript::SystemMessage,
     ) -> Result<Vec<serde_json::Value>, crate::provider::ProviderError> {
         let mut blocks = Vec::new();
-        if !system.content.is_empty() {
-            blocks.push(serde_json::json!({"type": "text", "text": system.content}));
-        }
         let redefined: std::collections::HashSet<&str> = system
             .tools_added
             .iter()
@@ -2941,6 +3316,7 @@ impl NativeToolChanges<'_> {
             let (tools, _, strict_tools) = self.provider.compile_wire_tools(
                 &system.tools_added,
                 self.supports_strict,
+                self.eager_input,
                 self.disable_preferred_strict,
             )?;
             self.preferred_strict_names
@@ -2956,29 +3332,6 @@ impl NativeToolChanges<'_> {
             }
         }
         Ok(blocks)
-    }
-}
-
-fn mark_last_role_text(
-    messages: &mut [serde_json::Value],
-    role: &str,
-    cache_marker: &serde_json::Value,
-) {
-    for message in messages.iter_mut().rev() {
-        if message["role"] != role {
-            continue;
-        }
-        let Some(blocks) = message["content"].as_array_mut() else {
-            continue;
-        };
-        if let Some(block) = blocks
-            .iter_mut()
-            .rev()
-            .find(|block| block["type"] == "text")
-        {
-            block["cache_control"] = cache_marker.clone();
-            return;
-        }
     }
 }
 
@@ -3008,7 +3361,7 @@ impl Provider for AnthropicMessagesWireAdapter {
         resolved: crate::auth::ResolvedAuth,
         attempt: crate::provider::AttemptContext,
     ) -> EventStream {
-        self.stream_dispatch(request, resolved, attempt.payload_variant)
+        self.stream_dispatch(request, resolved, attempt)
     }
 
     fn id(&self) -> &str {
@@ -3286,7 +3639,7 @@ mod tests {
     use super::*;
     use crate::message::{
         AssistantContent, AssistantMessage, ImageSource, InputContent, MediaType, Message,
-        OutputContent, ToolCall, ToolResultMessage, UserMessage,
+        OutputContent, ToolCall, UserMessage,
     };
     use crate::stream::{StopReason, Usage};
 
@@ -3319,6 +3672,7 @@ mod tests {
                 id: "tc_1".into(),
                 name: "read".into(),
                 arguments: r#"{"path":"/tmp/foo.txt"}"#.into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },
@@ -3348,6 +3702,7 @@ mod tests {
                 id: "tc_2".into(),
                 name: "bash".into(),
                 arguments: "not valid json".into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },
@@ -3395,6 +3750,7 @@ mod tests {
                     id: "tc".into(),
                     name: "test".into(),
                     arguments: args.into(),
+                    namespace: None,
                     arguments_error: None,
                     signature: None,
                 },
@@ -3534,7 +3890,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_control_long_ttl_emits_all_markers() {
+    fn cache_control_long_ttl_marks_system_and_tools_when_transcript_ends_with_assistant() {
         let provider = cache_capable_provider();
         let request = make_request(CacheRetention::Long);
         let body = provider.build_request_body(&request).unwrap();
@@ -3547,32 +3903,11 @@ mod tests {
         assert_eq!(sys_block["cache_control"]["type"], "ephemeral");
         assert_eq!(sys_block["cache_control"]["ttl"], "1h");
 
-        // Last user text block has cache_control
         let msgs = body["messages"].as_array().unwrap();
-        let user_msg = msgs.iter().rev().find(|m| m["role"] == "user").unwrap();
-        let user_blocks = user_msg["content"].as_array().unwrap();
-        let last_text = user_blocks
-            .iter()
-            .rev()
-            .find(|b| b["type"] == "text")
-            .unwrap();
-        assert_eq!(last_text["cache_control"]["type"], "ephemeral");
-        assert_eq!(last_text["cache_control"]["ttl"], "1h");
-
-        // Last assistant text block has cache_control
-        let assistant_msg = msgs
-            .iter()
-            .rev()
-            .find(|m| m["role"] == "assistant")
-            .unwrap();
-        let asst_blocks = assistant_msg["content"].as_array().unwrap();
-        let last_asst_text = asst_blocks
-            .iter()
-            .rev()
-            .find(|b| b["type"] == "text")
-            .unwrap();
-        assert_eq!(last_asst_text["cache_control"]["type"], "ephemeral");
-        assert_eq!(last_asst_text["cache_control"]["ttl"], "1h");
+        assert_eq!(msgs.last().unwrap()["role"], "assistant");
+        for message in msgs {
+            assert!(message["content"][0].get("cache_control").is_none());
+        }
 
         // Last tool has cache_control
         let tools = body["tools"].as_array().unwrap();
@@ -3602,11 +3937,8 @@ mod tests {
         let request = make_request(CacheRetention::Disabled);
         let body = provider.build_request_body(&request).unwrap();
 
-        // System stays as string (no array wrapping)
-        assert!(
-            body["system"].is_string(),
-            "system must be string when caching disabled"
-        );
+        assert_eq!(body["system"][0]["type"], "text");
+        assert!(body["system"][0].get("cache_control").is_none());
 
         // No cache_control on any content block
         let msgs = body["messages"].as_array().unwrap();
@@ -3641,16 +3973,20 @@ mod tests {
     }
 
     #[test]
-    fn cache_control_reverse_scan_skips_textless_matching_roles() {
+    fn cache_control_marks_a_trailing_image_without_marking_earlier_messages() {
         let provider = cache_capable_provider();
         let mut request = make_request(CacheRetention::Short);
         let messages = vec![
             Message::User(UserMessage {
                 content: vec![InputContent::Text {
-                    text: "cache this user text".into(),
+                    text: "older user text".into(),
                 }],
                 timestamp_ms: 0,
             }),
+            test_assistant_msg(vec![AssistantContent::Text {
+                text: "older assistant text".into(),
+                signature: None,
+            }]),
             Message::User(UserMessage {
                 content: vec![InputContent::Image {
                     source: ImageSource::Url {
@@ -3660,47 +3996,6 @@ mod tests {
                 }],
                 timestamp_ms: 0,
             }),
-            test_assistant_msg(vec![AssistantContent::ToolCall {
-                tool_call: ToolCall {
-                    id: "tool-1".into(),
-                    name: "inspect".into(),
-                    arguments: "{}".into(),
-                    arguments_error: None,
-                    signature: None,
-                },
-            }]),
-            Message::ToolResult(ToolResultMessage {
-                not_executed: None,
-                tool_call_id: "tool-1".into(),
-                tool_name: "inspect".into(),
-                content: vec![OutputContent::Image {
-                    source: ImageSource::Bytes {
-                        data: vec![1, 2, 3],
-                    },
-                    media_type: MediaType::Png,
-                }],
-                details: None,
-                is_error: false,
-                truncated: false,
-                timestamp_ms: 0,
-            }),
-            test_assistant_msg(vec![AssistantContent::Text {
-                text: "cache this assistant text".into(),
-                signature: None,
-            }]),
-            test_assistant_msg(vec![AssistantContent::ToolCall {
-                tool_call: ToolCall {
-                    id: "tool-2".into(),
-                    name: "read".into(),
-                    arguments: "{}".into(),
-                    arguments_error: None,
-                    signature: None,
-                },
-            }]),
-            test_assistant_msg(vec![AssistantContent::Thinking {
-                thinking: "textless for cache marker purposes".into(),
-                signature: Some("opaque-signature".into()),
-            }]),
         ];
         request.context = crate::transcript::normalize_context(crate::transcript::Context {
             messages,
@@ -3709,26 +4004,15 @@ mod tests {
         .expect("valid context declarations");
 
         let body = provider.build_request_body(&request).unwrap();
-        assert_eq!(
-            body["messages"][0]["content"][0]["cache_control"]["type"],
-            "ephemeral"
-        );
-        // Last assistant message carrying a text block is the plain-text
-        // turn; textless tool-call/thinking turns stay unmarked.
-        assert_eq!(
-            body["messages"][4]["content"][0]["cache_control"]["type"],
-            "ephemeral"
-        );
-        for message_index in [1, 2, 3, 5, 6] {
-            for block in body["messages"][message_index]["content"]
-                .as_array()
-                .unwrap()
-            {
-                assert!(
-                    block.get("cache_control").is_none(),
-                    "textless trailing block at message {message_index} must not be marked"
-                );
-            }
+        let user = &body["messages"][2]["content"][0];
+        assert_eq!(user["type"], "image");
+        assert_eq!(user["cache_control"]["type"], "ephemeral");
+        for earlier in [0, 1] {
+            assert!(
+                body["messages"][earlier]["content"][0]
+                    .get("cache_control")
+                    .is_none()
+            );
         }
     }
 
@@ -3740,7 +4024,8 @@ mod tests {
         let body = provider.build_request_body(&request).unwrap();
 
         // Unknown model has no capabilities, so no cache markers
-        assert!(body["system"].is_string());
+        assert_eq!(body["system"][0]["type"], "text");
+        assert!(body["system"][0].get("cache_control").is_none());
     }
 }
 

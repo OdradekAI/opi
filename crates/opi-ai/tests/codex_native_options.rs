@@ -193,7 +193,10 @@ async fn simple_default_reasoning_uses_model_off_mapping_and_preserves_zero() {
     let captures = server.received_requests().await.unwrap();
     assert_eq!(captures.len(), 1);
     let body: Value = serde_json::from_slice(&captures[0].body).unwrap();
-    assert_eq!(body["reasoning"], json!({"effort":"minimal"}));
+    assert_eq!(
+        body["reasoning"],
+        json!({"effort":"minimal","summary":"auto"})
+    );
     assert_eq!(body["temperature"], 0.0);
     assert_eq!(body["store"], false);
     assert!(body.get("max_output_tokens").is_none());

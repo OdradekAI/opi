@@ -1,0 +1,23 @@
+{
+  "provider": "faux-deferred",
+  "api": "Faux:shared/V1",
+  "models": [
+    { "id": "alpha", "maxTokens": 128, "temperature": 0, "limit": 7 },
+    { "id": "beta", "maxTokens": 256, "temperature": 0.25, "limit": 13 }
+  ],
+  "pendingFetches": 1,
+  "pollAfterMs": 19,
+  "prompt": "original prompt",
+  "steering": "queued steering",
+  "followUp": "queued follow-up",
+  "tool": {
+    "name": "record",
+    "description": "Record a synthetic integer",
+    "parameters": {
+      "type": "object",
+      "properties": { "count": { "type": "integer" } },
+      "required": ["count"]
+    }
+  },
+  "toolCall": { "id": "fixture-call", "arguments": { "count": "7" } }
+}

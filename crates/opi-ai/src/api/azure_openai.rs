@@ -5,6 +5,7 @@
 //! The Provider profile and endpoint/deployment resolution live in
 //! [`crate::providers::azure_openai`].
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -23,32 +24,49 @@ use crate::provider::routes::{AzureRouteContext, OpenAiResponsesConfiguredRoute}
 use crate::provider::{EventStream, Provider, ProviderError, ProviderErrorSummary, Request};
 use crate::stream::{AssistantStreamEvent, CancelAwareReceiverStream, send_or_cancel};
 
-const AZURE_HOST_SUFFIXES: [&str; 3] = [
-    ".openai.azure.com",
-    ".cognitiveservices.azure.com",
-    ".ai.azure.com",
-];
-const AZURE_ROOT_PATHS: [&str; 5] = ["", "/", "/openai", "/openai/v1", "/openai/v1/responses"];
-
 fn azure_responses_url(endpoint: &str, api_version: &str) -> String {
     let mut url = url::Url::parse(endpoint).expect("Azure endpoint was validated at resolution");
-    let path = url.path().trim_end_matches('/');
-    let standard_resource = url.host_str().is_some_and(|host| {
-        AZURE_HOST_SUFFIXES
-            .iter()
-            .any(|suffix| host.ends_with(suffix))
-    }) && AZURE_ROOT_PATHS.contains(&path);
-    let path = if standard_resource {
-        "/openai/v1/responses".to_owned()
-    } else if path.ends_with("/responses") {
-        path.to_owned()
-    } else {
-        format!("{path}/responses")
-    };
+    // Official resource URLs are normalized at resolution. The Responses
+    // operation appends its path to any configured custom base.
+    let base = url.path().strip_suffix('/').unwrap_or(url.path());
+    let path = format!("{base}/responses");
     url.set_path(&path);
-    url.query_pairs_mut()
-        .append_pair("api-version", api_version);
+    apply_api_version(&mut url, api_version);
     url.into()
+}
+
+fn apply_api_version(url: &mut url::Url, api_version: &str) {
+    let query: Vec<_> = url.query_pairs().into_owned().collect();
+    // The SDK writes the merged query first, then copies unchanged duplicate
+    // parameters in original order. Its default overrides stale API versions.
+    let mut seen = HashSet::new();
+    let repeated: HashSet<_> = query
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|&name| name != "api-version" && !seen.insert(name))
+        .collect();
+    let mut version_written = false;
+    let mut result = url.query_pairs_mut();
+    result.clear();
+    for (name, value) in &query {
+        if name == "api-version" {
+            if !version_written {
+                result.append_pair(name, api_version);
+                version_written = true;
+            }
+        } else if !repeated.contains(name.as_str()) {
+            result.append_pair(name, value);
+        }
+    }
+    if !version_written {
+        result.append_pair("api-version", api_version);
+    }
+    result.extend_pairs(
+        query
+            .iter()
+            .filter(|(name, _)| repeated.contains(name.as_str()))
+            .map(|(name, value)| (name, value)),
+    );
 }
 
 /// Azure OpenAI wire adapter.
@@ -246,9 +264,10 @@ impl AzureOpenAIWireAdapter {
                 tokio::spawn(producer);
             }
 
-            Box::pin(CancelAwareReceiverStream::with_snapshot(
-                rx, cancel, snapshot,
-            ))
+            Box::pin(
+                CancelAwareReceiverStream::with_snapshot(rx, cancel, snapshot)
+                    .with_cancellation_tail(crate::stream::CancellationTail::InFlightFrame),
+            )
         })
     }
     /// Stream events from a raw SSE response body (for testing).
@@ -487,13 +506,23 @@ impl Provider for AzureOpenAIWireAdapter {
 impl AzureRouteContext {
     /// Build the Azure Chat deployment URL for a selected deployment.
     pub fn build_azure_url(&self, deployment: &str) -> String {
-        format!(
-            "{}/openai/deployments/{}/chat/completions?api-version={}",
-            self.endpoint, deployment, self.api_version
-        )
+        let mut url =
+            url::Url::parse(&self.endpoint).expect("Azure endpoint was validated at resolution");
+        let path = url.path().trim_end_matches('/');
+        let prefix = if path == "/openai/v1" && Self::is_resource_endpoint(&url) {
+            ""
+        } else {
+            path
+        };
+        url.set_path(&format!(
+            "{prefix}/openai/deployments/{deployment}/chat/completions"
+        ));
+        apply_api_version(&mut url, &self.api_version);
+        url.into()
     }
 
-    /// Build the Azure Responses URL. Deployment belongs in `body.model`.
+    /// Append the Responses operation and API version to the resolved base.
+    /// The deployment is set in `body.model`.
     pub fn build_azure_responses_url(&self, _deployment: &str) -> String {
         azure_responses_url(&self.endpoint, &self.api_version)
     }
@@ -624,19 +653,6 @@ async fn stream_azure_http(
         }
     })?;
 
-    // Response observer (task 20.51): status and headers exist, before any
-    // body processing or error mapping.
-    let observed_headers: Vec<(String, String)> = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_ascii_lowercase(),
-                value.to_str().unwrap_or_default().to_string(),
-            )
-        })
-        .collect();
-
     let status = response.status();
     if !status.is_success() {
         let headers = response.headers().clone();
@@ -646,7 +662,6 @@ async fn stream_azure_http(
     // acquired response; rejected dispatches never masquerade.
     snapshot.received_response();
 
-    let mut byte_stream = response.bytes_stream();
     let mut buffer = String::new();
     let mut decoder = crate::api::shared::text_decode::StreamTextDecoder::new();
     let mut mapper = OpenAiChatMapper::new(
@@ -657,10 +672,10 @@ async fn stream_azure_http(
     );
 
     mapper.set_snapshot(snapshot);
-    callbacks
-        .notify_response_async(status.as_u16(), &observed_headers)
+    crate::http::notify_response(&callbacks, status, response.headers())
         .await
         .map_err(|error| mapper.failure(error))?;
+    let mut byte_stream = response.bytes_stream();
     let result: Result<(), ProviderError> = async {
         loop {
             let chunk = tokio::select! {
@@ -805,25 +820,37 @@ async fn stream_azure_responses_http(
         }
     })?;
 
-    // Response observer (task 20.51): status and headers exist, before any
-    // body processing or error mapping.
-    let observed_headers: Vec<(String, String)> = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_ascii_lowercase(),
-                value.to_str().unwrap_or_default().to_string(),
-            )
-        })
-        .collect();
-
     let status = response.status();
     if !status.is_success() {
         let headers = response.headers().clone();
-        return Err(map_azure_status(status, &headers));
+        let body = crate::http::observe_chat_rejection(
+            response,
+            &callbacks,
+            &cancel,
+            timeout,
+            true,
+            status == reqwest::StatusCode::TOO_MANY_REQUESTS,
+        )
+        .await?;
+        let cause = map_azure_status(status, &headers);
+        let cause = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            crate::http::openai_rate_limit_detail(body.as_deref(), cause)
+        } else {
+            cause
+        };
+        return Err(snapshot
+            .failure(cause)
+            .with_assistant_error_detail(crate::http::context_rejection_detail(
+                status,
+                body.as_deref(),
+                false,
+            ))
+            .with_http_retry(crate::retry::HttpRetryAdvice::for_chat(
+                status.as_u16(),
+                Some(&headers),
+            )));
     }
-    // Response callback (V-36): exactly once on the acquired response.
+    let observed_headers = response.headers().clone();
     snapshot.received_response();
 
     let mut byte_stream = response.bytes_stream();
@@ -838,11 +865,15 @@ async fn stream_azure_responses_http(
         mapper.seed_diagnostics(wire.diagnostics);
     }
     mapper.set_provider_thinking_level(effort_stamp);
-    mapper.set_snapshot(snapshot);
-    callbacks
-        .notify_response_async(status.as_u16(), &observed_headers)
+    mapper.set_snapshot(snapshot.clone());
+    crate::http::notify_response(&callbacks, status, &observed_headers)
         .await
         .map_err(|error| mapper.failure(error))?;
+    if let Some(start) = mapper.take_start()
+        && !send_or_cancel(&cancel, tx, Ok(start)).await?
+    {
+        return Ok(());
+    }
     let result: Result<(), ProviderError> = async {
         loop {
             let chunk = tokio::select! {
@@ -870,6 +901,9 @@ async fn stream_azure_responses_http(
             })?;
             buffer.push_str(&decoder.push(&chunk));
             for frame in drain_sse_frames(&mut buffer) {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
                 // Raw observer (task 20.51): parsed wire JSON before
                 // normalization; failure preserves the partial.
                 if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&frame.data)
@@ -879,7 +913,12 @@ async fn stream_azure_responses_http(
                 }
                 match mapper.decode_frame(&frame) {
                     crate::api::shared::openai_responses::ParsedEvent::Valid(event) => {
-                        for item in mapper.process(event) {
+                        let items = mapper.process(event);
+                        if cancel.is_cancelled() {
+                            snapshot.retain_cancelled_frame(items);
+                            return Ok(());
+                        }
+                        for item in items {
                             let item = OpenAiResponsesConfiguredRoute::stamp_done_duration(
                                 item,
                                 response_activated_at,

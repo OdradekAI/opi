@@ -22,6 +22,7 @@ fn request_fields(body: &Value) -> Value {
         .as_array()
         .expect("input array")
         .iter()
+        .filter(|item| item["role"] != "developer")
         .map(|item| {
             assert_eq!(item["role"], "user");
             let content = &item["content"];

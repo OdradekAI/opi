@@ -96,6 +96,16 @@ pub trait AuthContext: Send + Sync {
     /// missing value is never an error.
     fn env(&self, name: &str) -> Result<Option<String>, AuthContextError>;
 
+    /// Read a named variable when an explicitly empty value has meaning.
+    ///
+    /// Return `Ok(None)` for an unset key and `Ok(Some(value))` for a
+    /// present key, even when its value is empty. The default delegates to
+    /// [`Self::env`]. Implementations whose `env` filters empty values can
+    /// override this method to expose their original values.
+    fn env_raw(&self, name: &str) -> Result<Option<String>, AuthContextError> {
+        self.env(name)
+    }
+
     /// Probe whether a file exists, expanding a leading `~` to the user's home
     /// directory.
     ///

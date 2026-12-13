@@ -6,6 +6,8 @@ pub(super) const CLASSIFIERS: &[(&str, &str)] = &[
     ("opencode", "typesafe-system-one"),
     ("vercel-ai-gateway", "typesafe-system-one"),
     ("openai", "openai-decisions"),
+    ("github-copilot", "openai-decisions"),
+    ("github-copilot", "typesafe-system-one"),
     ("cloudflare-workers-ai", "cloudflare-workers-ai-system-one"),
 ];
 

@@ -2,7 +2,7 @@
 //!   H3 — batch parallel vs serial execution
 //!   H4 — terminate flag (all vs partial)
 //!   H5 — prepare_next_turn message injection
-//!   M1 — should_stop_after_turn receives current-turn tool_results only
+//!   M1 — finish_turn receives current-turn tool_results only
 
 mod common;
 
@@ -17,7 +17,7 @@ use futures_util::stream;
 use opi_agent::event::AgentEvent;
 use opi_agent::hooks::{
     AfterToolCallContext, AfterToolCallResult, AgentHooks, BeforeToolCallContext,
-    BeforeToolCallResult, PrepareNextTurnContext, ShouldStopAfterTurnContext,
+    BeforeToolCallResult, FinishTurnContext, PrepareNextTurnContext, TurnDecision,
 };
 use opi_agent::loop_types::{
     AgentError, AgentLoopConfig, AgentLoopContext, InferenceConfig, ModelSelection, NextTurnState,
@@ -39,6 +39,7 @@ use tokio_util::sync::CancellationToken;
 struct RecordingProvider {
     responses: Arc<Mutex<Vec<Vec<AssistantStreamEvent>>>>,
     call_count: Arc<Mutex<usize>>,
+    request_tool_results: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl RecordingProvider {
@@ -46,6 +47,7 @@ impl RecordingProvider {
         Self {
             responses: Arc::new(Mutex::new(responses)),
             call_count: Arc::new(Mutex::new(0)),
+            request_tool_results: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -68,8 +70,19 @@ impl Provider for RecordingProvider {
             })
             .as_slice()
     }
-    fn stream_prepared(&self, _request: Request, _auth: opi_ai::auth::ResolvedAuth) -> EventStream {
+    fn stream_prepared(&self, request: Request, _auth: opi_ai::auth::ResolvedAuth) -> EventStream {
         *self.call_count.lock().unwrap() += 1;
+        self.request_tool_results.lock().unwrap().push(
+            request
+                .context
+                .messages()
+                .iter()
+                .filter_map(|message| match message {
+                    Message::ToolResult(result) => Some(result.tool_call_id.clone()),
+                    _ => None,
+                })
+                .collect(),
+        );
         let events = self.responses.lock().unwrap().remove(0);
         Box::pin(stream::iter(events.into_iter().map(Ok::<_, ProviderError>)))
     }
@@ -85,6 +98,7 @@ struct OrderTool {
     mode: ExecutionMode,
     terminate: bool,
     delay_ms: Duration,
+    release: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl OrderTool {
@@ -95,6 +109,7 @@ impl OrderTool {
             mode,
             terminate,
             delay_ms: Duration::from_millis(5),
+            release: None,
         }
     }
 
@@ -139,9 +154,14 @@ impl Tool for OrderTool {
         let name = self.name.clone();
         let terminate = self.terminate;
         let delay_ms = self.delay_ms;
+        let release = self.release.clone();
         Box::pin(async move {
             log.lock().unwrap().push(format!("{name}:start"));
-            tokio::time::sleep(delay_ms).await;
+            if let Some(release) = release {
+                release.notified().await;
+            } else {
+                tokio::time::sleep(delay_ms).await;
+            }
             log.lock().unwrap().push(format!("{name}:end"));
             Ok(ToolResult {
                 content: vec![OutputContent::Text {
@@ -219,13 +239,6 @@ impl AgentHooks for MinimalHooks {
             .collect())
     }
 
-    fn should_stop_after_turn(
-        &self,
-        _: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        Box::pin(async { false })
-    }
-
     fn before_tool_call(
         &self,
         _: BeforeToolCallContext,
@@ -242,13 +255,13 @@ impl AgentHooks for MinimalHooks {
 }
 
 struct RecordingStopHooks {
-    stop_contexts: Arc<Mutex<Vec<ShouldStopAfterTurnContext>>>,
+    turn_tool_calls: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl RecordingStopHooks {
     fn new() -> Self {
         Self {
-            stop_contexts: Arc::new(Mutex::new(Vec::new())),
+            turn_tool_calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -264,14 +277,20 @@ impl AgentHooks for RecordingStopHooks {
             .collect())
     }
 
-    fn should_stop_after_turn(
-        &self,
-        ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        let stop_contexts = self.stop_contexts.clone();
+    fn finish_turn<'a>(
+        &'a self,
+        ctx: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
+        let turn_tool_calls = self.turn_tool_calls.clone();
         Box::pin(async move {
-            stop_contexts.lock().unwrap().push(ctx);
-            false
+            turn_tool_calls.lock().unwrap().push(
+                ctx.tool_results
+                    .iter()
+                    .map(|r| r.tool_call_id.clone())
+                    .collect(),
+            );
+            Ok(TurnDecision::Natural)
         })
     }
 
@@ -313,13 +332,6 @@ impl AgentHooks for InjectingHooks {
                 _ => None,
             })
             .collect())
-    }
-
-    fn should_stop_after_turn(
-        &self,
-        _: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        Box::pin(async { false })
     }
 
     fn before_tool_call(
@@ -408,6 +420,7 @@ fn multi_tool_call_response(calls: Vec<(&str, &str, &str)>) -> Vec<AssistantStre
             id: id.to_string(),
             name: name.to_string(),
             arguments: args.to_string(),
+            namespace: None,
             arguments_error: None,
             signature: None,
         };
@@ -425,6 +438,7 @@ fn multi_tool_call_response(calls: Vec<(&str, &str, &str)>) -> Vec<AssistantStre
             id: id.to_string(),
             name: name.to_string(),
             arguments: args.to_string(),
+            namespace: None,
             arguments_error: None,
             signature: None,
         };
@@ -890,7 +904,7 @@ async fn h5_prepare_next_turn_injects_during_tool_continuation() {
 }
 
 // ---------------------------------------------------------------------------
-// M1: should_stop_after_turn receives current-turn tool_results only
+// M1: finish_turn receives current-turn tool_results only
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -902,7 +916,7 @@ async fn m1_tool_results_scoped_to_current_turn() {
     ]);
 
     let hooks = RecordingStopHooks::new();
-    let stop_contexts = hooks.stop_contexts.clone();
+    let turn_tool_calls = hooks.turn_tool_calls.clone();
 
     let context = make_context(Box::new(provider), vec![Box::new(EchoTool)]);
 
@@ -917,11 +931,8 @@ async fn m1_tool_results_scoped_to_current_turn() {
     .into_execution_result()
     .unwrap();
 
-    let contexts = stop_contexts.lock().unwrap();
-    let with_tools: Vec<_> = contexts
-        .iter()
-        .filter(|c| !c.tool_results.is_empty())
-        .collect();
+    let contexts = turn_tool_calls.lock().unwrap();
+    let with_tools: Vec<_> = contexts.iter().filter(|ids| !ids.is_empty()).collect();
 
     assert!(
         with_tools.len() >= 2,
@@ -930,19 +941,19 @@ async fn m1_tool_results_scoped_to_current_turn() {
 
     // Turn 1: only c1
     assert_eq!(
-        with_tools[0].tool_results.len(),
+        with_tools[0].len(),
         1,
         "turn 1 should have exactly 1 tool_result"
     );
-    assert_eq!(with_tools[0].tool_results[0].tool_call_id, "c1");
+    assert_eq!(with_tools[0][0], "c1");
 
     // Turn 2: only c2 (not accumulated from turn 1)
     assert_eq!(
-        with_tools[1].tool_results.len(),
+        with_tools[1].len(),
         1,
         "turn 2 should have exactly 1 tool_result (current turn only)"
     );
-    assert_eq!(with_tools[1].tool_results[0].tool_call_id, "c2");
+    assert_eq!(with_tools[1][0], "c2");
 }
 
 // ---------------------------------------------------------------------------
@@ -950,8 +961,8 @@ async fn m1_tool_results_scoped_to_current_turn() {
 //
 // Pins the documented agent_start -> agent_end order through
 // opi_agent::agent_loop: AgentStart/AgentEnd bracket the run; per turn the
-// order is TurnStart -> assistant message events -> tool execution -> TurnEnd
-// -> should_stop_after_turn -> prepare_next_turn -> steering/follow-up polling.
+// order is TurnStart -> assistant message events -> tool execution -> finish_turn
+// -> TurnEnd -> steering/follow-up selection -> prepare_next_turn.
 // ---------------------------------------------------------------------------
 
 /// Reduce an `AgentEvent` to a stable kind label for sequence assertions.
@@ -1004,7 +1015,7 @@ fn matches_user_text(m: &AgentMessage, target: &str) -> bool {
     )
 }
 
-/// Hooks that terminate the run on the first `should_stop_after_turn` and
+/// Hooks that terminate the run on the first `finish_turn` and
 /// record every `prepare_next_turn` invocation. Models a compaction coordinator
 /// that requests a stop before the next turn.
 struct TerminalStopHooks {
@@ -1022,11 +1033,12 @@ impl AgentHooks for TerminalStopHooks {
             .collect())
     }
 
-    fn should_stop_after_turn(
-        &self,
-        _: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
-        Box::pin(async { true })
+    fn finish_turn<'a>(
+        &'a self,
+        _: FinishTurnContext<'a>,
+        _: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TurnDecision, AgentError>> + Send + 'a>> {
+        Box::pin(async { Ok(TurnDecision::Stop) })
     }
 
     fn before_tool_call(
@@ -1287,7 +1299,7 @@ async fn phase8_event_order_terminal_stop_skips_prepare() {
     );
     assert!(
         !seq.contains(&"queue_update".to_string()),
-        "no queue polling after a terminal should_stop_after_turn: {seq:?}"
+        "no queue polling after a terminal finish_turn: {seq:?}"
     );
 }
 
@@ -1310,15 +1322,6 @@ fn persisted_tool_result_ids(messages: &[AgentMessage]) -> Vec<String> {
             _ => None,
         })
         .collect()
-}
-
-/// Event sink that records the `tool_call_id` of every `ToolExecutionEnd`.
-fn tool_end_sink(ids: Arc<Mutex<Vec<String>>>) -> Box<dyn Fn(AgentEvent) + Send + Sync> {
-    Box::new(move |e| {
-        if let AgentEvent::ToolExecutionEnd { tool_call_id, .. } = e {
-            ids.lock().unwrap().push(tool_call_id);
-        }
-    })
 }
 
 // DoD: a parallel batch executes every tool call.
@@ -1562,10 +1565,6 @@ async fn phase8_tool_scheduling_persisted_results_in_source_order() {
     );
 }
 
-// DoD: a parallel batch emits one ToolExecutionEnd per tool. The current
-// runtime realizes this in source order (join_all preserves input order); the
-// contract permits completion-order emission, so per-tool coverage and the
-// current realization are what is asserted.
 #[tokio::test]
 async fn phase8_tool_scheduling_completion_events_one_per_tool() {
     let provider = RecordingProvider::new(vec![
@@ -1576,14 +1575,14 @@ async fn phase8_tool_scheduling_completion_events_one_per_tool() {
         text_response("done"),
     ]);
 
+    let requests = provider.request_tool_results.clone();
     let log = Arc::new(Mutex::new(Vec::new()));
+    let release_a = Arc::new(tokio::sync::Notify::new());
     let tools: Vec<Box<dyn Tool>> = vec![
-        Box::new(OrderTool::new(
-            "tool_a",
-            log.clone(),
-            ExecutionMode::Parallel,
-            false,
-        )),
+        Box::new(OrderTool {
+            release: Some(release_a.clone()),
+            ..OrderTool::new("tool_a", log.clone(), ExecutionMode::Parallel, false)
+        }),
         Box::new(OrderTool::new(
             "tool_b",
             log.clone(),
@@ -1592,37 +1591,53 @@ async fn phase8_tool_scheduling_completion_events_one_per_tool() {
         )),
     ];
 
-    let end_ids = Arc::new(Mutex::new(Vec::new()));
-    let sink = tool_end_sink(end_ids.clone());
+    let (completed, mut completions) = tokio::sync::mpsc::unbounded_channel();
+    let turn_results = Arc::new(Mutex::new(Vec::new()));
+    let sink = Box::new({
+        let turn_results = turn_results.clone();
+        move |event| match event {
+            AgentEvent::ToolExecutionEnd { tool_call_id, .. } => {
+                completed.send(tool_call_id).unwrap()
+            }
+            AgentEvent::TurnEnd { tool_results, .. } if !tool_results.is_empty() => {
+                turn_results
+                    .lock()
+                    .unwrap()
+                    .extend(tool_results.into_iter().map(|result| result.tool_call_id));
+            }
+            _ => {}
+        }
+    });
 
     let context = make_context(Box::new(provider), tools);
     let hooks = MinimalHooks;
 
-    opi_agent::agent_loop(
-        context,
-        AgentLoopConfig::default(),
-        &hooks,
-        sink,
-        CancellationToken::new(),
-    )
-    .await
-    .into_execution_result()
-    .unwrap();
-
-    let ids = end_ids.lock().unwrap();
-    assert_eq!(ids.len(), 2, "one ToolExecutionEnd per tool in the batch");
-    let mut sorted = ids.clone();
-    sorted.sort();
-    assert_eq!(
-        sorted,
-        vec!["c1".to_string(), "c2".to_string()],
-        "end events cover both tool calls"
+    let (result, ()) = tokio::join!(
+        opi_agent::agent_loop(
+            context,
+            AgentLoopConfig::default(),
+            &hooks,
+            sink,
+            CancellationToken::new(),
+        ),
+        async {
+            let first = tokio::time::timeout(Duration::from_secs(5), completions.recv())
+                .await
+                .expect("tool B must be observable while tool A is still blocked");
+            assert_eq!(first.as_deref(), Some("c2"));
+            assert_eq!(requests.lock().unwrap().len(), 1);
+            release_a.notify_one();
+        }
     );
-    assert_eq!(
-        *ids,
-        vec!["c1".to_string(), "c2".to_string()],
-        "current runtime emits end events in source order; contract permits completion order"
+    let state = result.into_execution_result().unwrap();
+    assert_eq!(completions.try_recv().unwrap(), "c1");
+    assert!(
+        completions.try_recv().is_err(),
+        "exactly one completion per tool"
     );
+    assert_eq!(persisted_tool_result_ids(&state.context), ["c1", "c2"]);
+    assert_eq!(*turn_results.lock().unwrap(), ["c1", "c2"]);
+    assert_eq!(requests.lock().unwrap()[1], ["c1", "c2"]);
 }
 
 // DoD: early termination applies only when every finalized tool result sets
@@ -1803,7 +1818,7 @@ fn agent_end_sink(
 ) -> Box<dyn Fn(AgentEvent) + Send + Sync> {
     Box::new(move |e| {
         kinds.lock().unwrap().push(event_kind(&e).to_string());
-        if let AgentEvent::AgentEnd { messages } = e {
+        if let AgentEvent::AgentEnd { messages, .. } = e {
             *end_messages.lock().unwrap() = Some(messages);
         }
     })
@@ -1887,12 +1902,10 @@ async fn phase8_cancellation_contract_before_turn_emits_agent_end_and_returns_ca
     assert!(matches!(end[0], AgentMessage::Llm(Message::User(_))));
 }
 
-// DoD: a run cancelled mid-stream emits a terminal AgentEnd, returns
-// Err(AgentError::Cancelled), and discards the partial assistant message — the
-// terminal payload carries only the seed user message, never the in-flight
-// assistant content.
+// Mid-stream cancellation closes the observed assistant as Aborted. The
+// aborted message never enters the replayable conversation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn phase8_cancellation_contract_during_stream_discards_partial_and_emits_agent_end() {
+async fn phase8_cancellation_contract_during_stream_closes_assistant_and_keeps_history() {
     let stream_started = Arc::new(tokio::sync::Notify::new());
     let provider = HangingStreamProvider {
         call_count: Arc::new(Mutex::new(0)),
@@ -1905,7 +1918,31 @@ async fn phase8_cancellation_contract_during_stream_discards_partial_and_emits_a
 
     let kinds = Arc::new(Mutex::new(Vec::new()));
     let end_messages = Arc::new(Mutex::new(None));
-    let sink = agent_end_sink(kinds.clone(), end_messages.clone());
+    let observed = Arc::new(Mutex::new(None));
+    let text_delta = Arc::new(tokio::sync::Notify::new());
+    let sink = {
+        let base = agent_end_sink(kinds.clone(), end_messages.clone());
+        let observed = observed.clone();
+        let text_delta = text_delta.clone();
+        Box::new(move |event| {
+            match &event {
+                AgentEvent::MessageUpdate {
+                    assistant_event, ..
+                } if matches!(
+                    assistant_event.as_ref(),
+                    AssistantStreamEvent::TextDelta { .. }
+                ) =>
+                {
+                    text_delta.notify_one();
+                }
+                AgentEvent::AgentEnd { new_messages, .. } => {
+                    *observed.lock().unwrap() = Some(new_messages.clone());
+                }
+                _ => {}
+            }
+            base(event);
+        })
+    };
 
     let context = make_context(Box::new(provider), vec![]);
     let hooks = MinimalHooks;
@@ -1928,6 +1965,9 @@ async fn phase8_cancellation_contract_during_stream_discards_partial_and_emits_a
     )
     .await
     .expect("provider stream must start before cancellation");
+    wait_for_readiness(&text_delta, Duration::from_secs(2), "assistant text delta")
+        .await
+        .expect("in-flight assistant must be visible before cancellation");
     cancel.cancel();
 
     let result = tokio::time::timeout(Duration::from_secs(2), handle)
@@ -1951,11 +1991,16 @@ async fn phase8_cancellation_contract_during_stream_discards_partial_and_emits_a
         1,
         "cancelled run emits exactly one terminal AgentEnd: {seq:?}"
     );
-    assert!(
-        !seq.contains(&"message_end".to_string()),
-        "partial assistant message must not be finalized (Done never arrived): {seq:?}"
-    );
+    assert!(event_pos(&seq, "message_end") < event_pos(&seq, "turn_end"));
+    assert!(event_pos(&seq, "turn_end") < event_pos(&seq, "agent_end"));
     drop(seq);
+    let observed = observed.lock().unwrap();
+    assert!(matches!(
+        observed.as_deref().unwrap(),
+        [AgentMessage::Llm(Message::Assistant(message))]
+            if message.stop_reason == StopReason::Aborted && !message.content.is_empty()
+    ));
+    assert_eq!(result.state().context.len(), 1);
 
     let end = end_messages.lock().unwrap();
     let end = end.as_ref().expect("AgentEnd payload captured");

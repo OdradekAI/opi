@@ -339,7 +339,7 @@ async fn vertex_stored_adc_config_stays_offline_until_actual_generation() {
     let file = dir.path().join("owned-adc.json");
     std::fs::write(&file,serde_json::to_vec(&serde_json::json!({"type":"authorized_user","client_id":"fixture-client","client_secret":"fixture-secret","refresh_token":"fixture-refresh","quota_project_id":"owned-quota"})).unwrap()).unwrap();
     Mock::given(method("POST")).and(path("/token")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"access_token":"owned-adc-token","token_type":"Bearer","expires_in":3600}))).expect(1).mount(&server).await;
-    Mock::given(method("POST")).and(path("/v1/projects/owned-project/locations/owned-location/publishers/google/models/gemini-2.5-flash:streamGenerateContent"))
+    Mock::given(method("POST")).and(path("/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent"))
  .and(header("authorization","Bearer owned-adc-token")).and(header("x-goog-user-project","owned-quota"))
  .respond_with(ResponseTemplate::new(200).insert_header("content-type","text/event-stream").set_body_string("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}]}\n\n")).expect(1).mount(&server).await;
     let store = stored(

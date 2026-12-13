@@ -236,6 +236,7 @@ fn validate_compat(entry: &CatalogModel, value: &Value) -> Result<(), String> {
                 | "requiresToolResultName"
                 | "sendSessionAffinityHeaders"
                 | "requiresAssistantAfterToolResult"
+                | "requiresNonNullAssistantContent"
                 | "requiresThinkingAsText"
                 | "requiresReasoningContentOnAssistantMessages"
                 | "zaiToolStream"

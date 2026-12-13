@@ -11,7 +11,7 @@
 //!
 //! This is an unstable 0.x protocol. The schema may change between minor
 //! versions without notice. Clients MUST check `schema_version` in the
-//! `rpc_ready` header.
+//! `rpc_ready` header. Its `event_version` identifies the shared stdio event format.
 //!
 //! # Framing
 //!
@@ -65,18 +65,17 @@
 
 use std::io::{self, BufRead, Write as IoWrite};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::harness::{ProviderAuthFailure, provider_auth_failure};
 
 use opi_agent::agent::AgentControl;
 use opi_agent::diagnostic::Diagnostic;
-use opi_agent::event::AgentEvent;
 use opi_agent::extension::ExtensionRegistry;
 use opi_agent::loop_types::AgentError;
 use opi_agent::message::AgentMessage;
-use opi_agent::sdk::{SDK_SCHEMA_VERSION, SdkCommand, SdkResponse, agent_event_to_value};
+use opi_agent::sdk::{SDK_SCHEMA_VERSION, SdkCommand, SdkResponse};
 use opi_agent::session_event::CompactionReason;
 use opi_agent::{RedactionMode, redact_text};
 use opi_ai::provider::Provider;
@@ -84,6 +83,7 @@ use opi_ai::provider::Provider;
 use crate::config::OpiConfig;
 use crate::harness::{CodingHarness, ResumeInfo};
 use crate::policy::{RunMode, ToolSelection};
+use crate::product_events::{EventProjection, OutputEventSubscription, ProjectedEvent};
 use crate::project_trust::TrustDecision;
 use crate::runner::ExitCode;
 use crate::runtime_packages::RuntimePackageStartup;
@@ -421,6 +421,20 @@ impl RpcRunner {
         self.harness.as_ref().map(CodingHarness::system_prompt)
     }
 
+    /// Attach the CLI's once-per-startup public catalog refresh.
+    #[doc(hidden)]
+    pub fn set_startup_public_catalog(
+        &mut self,
+        refresh: Option<(
+            crate::remote_catalog::StartupPublicCatalog,
+            crate::remote_catalog::PublicCatalogEndpoint,
+        )>,
+    ) {
+        if let Some(harness) = self.harness.as_mut() {
+            harness.set_startup_public_catalog(refresh);
+        }
+    }
+
     /// Run the RPC main loop over stdin/stdout. Returns an exit code.
     pub async fn run(&mut self) -> i32 {
         let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -475,8 +489,43 @@ impl RpcRunner {
 
     async fn run_loop(
         &mut self,
+        input_rx: tokio::sync::mpsc::UnboundedReceiver<RpcInput>,
+        emit: impl FnMut(&serde_json::Value) -> bool,
+    ) -> i32 {
+        let stop_catalog = tokio_util::sync::CancellationToken::new();
+        let shutdown = self
+            .harness
+            .as_mut()
+            .map(CodingHarness::track_session_shutdown);
+        let refresh = self
+            .harness
+            .as_mut()
+            .map(|harness| harness.take_startup_public_catalog(stop_catalog.clone(), None));
+        let status = crate::remote_catalog::while_refreshing(
+            self.drive_commands(input_rx, emit, &stop_catalog),
+            async {
+                if let Some(refresh) = refresh {
+                    refresh.await
+                }
+            },
+        )
+        .await;
+        if let Some(shutdown) = shutdown
+            && let Err(error) = shutdown.await
+        {
+            tracing::warn!(%error, "RPC session resource cleanup failed");
+            if status == ExitCode::Success as i32 {
+                return ExitCode::RuntimeFailure as i32;
+            }
+        }
+        status
+    }
+
+    async fn drive_commands(
+        &mut self,
         mut input_rx: tokio::sync::mpsc::UnboundedReceiver<RpcInput>,
         mut emit: impl FnMut(&serde_json::Value) -> bool,
+        stop_catalog: &tokio_util::sync::CancellationToken,
     ) -> i32 {
         // Surface startup diagnostics (package/adapter degraded-path
         // diagnostics) proactively in the ready header so a headless client
@@ -494,7 +543,8 @@ impl RpcRunner {
             .unwrap_or_default();
         let header = serde_json::json!({
             "type": "rpc_ready",
-            "schema_version": SDK_SCHEMA_VERSION,
+            "event_version": crate::runner::NDJSON_SCHEMA_VERSION,
+            "schema_version": RPC_SCHEMA_VERSION,
             "mode": "rpc",
             "version": env!("CARGO_PKG_VERSION"),
             "startup_diagnostics": startup_diagnostics,
@@ -505,24 +555,26 @@ impl RpcRunner {
 
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
         let event_tx = Arc::new(event_tx);
-        if let Some(harness) = self.harness.as_mut() {
+        let _subscription = self.harness.as_mut().map(|harness| {
             let etx = event_tx.clone();
-            harness.subscribe(Box::new(move |event: &AgentEvent| {
-                let _ = etx.send(agent_event_to_value(event));
-            }));
-        }
+            let projection = Mutex::new(EventProjection::default());
+            OutputEventSubscription::new(harness.subscribe_tool_previews(move |event| {
+                if etx.is_closed() {
+                    return;
+                }
+                let event = projection.lock().expect("event projection").project(event);
+                if let Some(event) = event {
+                    let _ = etx.send(agent_rpc_value(&event));
+                }
+            }))
+        });
 
         let mut run_task: Option<tokio::task::JoinHandle<RunResult>> = None;
 
         loop {
             if run_task.as_ref().is_some_and(|task| task.is_finished()) {
                 let task = run_task.take().expect("run task checked above");
-                let joined = task.await;
-                // Flush the run's queued events (incl. AgentEnd) BEFORE
-                // emitting the run_summary so the on-wire order is
-                // ...events, AgentEnd, run_summary.
-                drain_events(&mut event_rx, &mut emit);
-                if !self.complete_run_task(joined, &mut emit) {
+                if !self.complete_run_task(task.await, &mut event_rx, &mut emit) {
                     return ExitCode::RuntimeFailure as i32;
                 }
                 continue;
@@ -543,13 +595,13 @@ impl RpcRunner {
                 input = input_rx.recv() => {
                     match input {
                         None => {
+                            stop_catalog.cancel();
                             if !self
                                 .shutdown_active_run(&mut run_task, &mut event_rx, &mut emit)
                                 .await
                             {
                                 return ExitCode::RuntimeFailure as i32;
                             }
-                            drain_events(&mut event_rx, &mut emit);
                             return ExitCode::Success as i32;
                         }
                         Some(input) => match input {
@@ -574,13 +626,12 @@ impl RpcRunner {
                             // already emitted AgentEnd.
                             if run_task.as_ref().is_some_and(|task| task.is_finished()) {
                                 let task = run_task.take().expect("run task checked above");
-                                let joined = task.await;
-                                drain_events(&mut event_rx, &mut emit);
-                                if !self.complete_run_task(joined, &mut emit) {
+                                if !self.complete_run_task(task.await, &mut event_rx, &mut emit) {
                                     return ExitCode::RuntimeFailure as i32;
                                 }
                             }
                             if command.is_quit() {
+                                stop_catalog.cancel();
                                 let cmd_id = command.id().map(String::from);
                                 let cmd_name = command.command_name();
                                 let resp = response_success(cmd_id.as_deref(), cmd_name);
@@ -599,7 +650,6 @@ impl RpcRunner {
                                 {
                                     return ExitCode::RuntimeFailure as i32;
                                 }
-                                drain_events(&mut event_rx, &mut emit);
                                 return ExitCode::Success as i32;
                             }
 
@@ -623,11 +673,7 @@ impl RpcRunner {
                     }
                 }, if run_task.is_some() => {
                     let _ = run_task.take();
-                    // Flush the run's queued events (incl. AgentEnd) BEFORE
-                    // emitting the run_summary so the on-wire order is
-                    // ...events, AgentEnd, run_summary.
-                    drain_events(&mut event_rx, &mut emit);
-                    if !self.complete_run_task(joined, &mut emit) {
+                    if !self.complete_run_task(joined, &mut event_rx, &mut emit) {
                         return ExitCode::RuntimeFailure as i32;
                     }
                 }
@@ -638,7 +684,6 @@ impl RpcRunner {
                     {
                         return ExitCode::RuntimeFailure as i32;
                     }
-                    drain_events(&mut event_rx, &mut emit);
                     return ExitCode::Success as i32;
                 }
             }
@@ -667,26 +712,21 @@ impl RpcRunner {
 
         let Some(mut task) = run_task.take() else {
             self.running = false;
-            return true;
+            return drain_events(event_rx, emit);
         };
 
         match tokio::time::timeout(ACTIVE_RUN_SHUTDOWN_TIMEOUT, &mut task).await {
-            Ok(joined) => {
-                // Drain queued events (incl. AgentEnd) before the run_summary
-                // so ordering is preserved on a clean shutdown too.
-                drain_events(event_rx, emit);
-                self.complete_run_task(joined, emit)
-            }
+            Ok(joined) => self.complete_run_task(joined, event_rx, emit),
             Err(_) => {
                 task.abort();
                 let joined = task.await;
-                let ok = self.complete_run_task(joined, emit);
+                let ok = self.complete_run_task(joined, event_rx, emit);
                 let timeout_event = serde_json::json!({
                     "type": "SessionPersistError",
                     "message": "rpc active run did not stop before shutdown timeout; task aborted",
                 });
-                drain_events(event_rx, emit);
-                ok && emit(&timeout_event)
+                let reported = emit(&timeout_event);
+                ok && reported
             }
         }
     }
@@ -694,12 +734,19 @@ impl RpcRunner {
     fn complete_run_task(
         &mut self,
         joined: Result<RunResult, tokio::task::JoinError>,
+        event_rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
         emit: &mut impl FnMut(&serde_json::Value) -> bool,
     ) -> bool {
         self.running = false;
+        // Preserve AgentEnd before the summary and restore the joined harness
+        // before returning a failed output status.
+        let drained = drain_events(event_rx, emit);
         match joined {
             Ok((harness, result)) => {
                 self.harness = Some(harness);
+                if !drained {
+                    return false;
+                }
                 let emitted = match result {
                     RunOutput::Agent(result) => self.handle_agent_result(result, emit),
                     RunOutput::Compact { id, result } => {
@@ -722,7 +769,7 @@ impl RpcRunner {
                             "error": counts.error,
                         },
                     });
-                    let _ = emit(&event);
+                    return emit(&event);
                 }
                 true
             }
@@ -793,7 +840,7 @@ impl RpcRunner {
                     ));
                 }
                 if let Some(harness) = self.harness.as_mut() {
-                    match harness.set_model_validated(model) {
+                    match harness.select_available_model(model).await {
                         Ok(model) => {
                             let data = serde_json::json!({ "model": model });
                             emit(&response_success_with_data(
@@ -1197,15 +1244,25 @@ fn write_jsonl(writer: &mut dyn IoWrite, value: &serde_json::Value) -> io::Resul
     writer.write_all(b"\n")
 }
 
+fn agent_rpc_value(event: &ProjectedEvent<'_>) -> serde_json::Value {
+    serde_json::to_value(event).unwrap_or_else(|_| {
+        serde_json::json!({
+            "type": "SdkSerializationError",
+            "message": "failed to serialize agent event",
+        })
+    })
+}
+
 fn drain_events(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
     emit: &mut impl FnMut(&serde_json::Value) -> bool,
-) {
+) -> bool {
     while let Ok(event) = rx.try_recv() {
         if !emit(&event) {
-            break;
+            return false;
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -1376,6 +1433,88 @@ mod tests {
                 ExitCode::Success as i32
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_run_summary_write_closes_the_session_with_input_still_open() {
+        struct ShutdownCounter(Arc<AtomicUsize>);
+
+        impl opi_agent::Extension for ShutdownCounter {
+            fn name(&self) -> &str {
+                "shutdown-counter"
+            }
+
+            fn on_session_shutdown(
+                &self,
+                event: &opi_agent::SessionShutdownEvent,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = Result<(), opi_agent::ExtensionError>>
+                        + Send
+                        + '_,
+                >,
+            > {
+                assert_eq!(event.reason, opi_agent::SessionShutdownReason::Quit);
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let workspace = tempfile::tempdir().unwrap();
+        let mut extensions = ExtensionRegistry::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        extensions
+            .register(Box::new(ShutdownCounter(calls.clone())))
+            .unwrap();
+        let mut harness = CodingHarness::builder(
+            Box::new(opi_ai::test_support::MockProvider::new(
+                "mock",
+                vec![opi_ai::test_support::text_response("terminal reply")],
+            )),
+            "mock:mock-model".into(),
+            OpiConfig::default(),
+            workspace.path().to_path_buf(),
+            TrustDecision::Trusted,
+        )
+        .tool_selection(ToolSelection::Disabled)
+        .record_diagnostics(true)
+        .global_config_dir(workspace.path().to_path_buf())
+        .session_dir_for_test(workspace.path().join("sessions"))
+        .extension_registry(extensions)
+        .build();
+        let mut runner = RpcRunner {
+            control: harness.control_handle(),
+            harness: Some(harness),
+            running: false,
+            evidence_recorder: None,
+        };
+        let (input, receiver) = tokio::sync::mpsc::unbounded_channel();
+        input
+            .send(RpcInput::Command(SdkCommand::prompt {
+                id: None,
+                message: "complete the run".into(),
+            }))
+            .unwrap();
+        let mut summary_write_failed = false;
+        let status = tokio::time::timeout(
+            Duration::from_secs(2),
+            runner.run_loop(receiver, |frame| {
+                if frame["type"] == "run_summary" {
+                    summary_write_failed = true;
+                    return false;
+                }
+                true
+            }),
+        )
+        .await;
+        drop(input);
+
+        assert!(summary_write_failed);
+        assert_eq!(
+            status.expect("the failed output must end RPC while input is open"),
+            ExitCode::RuntimeFailure as i32
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     struct CredentialObservingToolProvider {

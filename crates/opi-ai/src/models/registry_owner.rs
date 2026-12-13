@@ -1,10 +1,14 @@
 //! Registry and session-resource ownership for the [`Models`](crate::models::Models) facade.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Weak};
 
 use super::ProviderRegistry;
+use super::auth_owner::BuiltinAuthCache;
 use super::*;
+use crate::codex_resources::SessionResourceOwner;
+
+type ResourceOwner = Arc<dyn SessionResourceOwner>;
 
 /// Registry and resource-lifetime owner behind the public [`Models`] facade.
 ///
@@ -13,10 +17,8 @@ use super::*;
 /// of being scattered across the facade's auth and catalog state.
 pub(crate) struct RegistryOwner {
     pub(crate) registry: ProviderRegistry,
-    pub(crate) resource_owners:
-        HashMap<String, Arc<dyn crate::codex_resources::SessionResourceOwner>>,
-    pub(crate) all_resource_owners:
-        Arc<std::sync::Mutex<Vec<Arc<dyn crate::codex_resources::SessionResourceOwner>>>>,
+    pub(crate) resource_owners: HashMap<String, ResourceOwner>,
+    all_resource_owners: Arc<std::sync::Mutex<Vec<ResourceOwner>>>,
     pub(crate) registration_gate: Arc<std::sync::Mutex<()>>,
 }
 
@@ -31,9 +33,11 @@ impl RegistryOwner {
                     .map(|owner| (provider.id().to_owned(), owner.new_namespace()))
             })
             .collect();
-        let all_resource_owners = Arc::new(std::sync::Mutex::new(
-            resource_owners.values().cloned().collect(),
-        ));
+        let mut owners = Vec::new();
+        for owner in resource_owners.values() {
+            remember_owner(&mut owners, owner);
+        }
+        let all_resource_owners = Arc::new(std::sync::Mutex::new(owners));
         Self {
             registry,
             resource_owners,
@@ -41,15 +45,108 @@ impl RegistryOwner {
             registration_gate: Arc::default(),
         }
     }
+
+    pub(super) fn prune_resource_owners(&self) {
+        prune_retired(
+            &mut self.all_resource_owners.lock().unwrap(),
+            &HashSet::new(),
+        );
+    }
+}
+
+fn remember_owner(owners: &mut Vec<ResourceOwner>, owner: &ResourceOwner) {
+    if !owners.iter().any(|existing| Arc::ptr_eq(existing, owner)) {
+        owners.push(owner.clone());
+    }
+}
+
+fn owner_address(owner: &ResourceOwner) -> usize {
+    Arc::as_ptr(owner).cast::<()>() as usize
+}
+
+fn prune_retired(owners: &mut Vec<ResourceOwner>, confirmed: &HashSet<usize>) {
+    // A live route, typed alias or captured call keeps its own strong reference.
+    // The ledger is the only reference to a detached revision awaiting cleanup.
+    owners.retain(|owner| {
+        Arc::strong_count(owner) > 1
+            || (!confirmed.contains(&owner_address(owner)) && owner.has_cleanup_work())
+    });
+    if owners.capacity() > owners.len().max(8) * 2 {
+        owners.shrink_to_fit();
+    }
+}
+
+pub(super) struct ChatProviderRoute {
+    pub(super) provider: Arc<dyn Provider>,
+    pub(super) resource_owner: Option<Arc<dyn crate::codex_resources::SessionResourceOwner>>,
 }
 
 impl Models {
+    pub(super) fn active_chat_api(
+        &self,
+        provider: &Arc<dyn Provider>,
+    ) -> Option<&super::registration::ChatApiRegistration> {
+        let apis = self.operation_owner.chat_apis.get(provider.id())?;
+        let current = Arc::downgrade(provider);
+        apis.values()
+            .find(|entry| entry.catalog_route.ptr_eq(&current))
+    }
+
+    /// A separately registered provider owns its own wire routing. When the
+    /// active route was installed by a typed registration, bind the matching
+    /// adapter revision and its resource namespace together.
+    pub(super) fn chat_provider_route(
+        &self,
+        provider_id: &str,
+        model: &ModelInfo,
+    ) -> Result<ChatProviderRoute, ProviderError> {
+        let provider = self
+            .registry
+            .registry
+            .get_provider_arc(provider_id)
+            .ok_or_else(|| setup_config_error(format!("unknown provider: {provider_id}")))?;
+        let active = self.active_chat_api(&provider);
+        let wire = model.wire_api;
+        if let Some(api_id) = model.api_id() {
+            let entry = active
+                .and_then(|_| self.operation_owner.chat_apis[provider_id].get(api_id))
+                .filter(|entry| entry.wire == wire)
+                .ok_or_else(|| {
+                    setup_config_error(format!(
+                        "provider '{provider_id}' has no chat api '{}' for wire '{wire}'",
+                        api_id.as_str(),
+                    ))
+                })?;
+            return Ok(ChatProviderRoute {
+                provider: entry.route.clone(),
+                resource_owner: entry.resource_owner.clone(),
+            });
+        }
+        if active.is_some_and(|entry| entry.wire != wire) {
+            let entry = self.operation_owner.chat_apis[provider_id]
+                .get(&crate::types::ApiId::new(wire.as_str()))
+                .filter(|entry| entry.wire == wire)
+                .ok_or_else(|| {
+                    setup_config_error(format!(
+                        "provider '{provider_id}' has no chat api for wire '{wire}'"
+                    ))
+                })?;
+            return Ok(ChatProviderRoute {
+                provider: entry.route.clone(),
+                resource_owner: entry.resource_owner.clone(),
+            });
+        }
+        Ok(ChatProviderRoute {
+            provider,
+            resource_owner: self.registry.resource_owners.get(provider_id).cloned(),
+        })
+    }
+
     /// Sync lookup of one owned catalog record (`provider`, bare model id).
     ///
     /// Returns a clone of the resolved record across the registry's override,
-    /// dynamic-catalog, and built-in layers. Custom chat API records stay
-    /// absent: registering a [`crate::ChatApi`] never adds its record to any catalog
-    /// read.
+    /// dynamic-catalog and built-in layers. Typed custom records appear when
+    /// explicitly published with [`Self::register_chat_api_route`].
     pub fn get_model(&self, provider: &str, id: &str) -> Option<ModelInfo> {
         let spec = format!("{provider}:{id}");
         self.registry
@@ -59,19 +156,14 @@ impl Models {
             .map(|(_, model)| model.clone())
     }
 
-    pub(crate) fn replace_resource_owner(
-        &mut self,
-        provider: &str,
-        owner: Option<Arc<dyn crate::codex_resources::SessionResourceOwner>>,
-    ) {
+    pub(crate) fn replace_resource_owner(&mut self, provider: &str, owner: Option<ResourceOwner>) {
         self.registry.resource_owners.remove(provider);
         if let Some(owner) = owner {
             // Earlier revisions stay reachable by cleanup and owned calls.
-            self.registry
-                .all_resource_owners
-                .lock()
-                .unwrap()
-                .push(owner.clone());
+            remember_owner(
+                &mut self.registry.all_resource_owners.lock().unwrap(),
+                &owner,
+            );
             self.registry
                 .resource_owners
                 .insert(provider.to_owned(), owner);
@@ -86,12 +178,7 @@ impl Models {
     /// Return sorted registered provider ids.
     pub fn provider_ids(&self) -> Vec<&str> {
         let mut ids: BTreeSet<&str> = self.registry.registry.provider_ids().into_iter().collect();
-        ids.extend(
-            self.operation_owner
-                .chat_apis
-                .values()
-                .map(|entry| entry.provider_id.as_str()),
-        );
+        ids.extend(self.operation_owner.chat_apis.keys().map(String::as_str));
         ids.extend(
             self.operation_owner
                 .image_apis
@@ -135,9 +222,7 @@ impl Models {
         self.auth_owner.builtin_auth_factories.remove(provider);
         self.auth_owner.builtin_auth_checks.remove(provider);
         self.auth_owner.builtin_default_auth.remove(provider);
-        self.operation_owner
-            .chat_apis
-            .retain(|_, entry| entry.provider_id != provider);
+        self.operation_owner.chat_apis.remove(provider);
         self.operation_owner
             .image_apis
             .retain(|_, entry| entry.provider_id != provider);
@@ -147,6 +232,7 @@ impl Models {
         self.operation_owner
             .deferred_apis
             .retain(|_, entry| entry.provider_id != provider);
+        self.registry.prune_resource_owners();
         true
     }
 
@@ -280,23 +366,32 @@ impl Models {
         operation: crate::catalog::CatalogOperation,
         provider: Option<&str>,
     ) -> Result<Vec<crate::catalog::CatalogRecord>, ModelsError> {
+        self.available_of_type(operation, provider, &mut BuiltinAuthCache::new())
+            .await
+    }
+
+    async fn available_of_type(
+        &self,
+        operation: crate::catalog::CatalogOperation,
+        provider: Option<&str>,
+        cache: &mut BuiltinAuthCache,
+    ) -> Result<Vec<crate::catalog::CatalogRecord>, ModelsError> {
         use crate::catalog::{CatalogOperation, CatalogRecord};
         match operation {
             CatalogOperation::Chat => Ok(self
-                .get_available(provider)
+                .available_chat(provider, cache)
                 .await?
                 .into_iter()
                 .map(|(_, model)| CatalogRecord::from(model))
                 .collect()),
             CatalogOperation::Classifier => Ok(self
-                .get_available_classifiers(provider)
+                .available_classifiers(provider, cache)
                 .await?
                 .into_iter()
                 .map(CatalogRecord::Classifier)
                 .collect()),
             CatalogOperation::Image => {
                 let mut records = Vec::new();
-                let mut builtin_status = HashMap::new();
                 for ((owner, api), registration) in &self.operation_owner.image_apis {
                     if provider.is_some_and(|wanted| wanted != owner) {
                         continue;
@@ -306,19 +401,9 @@ impl Models {
                         .then(|| self.auth_owner.builtin_auth_checks.get(owner))
                         .flatten()
                     {
-                        if let Some(available) = builtin_status.get(owner) {
-                            *available
-                        } else {
-                            let available = check()
-                                .await
-                                .map_err(|error| ModelsError::AuthResolution {
-                                    provider: owner.clone(),
-                                    error: Box::new(error),
-                                })?
-                                .is_some_and(|status| !status.responses_only);
-                            builtin_status.insert(owner.clone(), available);
-                            available
-                        }
+                        AuthOwner::check_builtin_cached(cache, owner, check)
+                            .await?
+                            .is_some_and(|status| !status.responses_only)
                     } else {
                         match registration.resolver.check_configuration() {
                             Some(check) => {
@@ -339,19 +424,24 @@ impl Models {
         }
     }
 
-    /// Check all operation-specific registration configurations.
+    /// Check all operation-specific registration configurations. Each
+    /// builtin provider uses one credential snapshot across operations.
     pub async fn get_all_available(
         &self,
         provider: Option<&str>,
     ) -> Result<Vec<crate::catalog::CatalogRecord>, ModelsError> {
         use crate::catalog::CatalogOperation;
         let mut records = Vec::new();
+        let mut cache = BuiltinAuthCache::new();
         for operation in [
             CatalogOperation::Chat,
             CatalogOperation::Image,
             CatalogOperation::Classifier,
         ] {
-            records.extend(self.get_available_of_type(operation, provider).await?);
+            records.extend(
+                self.available_of_type(operation, provider, &mut cache)
+                    .await?,
+            );
         }
         Ok(records)
     }
@@ -379,17 +469,27 @@ impl Models {
         self.registry.registry.capabilities(spec)
     }
 
-    /// Cancel and await the session-scoped connection resources of every
-    /// registered resource-owning provider (task 20.17).
+    /// Clear remembered strict-tool limits, Anthropic Messages threads and
+    /// registered Faux prompts. Release the session-scoped connection
+    /// resources owned by this `Models` instance.
     ///
-    /// - `Some(nonempty id)` cancels only the generations and pooled
-    ///   connections registered under that exact session (an unmatched id is
-    ///   a no-op);
-    /// - `None` cancels everything, including sessionless generations;
+    /// - `Some(nonempty id)` forgets that exact session's limit, thread and prompt
+    ///   and cancels its owned connection work.
+    /// - `None` forgets all limits, threads and prompts and cancels all owned
+    ///   connection work, including sessionless generations.
     /// - `Some("")` fails as
     ///   [`CleanupError::EmptySessionId`](crate::codex_resources::CleanupError::EmptySessionId)
     ///   with zero effects.
     ///
+    /// Anthropic and Bedrock share the limits across instances in this process.
+    /// Cleanup forgets existing limit records. A surviving request can write
+    /// its session's record when it receives a later qualifying rejection.
+    /// Anthropic instances share their remembered thread state. Faux prompts
+    /// are shared by registrations of the same provider handle. The report
+    /// counts confirmed connection effects.
+    /// A replaced registration remains eligible while an existing route,
+    /// captured call, or unconfirmed cleanup holds its namespace.
+    /// Confirmed whole-collection cleanup releases detached namespaces.
     /// The returned barrier waits for the cancelled calls' local owned
     /// exits and the bounded connection closes; one owner's failure never
     /// aborts the remaining release — unconfirmed effects are aggregated
@@ -416,21 +516,38 @@ impl Models {
             }
             // Every owner's cutoff is established on this Future's first poll,
             // before awaiting any one owner's releases.
-            let handles: Vec<crate::codex_resources::CleanupHandle> = {
+            let handles: Vec<_> = {
                 // This lock also gates every Models first-poll registration.
                 // All namespace cutoffs therefore precede any later generation,
                 // even when calls are first-polled concurrently on other threads.
                 let _registration = registration_gate.lock().unwrap();
-                let owners = resource_owners.lock().unwrap();
+                #[cfg(any(feature = "provider-anthropic", feature = "provider-bedrock"))]
+                crate::api::strict_tool_limits::cleanup(session.as_deref());
+                #[cfg(feature = "provider-anthropic")]
+                crate::api::anthropic::threads::cleanup(session.as_deref());
+                let mut owners = resource_owners.lock().unwrap();
+                prune_retired(&mut owners, &HashSet::new());
                 owners
                     .iter()
-                    .map(|owner| owner.cleanup_session_resources(session.as_deref()))
+                    .map(|owner| {
+                        let detached = session.is_none() && Arc::strong_count(owner) == 1;
+                        (
+                            owner.cleanup_session_resources(session.as_deref()),
+                            detached.then(|| Arc::downgrade(owner)),
+                        )
+                    })
                     .collect()
             };
             let mut report = crate::codex_resources::CleanupReport::default();
-            for handle in handles {
+            let mut confirmed: Vec<Weak<dyn SessionResourceOwner>> = Vec::new();
+            for (handle, detached) in handles {
                 match handle.resolve().await {
-                    Ok(effects) => report.merge(effects),
+                    Ok(effects) => {
+                        if effects.unconfirmed_effects.is_empty() {
+                            confirmed.extend(detached);
+                        }
+                        report.merge(effects);
+                    }
                     Err(crate::codex_resources::CleanupError::Incomplete { report: effects }) => {
                         report.merge(effects)
                     }
@@ -441,11 +558,49 @@ impl Models {
                     }
                 }
             }
+            // Keep weak identities through pruning so a revision installed
+            // during the wait cannot reuse an acknowledged address.
+            let acknowledged = confirmed
+                .iter()
+                .map(|id| id.as_ptr().cast::<()>() as usize)
+                .collect();
+            prune_retired(&mut resource_owners.lock().unwrap(), &acknowledged);
             if report.unconfirmed_effects.is_empty() {
                 Ok(report)
             } else {
                 Err(crate::codex_resources::CleanupError::Incomplete { report })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod resource_ownership_tests {
+    use super::*;
+    use crate::test_support::faux::FauxProvider;
+
+    #[tokio::test]
+    async fn repeated_faux_registrations_keep_only_live_namespaces() {
+        let mut models = Models::new();
+        let shared = FauxProvider::default();
+        for _ in 0..10_000 {
+            shared.register(&mut models).unwrap();
+        }
+        assert_eq!(models.registry.all_resource_owners.lock().unwrap().len(), 1);
+        drop(shared);
+        for _ in 0..10_000 {
+            FauxProvider::default().register(&mut models).unwrap();
+        }
+        assert_eq!(models.registry.all_resource_owners.lock().unwrap().len(), 1);
+        models.clear_providers();
+        models.cleanup_session_resources(None).await.unwrap();
+        assert!(
+            models
+                .registry
+                .all_resource_owners
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
     }
 }

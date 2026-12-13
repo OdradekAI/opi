@@ -212,12 +212,16 @@ async fn personalization_preserves_unknown_prices_and_true_free_prices() {
         .into_iter()
         .find(|model| model.operation == CatalogOperation::Chat)
         .unwrap();
-    for (pricing, known) in [
-        (json!({"prompt": "-1", "completion": "-1"}), false),
-        (json!({}), false),
+    for (pricing, expected_rates) in [
+        (json!({"prompt": "-1", "completion": "-1"}), None),
+        (json!({}), None),
+        (
+            json!({"prompt": "0.000003", "completion": "0.000015"}),
+            Some([3.0, 15.0, 0.0, 0.0]),
+        ),
         (
             json!({"prompt": "0", "completion": "0", "input_cache_read": "0", "input_cache_write": "0"}),
-            true,
+            Some([0.0; 4]),
         ),
     ] {
         server.reset().await;
@@ -238,14 +242,16 @@ async fn personalization_preserves_unknown_prices_and_true_free_prices() {
         )
         .await
         .unwrap();
-        assert_eq!(result[0].cost.is_some(), known);
+        assert_eq!(
+            result[0]
+                .cost
+                .map(|cost| [cost.input, cost.output, cost.cache_read, cost.cache_write]),
+            expected_rates,
+        );
         assert_eq!(
             result[0].to_chat_model_info().unwrap().pricing.is_some(),
-            known
+            expected_rates.is_some()
         );
-        if known {
-            assert_eq!(result[0].cost.unwrap().input, 0.0);
-        }
         server.verify().await;
     }
 }

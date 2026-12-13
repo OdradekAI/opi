@@ -55,6 +55,16 @@ class ProfileApiBoundaryTests(unittest.TestCase):
         self.assertEqual(len(rows), 7)
         self.assertFalse(any(r["permission"] for r in scan_profile(source, "mapped.rs")))
 
+    def test_pi_decision_constructor_is_limited_to_builtin_assembly(self):
+        source = """fn register() {
+            let _ = crate::api::pi_decision::PiDecisionApi::new(client, record);
+            let _ = crate::api::pi_decision::PI_DECISION_API_ID;
+        }"""
+        constructor, constant = scan_profile(source, "collection.rs")
+        self.assertEqual(constructor["permission"], "construct builtin adapter")
+        self.assertIsNone(constant["permission"])
+        self.assertTrue(all(row["permission"] is None for row in scan_profile(source, "pi_messages.rs")))
+
     def test_comments_literals_and_cfg_test_leave_production_lines(self):
         src = '''//! crate::api::Fake
             /* before /* inner */ crate::api::Fake */

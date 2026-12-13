@@ -47,6 +47,7 @@ fn credential(base_url: String, available_model_ids: Option<Vec<String>>) -> Cre
         client_id: None,
         enterprise_domain: None,
         available_model_ids,
+        available_classifier_model_ids: None,
         scopes: None,
     }
 }
@@ -130,7 +131,7 @@ fn request(id: &str, level: ThinkingLevel) -> Request {
 #[tokio::test]
 async fn openai_codex_catalog_uses_the_published_chat_records() {
     let cli = openai_codex_catalog();
-    assert_eq!(cli.len(), 8, "CLI Codex catalog count");
+    assert_eq!(cli.len(), 10, "CLI Codex catalog count");
     let embedded: Vec<_> = Catalog::builtin()
         .unwrap()
         .models(PROVIDER, CatalogOperation::Chat)
@@ -152,6 +153,8 @@ async fn openai_codex_catalog_uses_the_published_chat_records() {
             "gpt-6-sol",
             "gpt-6.1-sol",
             TERRA,
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
         ]
     );
 

@@ -2311,6 +2311,7 @@ dependencies = [
  "libz-rs-sys",
  "opi-telemetry",
  "p256",
+ "percent-encoding",
  "rand 0.8.6",
  "regex",
  "regress",
@@ -2366,6 +2367,7 @@ dependencies = [
  "ratatui",
  "regex",
  "reqwest",
+ "rustix",
  "schemars",
  "secrecy",
  "semver",
@@ -2445,10 +2447,12 @@ name = "opi-telemetry"
 version = "0.8.4"
 dependencies = [
  "futures-util",
+ "ryu-js",
  "serde",
  "serde_json",
  "tracing",
  "tracing-core",
+ "uuid",
 ]
 
 [[package]]

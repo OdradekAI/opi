@@ -4,6 +4,9 @@
 //! continues to poll crossterm events and redraw at ~20 fps. Agent callbacks
 //! update shared `TuiState`, which the render loop reads each frame.
 
+#[cfg(test)]
+mod openrouter_replay;
+
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
@@ -23,10 +26,11 @@ use ratatui::prelude::*;
 
 use opi_agent::diagnostic::{DiagnosticPayload, RedactionMode};
 use opi_agent::event::AgentEvent;
+use opi_agent::extension::SessionShutdownReason;
 use opi_agent::loop_types::AgentError;
 use opi_agent::message::AgentMessage;
 use opi_ai::message::{AssistantContent, Message};
-use opi_ai::stream::AssistantStreamEvent;
+use opi_ai::stream::{AssistantStreamEvent, StopReason};
 use opi_tui::terminal_image::{
     CapabilitySource, TerminalGraphicsProtocol, detect_graphics_protocol,
 };
@@ -939,17 +943,27 @@ pub async fn run_interactive_tui(
     let callback_test_observer = test_observer.clone();
     let state_clone = state.clone();
     let mut harness = harness;
-    harness.subscribe(Box::new(move |event| {
+    harness.subscribe_without_tool_deltas(Box::new(move |event| {
         let mut s = state_clone.lock().unwrap();
         match event {
-            AgentEvent::MessageStart { .. } => {
+            AgentEvent::MessageStart {
+                message: AgentMessage::Llm(Message::Assistant(_)),
+            } => {
                 s.app_state = AppState::Streaming;
                 s.streaming_started = false;
             }
             AgentEvent::MessageUpdate {
                 assistant_event, ..
             } => {
-                callback_output_began.store(true, Ordering::SeqCst);
+                if matches!(
+                    assistant_event.as_ref(),
+                    AssistantStreamEvent::TextDelta { .. }
+                        | AssistantStreamEvent::ThinkingStart { .. }
+                        | AssistantStreamEvent::ThinkingDelta { .. }
+                        | AssistantStreamEvent::ThinkingEnd { .. }
+                ) {
+                    callback_output_began.store(true, Ordering::SeqCst);
+                }
                 if let AssistantStreamEvent::TextDelta { delta, .. } = assistant_event.as_ref() {
                     if !s.streaming_started {
                         s.messages
@@ -962,7 +976,7 @@ pub async fn run_interactive_tui(
             }
             AgentEvent::MessageEnd {
                 message: AgentMessage::Llm(Message::Assistant(a)),
-            } => {
+            } if a.stop_reason != StopReason::Aborted => {
                 s.total_tokens += a.usage.bucket_total_tokens();
                 for content in &a.content {
                     match content {
@@ -1228,19 +1242,94 @@ async fn tui_event_loop<T: TuiTerminal, E: TuiEventSource>(
     permission_prompt_rx: &mut Option<mpsc::Receiver<PermissionPromptRequest>>,
     runtime: TuiLoopRuntime<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let mut interaction = PromptAuthStateMachine::new(runtime.output_began.clone());
+    if let Some(observer) = runtime.test_observer.clone() {
+        interaction = interaction.with_test_observer(observer);
+    }
+    let (auth_updates, updates) = tokio::sync::mpsc::channel(1);
+    let (mut cancel_token, refresh) = {
+        let mut harness = harness.lock().await;
+        (
+            harness.cancel_token(),
+            harness.take_startup_public_catalog(
+                tokio_util::sync::CancellationToken::new(),
+                Some(updates),
+            ),
+        )
+    };
+    let result = crate::remote_catalog::while_refreshing(
+        drive_tui_events(
+            terminal,
+            events,
+            harness,
+            state,
+            permission_prompt_rx,
+            runtime,
+            &mut interaction,
+            &mut cancel_token,
+            &auth_updates,
+        ),
+        refresh,
+    )
+    .await;
+
+    // Render or input errors can end the loop while a prompt owns the harness.
+    if interaction.is_running() {
+        cancel_token.cancel();
+        let _ = interaction.await_completion().await;
+    }
+    let shutdown = harness.lock().await.session_shutdown();
+    let cleanup = shutdown
+        .finish(SessionShutdownReason::Quit, None)
+        .await
+        .map_err(Into::into);
+    result.and(cleanup)
+}
+
+async fn replace_tui_session<T>(
+    harness: &tokio::sync::Mutex<CodingHarness>,
+    state: &Mutex<TuiState>,
+    reason: SessionShutdownReason,
+    adopt: impl FnOnce(&mut CodingHarness) -> Result<T, String>,
+) -> Result<T, String> {
+    let (adopted, shutdown, target) = {
+        let mut harness = harness.lock().await;
+        let shutdown = harness.session_shutdown();
+        let adopted = adopt(&mut harness)?;
+        let target = harness
+            .session()
+            .map(|session| session.session_path().to_path_buf());
+        (adopted, shutdown, target)
+    };
+    if let Err(error) = shutdown.finish(reason, target).await {
+        state.lock().unwrap().messages.push(TuiMessage::new(
+            TuiRole::System,
+            format!("[outgoing session resource cleanup failed: {error}]"),
+        ));
+    }
+    harness.lock().await.replace_credential_write_scope();
+    Ok(adopted)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive_tui_events<T: TuiTerminal, E: TuiEventSource>(
+    terminal: &mut T,
+    events: &mut E,
+    harness: &Arc<tokio::sync::Mutex<CodingHarness>>,
+    state: &Arc<Mutex<TuiState>>,
+    permission_prompt_rx: &mut Option<mpsc::Receiver<PermissionPromptRequest>>,
+    runtime: TuiLoopRuntime<'_>,
+    interaction: &mut PromptAuthStateMachine,
+    cancel_token: &mut tokio_util::sync::CancellationToken,
+    auth_updates: &tokio::sync::mpsc::Sender<()>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let TuiLoopRuntime {
         credential_store,
         oauth,
-        output_began,
         test_auth,
-        test_observer,
+        test_observer: test_presenter_observer,
+        ..
     } = runtime;
-    let mut interaction = PromptAuthStateMachine::new(output_began);
-    let test_presenter_observer = test_observer.clone();
-    if let Some(observer) = test_observer {
-        interaction = interaction.with_test_observer(observer);
-    }
-    let mut cancel_token = harness.lock().await.cancel_token();
 
     loop {
         // Drain any pending capability-permission prompt from the
@@ -1279,7 +1368,7 @@ async fn tui_event_loop<T: TuiTerminal, E: TuiEventSource>(
 
             // Arm the next run's cancellation generation after completion; the
             // next prompt consumes this exact token before awaited preflight.
-            cancel_token = harness.lock().await.cancel_token();
+            *cancel_token = harness.lock().await.cancel_token();
         }
 
         // Poll for terminal events (non-blocking with timeout). A pending
@@ -1301,15 +1390,22 @@ async fn tui_event_loop<T: TuiTerminal, E: TuiEventSource>(
                 continue;
             }
             let kb = state.lock().unwrap().keybindings.clone();
-            if let Some(action) = {
+            if let Some(picker_action) = {
                 let mut s = state.lock().unwrap();
-                handle_picker_key(&mut s, key.code)
+                s.picker
+                    .is_some()
+                    .then(|| handle_picker_key(&mut s, key.code))
             } {
+                // Filtering and navigation keep the picker open and consume
+                // the key before it can reach the prompt editor.
+                let Some(action) = picker_action else {
+                    continue;
+                };
                 match action {
                     PickerAction::SelectModel(model) => {
                         let result = {
                             let mut h = harness.lock().await;
-                            h.set_model_validated(model)
+                            h.select_available_model(model).await
                         };
                         let mut s = state.lock().unwrap();
                         match result {
@@ -1329,10 +1425,13 @@ async fn tui_event_loop<T: TuiTerminal, E: TuiEventSource>(
                         }
                     }
                     PickerAction::SelectSession(session_id) => {
-                        let result = {
-                            let mut h = harness.lock().await;
-                            h.resume_session_id(&session_id)
-                        };
+                        let result = replace_tui_session(
+                            harness,
+                            state,
+                            SessionShutdownReason::Resume,
+                            |h| h.resume_session_id(&session_id),
+                        )
+                        .await;
                         let mut s = state.lock().unwrap();
                         match result {
                             Ok(count) => s.messages.push(TuiMessage::new(
@@ -1398,11 +1497,6 @@ async fn tui_event_loop<T: TuiTerminal, E: TuiEventSource>(
                 };
 
                 if input == "exit" || input == "quit" {
-                    // Cancel any pending task on exit
-                    if interaction.is_running() {
-                        cancel_token.cancel();
-                        let _ = interaction.await_completion().await;
-                    }
                     return Ok(());
                 }
                 if input.is_empty() {
@@ -1412,20 +1506,25 @@ async fn tui_event_loop<T: TuiTerminal, E: TuiEventSource>(
                 if input == "/model" {
                     let items = {
                         let h = harness.lock().await;
-                        h.model_picker_items()
+                        h.available_model_picker_items().await
                     };
                     let mut s = state.lock().unwrap();
-                    if items.is_empty() {
-                        s.messages.push(TuiMessage::new(
+                    match items {
+                        Ok(items) if !items.is_empty() => {
+                            s.picker = Some(PickerOverlay {
+                                kind: PickerKind::Model,
+                                title: "Select model".into(),
+                                state: SelectListState::new(items),
+                            })
+                        }
+                        Ok(_) => s.messages.push(TuiMessage::new(
                             TuiRole::System,
                             "[model picker: no models available]",
-                        ));
-                    } else {
-                        s.picker = Some(PickerOverlay {
-                            kind: PickerKind::Model,
-                            title: "Select model".into(),
-                            state: SelectListState::new(items),
-                        });
+                        )),
+                        Err(error) => s.messages.push(TuiMessage::new(
+                            TuiRole::System,
+                            format!("[model picker: {error}]"),
+                        )),
                     }
                     continue;
                 }
@@ -1497,10 +1596,13 @@ async fn tui_event_loop<T: TuiTerminal, E: TuiEventSource>(
                 }
 
                 if let Some(command) = session_fork_command(&input) {
-                    let result = {
-                        let mut h = harness.lock().await;
-                        h.fork_current_session()
-                    };
+                    let result = replace_tui_session(
+                        harness,
+                        state,
+                        SessionShutdownReason::Fork,
+                        CodingHarness::fork_current_session,
+                    )
+                    .await;
                     let mut s = state.lock().unwrap();
                     match result {
                         Ok((session_id, count)) => s.messages.push(TuiMessage::new(
@@ -1587,6 +1689,12 @@ async fn tui_event_loop<T: TuiTerminal, E: TuiEventSource>(
                         )
                         .await
                     };
+                    if matches!(&outcome, AuthCommandOutcome::LoggedIn { provider_id } if provider_id == "openrouter")
+                    {
+                        // Coalesce pending notifications. Refresh reads the
+                        // acknowledged key when it takes the notification.
+                        let _ = auth_updates.try_send(());
+                    }
                     let routed = interaction
                         .route_auth_outcome(outcome, harness.clone())?
                         .expect("classified auth command must be routed");

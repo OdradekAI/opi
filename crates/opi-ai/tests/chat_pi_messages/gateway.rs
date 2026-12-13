@@ -192,3 +192,49 @@ fn provider_identity_and_curated_catalog() {
             .all(|model| model.wire_api == WireApi::PiMessages)
     );
 }
+
+#[cfg(feature = "builtins")]
+#[tokio::test]
+async fn foreign_gateway_model_is_rejected_before_native_auth() {
+    use opi_ai::auth::{AuthResolver, ResolvedAuth};
+    use opi_ai::providers::pi_messages::RadiusGateway;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingResolver(AtomicUsize);
+    impl AuthResolver for CountingResolver {
+        fn resolve(&self) -> opi_ai::BoxAuthFuture<'_, Result<ResolvedAuth, ProviderError>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(opi_ai::test_support::resolved_bearer_auth()) })
+        }
+    }
+
+    let gateway = MockServer::start().await;
+    let foreign = MockServer::start().await;
+    let profile = RadiusGateway::new(&gateway.uri(), Arc::new(opi_ai::http::HttpClient::new()))
+        .unwrap()
+        .chat_provider(vec![model_44(MODEL_44)]);
+    let model = model_44(MODEL_44);
+    let mut models = opi_ai::Models::new();
+    let resolver = Arc::new(CountingResolver(AtomicUsize::new(0)));
+    let handle = models
+        .register_chat_api(
+            Arc::new(PiMessagesChatApi::new(profile, model.clone()).unwrap()),
+            resolver.clone(),
+            opi_ai::AuthProvenanceSource::Static,
+        )
+        .unwrap();
+    let record = opi_ai::ChatModelRecord::new("radius", model.with_base_url(foreign.uri()));
+    let failure = models
+        .complete(
+            record,
+            req_44("hello"),
+            handle.options(PiMessagesOptions::native(None, None, false)),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(failure.cause(), ProviderError::Config(summary)
+        if summary.as_str().contains("configured gateway")));
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 0);
+    assert!(gateway.received_requests().await.unwrap().is_empty());
+    assert!(foreign.received_requests().await.unwrap().is_empty());
+}

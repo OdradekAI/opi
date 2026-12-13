@@ -1,0 +1,23 @@
+{
+  "pi_revision": "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe",
+  "prompt": "write",
+  "max_tokens": 128,
+  "slice_chars": 32,
+  "samples": [
+    {"chars": 25000, "json_bytes": 27621, "deltas": 864, "sha256": "76a196a3c6f48f00d5957040de9e788fd9b26698362be4f311e780312caf0bb1"},
+    {"chars": 250000, "json_bytes": 274642, "deltas": 8583, "sha256": "fe932ae0d9a9d9b6af31550daf10f3d3efb2d80df809839e214b3e917bb9ebec"}
+  ],
+  "routes": [
+    "openai-chat-sse", "openai-responses-sse", "anthropic-messages-sse", "mistral-conversations-sse",
+    "pi-messages-sse", "bedrock-converse-stream", "faux"
+  ],
+  "scoring": {
+    "warmup_batches": 5,
+    "paired_batches": 30,
+    "bootstrap_resamples": 20000,
+    "bootstrap_seed": 16109,
+    "confidence": 0.95,
+    "max_large_small_exclusive": 25,
+    "max_large_json_exclusive": 5000
+  }
+}

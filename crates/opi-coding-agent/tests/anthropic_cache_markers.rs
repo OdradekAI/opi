@@ -186,17 +186,14 @@ fn collect_cache_controls<'a>(value: &'a Value, found: &mut Vec<&'a Value>) {
 fn assert_exact_markers(body: &Value, marker: &Value) {
     let mut found = Vec::new();
     collect_cache_controls(body, &mut found);
-    assert_eq!(found, vec![marker, marker, marker, marker]);
+    assert_eq!(found, vec![marker, marker]);
 
     assert_eq!(&body["system"][0]["cache_control"], marker);
-    assert_eq!(&body["messages"][2]["content"][1]["cache_control"], marker);
-    assert_eq!(&body["messages"][3]["content"][1]["cache_control"], marker);
     assert_eq!(&body["tools"][1]["cache_control"], marker);
-
-    assert!(body["messages"][0]["content"][0]["cache_control"].is_null());
-    assert!(body["messages"][1]["content"][0]["cache_control"].is_null());
-    assert!(body["messages"][2]["content"][0]["cache_control"].is_null());
-    assert!(body["messages"][3]["content"][0]["cache_control"].is_null());
+    assert_eq!(
+        body["messages"].as_array().unwrap().last().unwrap()["role"],
+        "assistant"
+    );
     assert!(body["tools"][0]["cache_control"].is_null());
 }
 
@@ -204,7 +201,10 @@ fn assert_no_markers(body: &Value) {
     let mut found = Vec::new();
     collect_cache_controls(body, &mut found);
     assert!(found.is_empty(), "unexpected cache markers: {found:?}");
-    assert!(body["system"].is_string());
+    assert_eq!(
+        body["system"],
+        json!([{"type": "text", "text": "system prompt"}])
+    );
 }
 
 #[tokio::test]

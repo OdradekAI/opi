@@ -1,0 +1,39 @@
+{
+  "redirects": {
+    "same_301": {"hops":[[301,"same"]],"wire":["source:POST:0","source:GET:1","source:POST:messages"]},
+    "same_302_absolute": {"hops":[[302,"absolute"]],"wire":["source:POST:0","source:GET:1","source:POST:messages"]},
+    "same_303": {"hops":[[303,"same"]],"wire":["source:POST:0","source:GET:1","source:POST:messages"]},
+    "same_307": {"hops":[[307,"same"]],"wire":["source:POST:0","source:POST:1","source:POST:messages"]},
+    "same_308_cached_grant": {"hops":[[308,"same"]],"calls":2,"wire":["source:POST:0","source:POST:1","source:POST:messages","source:POST:messages"]},
+    "same_chain": {"hops":[[307,"same"],[303,"same"],[308,"same"]],"wire":["source:POST:0","source:POST:1","source:GET:2","source:GET:3","source:POST:messages"]},
+    "cross_301": {"hops":[[301,"other"]],"wire":["source:POST:0"],"failure":"redirect","piWire":["source:POST:0","other:GET:1","source:POST:messages"]},
+    "cross_302": {"hops":[[302,"other"]],"wire":["source:POST:0"],"failure":"redirect","piWire":["source:POST:0","other:GET:1","source:POST:messages"]},
+    "cross_303": {"hops":[[303,"other"]],"wire":["source:POST:0"],"failure":"redirect","piWire":["source:POST:0","other:GET:1","source:POST:messages"]},
+    "cross_307": {"hops":[[307,"other"]],"wire":["source:POST:0"],"failure":"redirect","piWire":["source:POST:0","other:POST:1","source:POST:messages"]},
+    "cross_308": {"hops":[[308,"other"]],"wire":["source:POST:0"],"failure":"redirect","piWire":["source:POST:0","other:POST:1","source:POST:messages"]},
+    "same_then_cross": {"hops":[[307,"same"],[308,"other"]],"wire":["source:POST:0","source:POST:1"],"failure":"redirect","piWire":["source:POST:0","source:POST:1","other:POST:2","source:POST:messages"]},
+    "relative_query": {"hops":[[307,"relative"]],"wire":["source:POST:0","source:POST:1","source:POST:messages"]},
+    "missing_location": {"hops":[[302,"missing"]],"wire":["source:POST:0"],"failure":302},
+    "malformed_location": {"hops":[[307,"invalid"]],"wire":["source:POST:0"],"failure":"redirect"},
+    "unsupported_scheme": {"hops":[[303,"unsupported"]],"wire":["source:POST:0"],"failure":"redirect"},
+    "userinfo_location": {"hops":[[307,"userinfo"]],"wire":["source:POST:0"],"failure":"redirect"},
+    "initial_userinfo": {"userinfo":true,"wire":[],"failure":"endpoint"},
+    "same_403_body_echo": {"hops":[[307,"same"]],"grantStatus":403,"wire":["source:POST:0","source:POST:1"],"failure":403},
+    "same_503_no_grant_retry": {"hops":[[303,"same"]],"grantStatus":503,"retry":1,"wire":["source:POST:0","source:GET:1"],"failure":503},
+    "same_then_messages_retry": {"hops":[[307,"same"]],"modelStatuses":[503,200],"retry":1,"wire":["source:POST:0","source:POST:1","source:POST:messages","source:POST:messages"]},
+    "exact_default_limit": {"repeat":20},
+    "default_limit_exceeded": {"repeat":21,"failure":"redirect"},
+    "explicit_limit": {"repeat":2,"limit":1,"wire":["source:POST:0","source:POST:1"],"failure":"redirect","piWire":["source:POST:0","source:POST:1","source:POST:2","source:POST:messages"]},
+    "redirect_disabled": {"hops":[[307,"same"]],"limit":0,"wire":["source:POST:0"],"failure":307,"piWire":["source:POST:0","source:POST:1","source:POST:messages"]}
+  },
+  "tls": {
+    "trusted_dual": {"tls":"dual","trust":true,"wire":["source:POST:0","source:POST:messages"]},
+    "trusted_http1": {"tls":"h1","trust":true,"wire":["source:POST:0","source:POST:messages"]},
+    "trusted_h2_only": {"tls":"h2","trust":true,"wire":[],"failure":"reach"},
+    "trusted_redirect": {"tls":"dual","trust":true,"hops":[[307,"same"]],"wire":["source:POST:0","source:POST:1","source:POST:messages"]},
+    "downgrade_other": {"tls":"dual","trust":true,"hops":[[307,"other"]],"wire":["source:POST:0"],"failure":"redirect","piWire":["source:POST:0","other:POST:1","source:POST:messages"]},
+    "untrusted_ca": {"tls":"dual","wire":[],"failure":"reach"},
+    "wrong_host": {"tls":"dual","trust":true,"cert":"wrong-host","wire":[],"failure":"reach"},
+    "expired_cert": {"tls":"dual","trust":true,"cert":"expired","wire":[],"failure":"reach"}
+  }
+}

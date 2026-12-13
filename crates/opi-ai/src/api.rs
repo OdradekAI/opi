@@ -14,7 +14,11 @@
 // namespace also owns the public provider-header value/merge contract; its
 // protocol-specific mappers remain crate-private implementation seams.
 pub mod contract;
+pub mod github_copilot_headers;
 pub mod shared;
+
+#[cfg(feature = "http-transport")]
+mod classifier_http;
 
 #[cfg(feature = "provider-openai-codex-responses")]
 pub mod openai_codex_responses;
@@ -22,6 +26,10 @@ pub mod openai_codex_responses;
 pub mod openai_completions;
 #[cfg(feature = "provider-openai-responses")]
 pub mod openai_responses;
+#[cfg(feature = "http-transport")]
+pub mod stream_proxy;
+#[cfg(any(feature = "provider-anthropic", feature = "provider-bedrock"))]
+pub(crate) mod strict_tool_limits;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -172,6 +180,8 @@ pub mod mistral;
 pub mod openai_decisions;
 #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
 pub mod openrouter_images;
+#[cfg(feature = "http-transport")]
+pub mod pi_decision;
 #[cfg(feature = "provider-pi-messages")]
 pub mod pi_messages;
 #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]

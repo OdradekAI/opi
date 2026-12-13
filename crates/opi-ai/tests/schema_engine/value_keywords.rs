@@ -9,9 +9,12 @@ fn boolean_and_empty_schemas() {
     assert!(valid(json!(true), json!(null)));
     assert!(!valid(json!(false), json!(null)));
     assert!(valid(json!({}), json!({"x": 1})));
-    // Source arrays have no active schema keywords.
-    assert!(valid(json!([]), json!(1)));
-    assert!(valid(json!([false]), json!(1)));
+    for array in [json!([]), json!([false])] {
+        assert!(matches!(
+            super::fixtures::check(array, json!(1)),
+            Err(opi_ai::schema::SchemaError::InvalidSchema { .. })
+        ));
+    }
 }
 
 #[test]
@@ -34,6 +37,18 @@ fn malformed_limits_are_inert_not_errors() {
         json!({"type": "string", "minLength": 2.5}),
         json!("abc")
     ));
+    assert!(valid(
+        json!({"type": "string", "maxLength": 2.5}),
+        json!("ab")
+    ));
+    assert!(valid(
+        json!({"type": "string", "minLength": -1}),
+        json!("a")
+    ));
+    assert!(!valid(
+        json!({"type": "string", "maxLength": -1}),
+        json!("a")
+    ));
 }
 
 #[test]
@@ -55,13 +70,11 @@ fn const_compares_through_javascript_equality() {
 }
 
 #[test]
-fn unknown_type_names_are_true_leaves() {
-    // Unknown names match every instance (upstream CheckTypeName
-    // falls through to true); a type array is a union, so one unknown
-    // member makes every instance valid.
-    assert!(valid(json!({"type": "custom"}), json!(1)));
-    assert!(valid(json!({"type": ["custom", "integer"]}), json!(2.5)));
-    // xschema names that JSON instances can never satisfy
+fn unknown_type_names_do_not_match_or_widen_type_arrays() {
+    assert!(!valid(json!({"type": "custom"}), json!(1)));
+    assert!(!valid(json!({"type": ["custom", "integer"]}), json!(2.5)));
+    assert!(valid(json!({"type": ["custom", "integer"]}), json!(2)));
+    // Pi host types cannot match a JSON instance.
     assert!(!valid(json!({"type": "bigint"}), json!(1)));
 }
 

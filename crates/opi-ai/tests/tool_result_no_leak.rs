@@ -38,6 +38,7 @@ fn request_with_truncated_tool_result() -> Request {
                             id: "tc-1".into(),
                             name: "tool".into(),
                             arguments: "{}".into(),
+                            namespace: None,
                             arguments_error: None,
                             signature: None,
                         },

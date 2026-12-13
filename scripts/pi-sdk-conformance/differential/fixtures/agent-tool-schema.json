@@ -1,0 +1,50 @@
+{
+  "args": {"value": "42.1", "enabled": "true", "tags": "fixture", "note": null},
+  "converted": {"value": 42, "enabled": true, "tags": ["fixture"]},
+  "schemas": {
+    "ordinary": {
+      "type": "object",
+      "properties": {
+        "value": {"type": "integer", "description": "A numeric value"},
+        "enabled": {"type": "boolean"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "note": {"type": "string"}
+      },
+      "required": ["value", "enabled", "tags"],
+      "additionalProperties": false
+    },
+    "root-combinators": {
+      "type": "object",
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {"text": {"allOf": [{"type": "string"}, {"minLength": 1}]}},
+      "allOf": [{"properties": {"text": {"maxLength": 10}}}],
+      "$defs": {"text": {"type": "string"}},
+      "definitions": {"other": {"type": "string"}},
+      "additionalProperties": false
+    },
+    "constants": {
+      "type": "object",
+      "properties": {
+        "str": {"type": "string", "const": "fast", "examples": [{"const": "literal"}]},
+        "num": {"type": "number", "const": 3.5},
+        "bool": {"type": "boolean", "const": true},
+        "nil": {"type": "null", "const": null},
+        "keep": {"type": "string", "const": "x", "enum": ["x", "y"]},
+        "nested": {
+          "type": "array",
+          "items": {"anyOf": [{"type": "string", "const": "item"}, {"type": "number", "const": 8}]},
+          "default": [{"const": "keep this instance"}]
+        }
+      },
+      "$defs": {"sample": {"type": "integer", "const": 3}},
+      "additionalProperties": false
+    },
+    "bare-const": {"type": "object", "properties": {"note": {"const": "fixed"}}},
+    "bare-enum": {"type": "object", "properties": {"note": {"enum": ["fixed"]}}},
+    "untyped": {"type": "object", "properties": {"note": {}}},
+    "numeric-keys": {"type": "object", "properties": {"word": {"type": "string"}, "10": {"type": "string"}, "2": {"type": "string"}}},
+    "invalid-regex": {"type": "object", "properties": {"value": {"type": "string", "pattern": "["}}},
+    "legacy-recursive": {"type": "object", "$recursiveRef": "#"},
+    "missing-ref": {"type": "object", "properties": {"value": {"$ref": "#/$defs/missing"}}}
+  }
+}

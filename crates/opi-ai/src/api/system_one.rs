@@ -25,11 +25,14 @@
 //! endpoint — supplies its URL, input format, request envelope and response
 //! unwrap to the shared attempt loop and output parser.
 
-use std::time::Duration;
-
 use secrecy::ExposeSecret;
+use serde::Deserialize;
 
 use crate::api::ClassifierApi;
+use crate::api::classifier_http::{ClassifierHttpPolicy, post_classifier_json};
+use crate::api::shared::openrouter_usage::{
+    OpenRouterUsageAccounting, apply_openrouter_billed_total,
+};
 use crate::auth::{AuthScheme, ResolvedAuth};
 use crate::classifier::{
     ClassifierAnswer, ClassifierCall, ClassifierContext, ClassifierImageInput,
@@ -47,10 +50,6 @@ pub const TYPESAFE_SYSTEM_ONE_BASE_URL: &str = "https://api.typesafe.ai/v1";
 
 /// Source label used in error messages.
 const LABEL: &str = "System One API";
-
-/// Source default server-delay cap for retries (pi
-/// `DEFAULT_MAX_RETRY_DELAY_MS`); `0` disables the cap.
-const MAX_RETRY_DELAY_MS: u64 = 60_000;
 
 /// Typed native options of the TypeSafe System One adapter.
 ///
@@ -158,24 +157,26 @@ impl ClassifierApi<TypesafeSystemOneOptions> for TypesafeSystemOneApi {
     }
 }
 
-fn image_input(record: &ClassifierModelRecord) -> Option<ClassifierImageInput> {
-    if let Some(image_input) = record.compat.as_ref().and_then(|compat| compat.image_input) {
-        return Some(image_input);
-    }
-    // The provider identity survives proxy overrides. A custom provider can
-    // also address the OpenRouter endpoint by its canonical or regional host.
-    if record.provider_id == "openrouter"
+fn is_openrouter(record: &ClassifierModelRecord) -> bool {
+    record.provider_id == "openrouter"
         || reqwest::Url::parse(&record.base_url).is_ok_and(|url| {
             url.host_str()
                 .is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
         })
-    {
-        Some(ClassifierImageInput::StateImageUrls)
-    } else if record.provider_id == "typesafe" {
-        Some(ClassifierImageInput::Assets)
-    } else {
-        None
-    }
+}
+
+fn image_input(record: &ClassifierModelRecord) -> ClassifierImageInput {
+    record
+        .compat
+        .as_ref()
+        .and_then(|compat| compat.image_input)
+        .unwrap_or_else(|| {
+            if is_openrouter(record) {
+                ClassifierImageInput::StateImageUrls
+            } else {
+                ClassifierImageInput::Assets
+            }
+        })
 }
 
 fn send_image_opt_in_header(record: &ClassifierModelRecord) -> bool {
@@ -183,10 +184,7 @@ fn send_image_opt_in_header(record: &ClassifierModelRecord) -> bool {
         .compat
         .as_ref()
         .and_then(|compat| compat.send_image_opt_in_header)
-        .unwrap_or(matches!(
-            image_input(record),
-            Some(ClassifierImageInput::Assets)
-        ))
+        .unwrap_or_else(|| !is_openrouter(record))
 }
 
 /// The curated default record for the TypeSafe classifier adapter.
@@ -223,7 +221,7 @@ pub fn default_typesafe_classifier_record() -> ClassifierModelRecord {
 fn build_request_body(
     record: &ClassifierModelRecord,
     context: &ClassifierContext,
-    image_input: Option<ClassifierImageInput>,
+    image_input: ClassifierImageInput,
 ) -> serde_json::Value {
     let questions: serde_json::Map<String, serde_json::Value> = context
         .questions
@@ -244,7 +242,7 @@ fn build_request_body(
                 } => serde_json::json!({
                     "type": "score",
                     "instructions": instructions,
-                    "levels": levels,
+                    "criteria": levels,
                 }),
                 crate::classifier::ClassifierQuestion::Bool {
                     instructions,
@@ -272,7 +270,7 @@ fn build_request_body(
         return body;
     };
     match image_input {
-        Some(ClassifierImageInput::Assets) => {
+        ClassifierImageInput::Assets => {
             let mut assets = serde_json::Map::new();
             let mut state = Vec::with_capacity(images.len() + 1);
             for (index, image) in images.iter().enumerate() {
@@ -296,7 +294,7 @@ fn build_request_body(
             body["state"] = serde_json::Value::Array(state);
             body["assets"] = serde_json::Value::Object(assets);
         }
-        Some(ClassifierImageInput::Images) => {
+        ClassifierImageInput::Images => {
             body["images"] = serde_json::Value::Array(
                 images
                     .iter()
@@ -309,7 +307,7 @@ fn build_request_body(
                     .collect(),
             );
         }
-        Some(ClassifierImageInput::StateImageUrls) => {
+        ClassifierImageInput::StateImageUrls => {
             let parts = images.iter().map(|image| {
                 serde_json::json!({
                     "type": "image_url",
@@ -319,35 +317,8 @@ fn build_request_body(
             body["state"] =
                 serde_json::Value::Array(parts.chain([context.state.clone()]).collect());
         }
-        None => {}
     }
     body
-}
-
-/// One terminal failure of the attempt loop with its retry classification.
-pub(super) struct AttemptFailure {
-    pub status: Option<u16>,
-    pub x_should_retry: Option<bool>,
-    pub server_retry_delay_ms: Option<f64>,
-    pub error: ProviderError,
-    pub message: String,
-}
-
-impl AttemptFailure {
-    pub fn is_retryable(&self) -> bool {
-        if let Some(should_retry) = self.x_should_retry {
-            return should_retry;
-        }
-        match self.status {
-            // No-status network/timeout failures are acquisition failures;
-            // successful HTTP bodies with invalid JSON are terminal instead.
-            None => matches!(
-                self.error,
-                ProviderError::Network(_) | ProviderError::Timeout
-            ),
-            Some(status) => status == 408 || status == 409 || status == 429 || status >= 500,
-        }
-    }
 }
 
 /// Differences between services that serve System One models (the pi
@@ -361,7 +332,7 @@ pub(crate) struct SystemOneTransport {
     /// Absolute request URL.
     pub url: String,
     /// How the route encodes image input, when it supports images.
-    pub image_input: Option<ClassifierImageInput>,
+    pub image_input: ClassifierImageInput,
     /// Whether image requests add TypeSafe's experimental opt-in header.
     pub send_image_opt_in_header: bool,
     /// Wraps the System One wire request `{model, state, questions}` in the
@@ -386,26 +357,15 @@ pub(crate) fn validate_system_one_request(
     context: &ClassifierContext,
     call: &ClassifierCall,
     label: &str,
-    image_input: Option<ClassifierImageInput>,
+    image_input: ClassifierImageInput,
 ) -> Result<(), ProviderError> {
-    if image_input.is_some()
-        && context
-            .images
-            .as_ref()
-            .is_some_and(|images| !images.is_empty())
+    if context
+        .images
+        .as_ref()
+        .is_some_and(|images| !images.is_empty())
         && !record
             .input
             .contains(&crate::classifier::ClassifierInputModality::Image)
-    {
-        return Err(ProviderError::UnsupportedCapability(
-            ProviderErrorSummary::sanitized(format!("{label} does not support image input")),
-        ));
-    }
-    if image_input.is_none()
-        && context
-            .images
-            .as_ref()
-            .is_some_and(|images| !images.is_empty())
     {
         return Err(ProviderError::UnsupportedCapability(
             ProviderErrorSummary::sanitized(format!("{label} does not support image input")),
@@ -415,7 +375,7 @@ pub(crate) fn validate_system_one_request(
         .images
         .as_deref()
         .filter(|images| !images.is_empty())
-        && image_input == Some(ClassifierImageInput::Assets)
+        && image_input == ClassifierImageInput::Assets
         && let Some(image) = images
             .iter()
             .find(|image| !matches!(image.mime_type.as_str(), "image/png" | "image/jpeg"))
@@ -431,7 +391,7 @@ pub(crate) fn validate_system_one_request(
         .images
         .as_deref()
         .filter(|images| !images.is_empty())
-        && image_input == Some(ClassifierImageInput::Images)
+        && image_input == ClassifierImageInput::Images
     {
         if images.len() > 4 {
             return Err(ProviderError::UnsupportedCapability(
@@ -538,219 +498,43 @@ pub(crate) async fn classify_over_system_one(
     // telemetry section (AIR-054): the payload observer routes its
     // observation to the frozen parent/Dispatch exactly like the attempt.
     let attempt = async {
-        let mut body =
+        let body =
             (transport.payload)(build_request_body(&record, &context, transport.image_input));
-        // The payload observer runs once per logical call; an ordinary retry
-        // reuses the frozen body byte-for-byte (the shared callback seam).
-        match call
+        let body = match call
             .callbacks
-            .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body.clone())
+            .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body)
             .await
         {
-            Ok(replaced) => body = replaced,
+            Ok(replaced) => replaced,
             Err(error) => return failure_from_error(&record, &call, error),
-        }
-
-        let mut retries_remaining = options.max_retries;
-        let mut attempt_index: u32 = 0;
-        loop {
-            // A fresh per-attempt timeout when the caller set one; no
-            // default (the source leaves `timeoutMs` undefined).
-            let deadline = call
-                .timeout
-                .map(|timeout| tokio::time::Instant::now() + timeout);
-            let request = client
-                .post(&url)
-                .bearer_auth(auth.secret.expose_secret())
-                .json(&body);
-            let request = headers.iter().fold(request, |builder, (name, value)| {
-                builder.header(name, value)
-            });
-            let send = async {
-                let response = request.send().await.map_err(|error| {
-                    if error.is_timeout() {
-                        AttemptFailure {
-                            status: None,
-                            x_should_retry: None,
-                            server_retry_delay_ms: None,
-                            error: ProviderError::Timeout,
-                            message: "request timed out".to_owned(),
-                        }
-                    } else {
-                        AttemptFailure {
-                            status: None,
-                            x_should_retry: None,
-                            server_retry_delay_ms: None,
-                            error: ProviderError::Network(ProviderErrorSummary::sanitized(
-                                error.to_string(),
-                            )),
-                            message: error.to_string(),
-                        }
-                    }
-                })?;
-                let status = response.status();
-                let headers = response.headers().clone();
-                let x_should_retry = headers
-                    .get("x-should-retry")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| match value.trim() {
-                        "true" => Some(true),
-                        "false" => Some(false),
-                        _ => None,
-                    });
-                if !status.is_success() {
-                    let message = format_http_error(label, status, "");
-                    return Err(AttemptFailure {
-                        status: Some(status.as_u16()),
-                        x_should_retry,
-                        server_retry_delay_ms: server_retry_delay_ms(&headers),
-                        error: map_status_error(label, status, &headers, ""),
-                        message,
-                    });
-                }
-                let observed_headers: Vec<(String, String)> = headers
-                    .iter()
-                    .map(|(name, value)| {
-                        (
-                            name.as_str().to_ascii_lowercase(),
-                            value.to_str().unwrap_or_default().to_string(),
-                        )
-                    })
-                    .collect();
-                let body_text = response.text().await.map_err(|error| AttemptFailure {
-                    status: None,
-                    x_should_retry: None,
-                    server_retry_delay_ms: None,
-                    error: ProviderError::Network(ProviderErrorSummary::sanitized(
-                        error.to_string(),
-                    )),
-                    message: error.to_string(),
-                })?;
-                let parsed: serde_json::Value =
-                    serde_json::from_str(&body_text).map_err(|error| {
-                        let message = format!("{label} returned an unexpected response: {error}");
-                        AttemptFailure {
-                            status: None,
-                            x_should_retry: None,
-                            server_retry_delay_ms: None,
-                            error: ProviderError::StreamError(ProviderErrorSummary::sanitized(
-                                message.clone(),
-                            )),
-                            message,
-                        }
-                    })?;
-                Ok((parsed, status.as_u16(), observed_headers))
-            };
-            let attempt_result = match deadline {
-                Some(deadline) => {
-                    tokio::select! {
-                        biased;
-                        _ = call.cancel.cancelled() => {
-                            return ClassifierResult::failure(
-                                &record,
-                                ClassifierStopReason::Aborted,
-                                ProviderError::Cancelled,
-                                "Request aborted".to_owned(),
-                            );
-                        }
-                        result = tokio::time::timeout_at(deadline, send) => result,
-                    }
-                }
-                None => {
-                    tokio::select! {
-                        biased;
-                        _ = call.cancel.cancelled() => {
-                            return ClassifierResult::failure(
-                                &record,
-                                ClassifierStopReason::Aborted,
-                                ProviderError::Cancelled,
-                                "Request aborted".to_owned(),
-                            );
-                        }
-                        result = send => Ok(result),
-                    }
-                }
-            };
-            match attempt_result {
-                Ok(Ok((parsed, status, headers))) => {
-                    // A successful JSON handoff closes acquisition retries.
-                    let observed = tokio::select! {
-                        biased;
-                        _ = call.cancel.cancelled() => Err(ProviderError::Cancelled),
-                        result = call.callbacks.notify_response_async(status, &headers) => result,
-                    };
-                    if let Err(error) = observed {
-                        return failure_from_error(&record, &call, error);
-                    }
-                    return parse_system_one_response(
-                        label,
-                        transport.output,
-                        &record,
-                        &context,
-                        &parsed,
-                    );
-                }
-                Ok(Err(failure)) => {
-                    if retries_remaining == 0 || !failure.is_retryable() {
-                        return failure_result(&record, &call, failure);
-                    }
-                    retries_remaining -= 1;
-                    let delay_ms =
-                        match retry_delay_ms(&failure, attempt_index, options.max_retry_delay_ms) {
-                            Ok(delay) => delay,
-                            Err(capped) => {
-                                let message = format!(
-                                    "Server requested {}s retry delay (max: {}s). {}",
-                                    capped.div_ceil(1000),
-                                    cap_ms(options.max_retry_delay_ms).div_ceil(1000),
-                                    failure.message
-                                );
-                                return ClassifierResult::failure(
-                                    &record,
-                                    ClassifierStopReason::Error,
-                                    failure.error,
-                                    message,
-                                );
-                            }
-                        };
-                    let sleep = tokio::time::sleep(Duration::from_millis(delay_ms));
-                    tokio::select! {
-                        biased;
-                        _ = call.cancel.cancelled() => {
-                            return ClassifierResult::failure(
-                                &record,
-                                ClassifierStopReason::Aborted,
-                                ProviderError::Cancelled,
-                                "Request aborted".to_owned(),
-                            );
-                        }
-                        _ = sleep => {}
-                    }
-                    attempt_index += 1;
-                }
-                Err(_elapsed) => {
-                    // A caller timeout is retryable (the source timeout
-                    // error carries no status) and reports the source
-                    // message with the configured milliseconds.
-                    let failure = AttemptFailure {
-                        status: None,
-                        x_should_retry: None,
-                        server_retry_delay_ms: None,
-                        error: ProviderError::Timeout,
-                        message: format!(
-                            "Request timed out after {}ms",
-                            call.timeout
-                                .map(|timeout| timeout.as_millis())
-                                .unwrap_or_default()
-                        ),
-                    };
-                    if retries_remaining == 0 {
-                        return failure_result(&record, &call, failure);
-                    }
-                    retries_remaining -= 1;
-                    attempt_index += 1;
-                }
+        };
+        let acquired = post_classifier_json(
+            || {
+                let request = client
+                    .post(&url)
+                    .bearer_auth(auth.secret.expose_secret())
+                    .json(&body);
+                headers.iter().fold(request, |builder, (name, value)| {
+                    builder.header(name, value)
+                })
+            },
+            &call.cancel,
+            call.timeout,
+            Some(&call.callbacks),
+            ClassifierHttpPolicy {
+                label,
+                max_retries: options.max_retries,
+                max_retry_delay_ms: options.max_retry_delay_ms,
+                retry_network_errors: true,
+                gateway_timeout_explanation: None,
+            },
+        )
+        .await;
+        match acquired {
+            Ok(parsed) => {
+                parse_system_one_response(label, transport.output, &record, &context, &parsed)
             }
+            Err(failure) => failure.into_result(&record, &call),
         }
     };
 
@@ -758,31 +542,6 @@ pub(crate) async fn classify_over_system_one(
         Some(context) => context.instrument(attempt).await,
         None => attempt.await,
     }
-}
-
-pub(super) fn cap_ms(max_retry_delay_ms: Option<u64>) -> u64 {
-    max_retry_delay_ms.unwrap_or(MAX_RETRY_DELAY_MS)
-}
-
-fn failure_result(
-    record: &ClassifierModelRecord,
-    call: &ClassifierCall,
-    failure: AttemptFailure,
-) -> ClassifierResult {
-    if call.cancel.is_cancelled() {
-        return ClassifierResult::failure(
-            record,
-            ClassifierStopReason::Aborted,
-            ProviderError::Cancelled,
-            "Request aborted".to_owned(),
-        );
-    }
-    ClassifierResult::failure(
-        record,
-        ClassifierStopReason::Error,
-        failure.error,
-        failure.message,
-    )
 }
 
 fn failure_from_error(
@@ -800,85 +559,6 @@ fn failure_from_error(
     }
     let message = error.to_string();
     ClassifierResult::failure(record, ClassifierStopReason::Error, error, message)
-}
-
-/// Preserve the service label and HTTP status without exposing upstream bodies.
-pub(super) fn format_http_error(label: &str, status: reqwest::StatusCode, _body: &str) -> String {
-    format!(
-        "{label} {}",
-        ProviderErrorSummary::from_http_response(status.as_u16())
-    )
-}
-
-pub(super) fn map_status_error(
-    label: &str,
-    status: reqwest::StatusCode,
-    headers: &reqwest::header::HeaderMap,
-    body: &str,
-) -> ProviderError {
-    let code = status.as_u16();
-    let summary = ProviderErrorSummary::sanitized(format_http_error(label, status, body));
-    match code {
-        429 => ProviderError::RateLimited {
-            retry_after_ms: crate::retry::parse_retry_after(headers),
-        },
-        408 | 504 => ProviderError::Timeout,
-        401 | 403 => ProviderError::AuthFailed(summary),
-        _ => ProviderError::ServiceFault {
-            status: code,
-            error_name: None,
-            retry_after_ms: None,
-            detail: summary,
-        },
-    }
-}
-
-/// Server-requested retry delay in milliseconds, or `Err(delay)` when the
-/// request exceeds the configured cap (pi `validateServerRetryDelayMs`).
-pub(super) fn server_retry_delay_ms(headers: &reqwest::header::HeaderMap) -> Option<f64> {
-    if let Some(value) = headers.get("retry-after-ms").and_then(|v| v.to_str().ok())
-        && let Ok(parsed) = value.trim().parse::<f64>()
-        && parsed.is_finite()
-    {
-        return Some(parsed);
-    }
-    if let Some(value) = headers.get("retry-after").and_then(|v| v.to_str().ok()) {
-        let trimmed = value.trim();
-        if let Ok(seconds) = trimmed.parse::<f64>()
-            && seconds.is_finite()
-        {
-            return Some(seconds * 1000.0);
-        }
-        if let Some(delay) = crate::retry::parse_http_date_delay(trimmed) {
-            return Some(delay as f64);
-        }
-    }
-    None
-}
-
-pub(super) fn retry_delay_ms(
-    failure: &AttemptFailure,
-    attempt_index: u32,
-    max_retry_delay_ms: Option<u64>,
-) -> Result<u64, u64> {
-    if let Some(delay) = failure.server_retry_delay_ms {
-        let cap = cap_ms(max_retry_delay_ms);
-        if cap > 0 && delay > cap as f64 {
-            return Err(delay as u64);
-        }
-        return Ok(delay.max(0.0) as u64);
-    }
-    // Exponential backoff with jitter in [0.75, 1.0): the source policy.
-    let base = (0.5_f64 * 2_f64.powi(attempt_index as i32)).min(8.0) * 1000.0;
-    let jitter = 0.75 + (jitter_nanos() % 25) as f64 / 100.0;
-    Ok((base * jitter) as u64)
-}
-
-fn jitter_nanos() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.subsec_nanos() as u64)
-        .unwrap_or(0)
 }
 
 /// The direct TypeSafe endpoint returns the System One output unwrapped:
@@ -915,10 +595,24 @@ fn parse_system_one_response(
 
     let mut result = ClassifierResult::in_progress(record);
 
-    // Usage first: a malformed-answers request keeps its billed usage.
-    if let Some(usage) = crate::classifier::parse_classifier_usage(parsed.get("usage")) {
-        // Chat-style tiered cost from the record's catalog pricing.
+    result.response_id = parsed["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    // Charge and response facts survive malformed answers.
+    let reported = parsed.get("usage");
+    if let Some(usage) = crate::classifier::parse_classifier_usage(reported) {
         result.cost = crate::classifier::cost_for_usage(record, &usage);
+        if is_openrouter(record)
+            && let Some(billing) =
+                reported.and_then(|raw| OpenRouterUsageAccounting::deserialize(raw).ok())
+        {
+            let mut breakdown = result.cost.unwrap_or_default();
+            apply_openrouter_billed_total(&mut breakdown, &billing);
+            if breakdown.total_from_provider {
+                result.cost = Some(breakdown);
+            }
+        }
         result.usage = Some(usage);
     }
 

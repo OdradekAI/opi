@@ -285,6 +285,7 @@ enum Script {
     AsyncRaw(Arc<AtomicUsize>),
     Ping,
     Binary,
+    MixedPreamble(Arc<AtomicUsize>),
 }
 
 fn read_small_frame(stream: &mut TcpStream) -> Result<(u8, Vec<u8>), String> {
@@ -311,7 +312,9 @@ async fn run(script: Script) -> (Result<AssistantMessage, opi_ai::stream::CallFa
     let fallback_probe = matches!(script, Script::PreEventEof(_));
     let zero_idle = matches!(script, Script::ZeroIdleTimeout);
     let raw_counter = match &script {
-        Script::AsyncRaw(count) | Script::PreEventEof(count) => Some(count.clone()),
+        Script::AsyncRaw(count) | Script::PreEventEof(count) | Script::MixedPreamble(count) => {
+            Some(count.clone())
+        }
         _ => None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -347,7 +350,10 @@ async fn run(script: Script) -> (Result<AssistantMessage, opi_ai::stream::CallFa
                 super::deflate_audit::decode_pmd(&payload, &mut Vec::new(), 8).unwrap();
             assert!(maximum_distance <= 256);
             let body: serde_json::Value = serde_json::from_slice(&plain).unwrap();
-            assert_eq!(body["input"][0]["content"], window8_request_text());
+            assert_eq!(
+                body["input"][0]["content"][0]["text"],
+                window8_request_text()
+            );
         }
         match script {
             Script::MaskedFrame => socket.write_all(&[0x81, 0x80, 0, 0, 0, 0]).unwrap(),
@@ -405,6 +411,24 @@ async fn run(script: Script) -> (Result<AssistantMessage, opi_ai::stream::CallFa
             }
             Script::Binary | Script::AsyncRaw(_) => {
                 write_frame(&mut socket, 2, super::ws_path::completed_event().as_bytes());
+                if let Ok((8, _)) = read_small_frame(&mut socket) {
+                    write_frame(&mut socket, 8, &[]);
+                }
+            }
+            Script::MixedPreamble(_) => {
+                let mut packet = Vec::new();
+                for opcode in [1, 2] {
+                    write_frame(&mut packet, opcode, b"");
+                    write_frame(&mut packet, opcode, b"\xef\xbb\xbf");
+                }
+                write_frame(
+                    &mut packet,
+                    1,
+                    b"\xef\xbb\xbf{\"type\":\"response.created\",\"response\":{\"id\":\"response-1\"}}",
+                );
+                let terminal = format!("\u{feff}{}", super::ws_path::completed_event());
+                write_frame(&mut packet, 2, terminal.as_bytes());
+                socket.write_all(&packet).unwrap();
                 if let Ok((8, _)) = read_small_frame(&mut socket) {
                     write_frame(&mut socket, 8, &[]);
                 }
@@ -559,6 +583,15 @@ async fn binary_provider_json_is_projected_like_text() {
 }
 
 #[tokio::test]
+async fn websocket_accepts_one_bom_and_ignores_empty_messages_in_both_opcodes() {
+    let observed = Arc::new(AtomicUsize::new(0));
+    let (result, posts) = run(Script::MixedPreamble(observed.clone())).await;
+    assert_eq!(posts, 0);
+    assert_eq!(result.unwrap().response_id.as_deref(), Some("response-1"));
+    assert_eq!(observed.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn asynchronous_raw_observer_is_awaited_once_before_the_terminal() {
     let observed = Arc::new(AtomicUsize::new(0));
     let (result, posts) = run(Script::AsyncRaw(observed.clone())).await;
@@ -705,11 +738,12 @@ async fn successful_upgrade_seals_advanced_acquisition_even_if_fallback_fails() 
                 assert_eq!(read_frame(&mut socket)?.0, 1);
                 Ok(())
             };
-        // Close the SSE connection after consuming the POST and before
-        // sending headers, which would usually admit an acquisition retry.
+        // Close each SSE connection after consuming the POST and before
+        // sending headers. The fallback sends its own extra attempt without
+        // reopening WS or giving the scheduler another acquisition.
         let peer = CodexPeer::spawn_many_with_response(
             vec![handler; websocket_sends],
-            websocket_sends + 1,
+            websocket_sends + 2,
             Vec::new(),
         );
         let mut models = Models::new();
@@ -754,8 +788,9 @@ async fn successful_upgrade_seals_advanced_acquisition_even_if_fallback_fails() 
         );
         let capture = peer.finish().expect("peer script");
         let capture = capture.lock().unwrap();
-        assert_eq!(capture.heads.len(), websocket_sends + 1);
-        assert_eq!(capture.posts.len(), 1);
+        assert_eq!(capture.heads.len(), websocket_sends + 2);
+        assert_eq!(capture.posts.len(), 2);
+        assert_eq!(capture.posts[0], capture.posts[1]);
     }
 }
 

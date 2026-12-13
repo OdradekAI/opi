@@ -1116,6 +1116,33 @@ class LifecycleComparatorTests(unittest.TestCase):
                      "consumer-dropped-source-released", "cached-terminal-result-observed"):
             self.assertEqual(rust[name], rust["source-released"])
 
+    def test_aligned_deferred_stream_checks_public_eof_and_explicit_source_cleanup(self):
+        scenario = DEFERRED_STREAM_SOURCE_CLEANUP
+        pi = upstream_trace(scenario)
+        steps = []
+        for step in deepcopy(pi["trace"]):
+            step["name"] = step.pop("step")
+            dropped = step["observed"]["source_finally_calls"] == 1
+            step["observed"]["source_dropped"] = dropped
+            step["auth_calls"] = 1
+            step["poll_finish_source_dropped"] = [True] if dropped else []
+            if step["name"] == "public-eof-observed":
+                step["cleanup_join_pending"] = True
+            steps.append(step)
+        rust = {"schemaVersion": 4, "runtime": "rust", "scenario": scenario, "steps": steps}
+        self.assertEqual(compare_traces(pi, rust, scenario)["status"], "pass")
+
+        for name, field, value in [
+            ("public-eof-observed", "cleanup_join_pending", False),
+            ("source-released", "poll_finish_source_dropped", [False]),
+            ("stop-after-done-after-eof-release", "poll_finish_source_dropped", [True, True]),
+            ("stop-after-public-eof-consumer-stopped", "remote_cancel_calls", 1),
+        ]:
+            with self.subTest(name=name, field=field):
+                invalid = deepcopy(rust)
+                next(step for step in invalid["steps"] if step["name"] == name)[field] = value
+                self.assertEqual(compare_traces(pi, invalid, scenario)["status"], "fail")
+
     def test_direct_deferred_consumer_stop_exposes_source_and_poll_lifetimes(self):
         scenario = DEFERRED_STREAM_SOURCE_CLEANUP
         comparison = compare_traces(upstream_trace(scenario), rust_trace(scenario), scenario)

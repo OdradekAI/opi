@@ -13,6 +13,7 @@ impl Models {
             compat: HashMap::new(),
             catalog_owner: CatalogOwner::new(),
             operation_owner: OperationOwner::new(),
+            chat_identity: None,
         }
     }
 
@@ -33,6 +34,22 @@ impl Models {
             compat: HashMap::new(),
             catalog_owner: CatalogOwner::new(),
             operation_owner: OperationOwner::new(),
+            chat_identity: None,
+        }
+    }
+    /// Set identity defaults for future chat calls on adapters supported by
+    /// [the per-call option](Request::with_client_identity). Existing calls
+    /// retain their captured identity. Pass `None` to clear the default.
+    pub fn set_chat_identity(&mut self, identity: Option<crate::identity::ClientIdentity>) {
+        self.chat_identity = identity.map(Arc::new);
+    }
+
+    pub(super) fn apply_chat_identity(&self, request: &mut Request) {
+        if let Some(defaults) = &self.chat_identity {
+            request.callbacks.client_identity = Some(match &request.callbacks.client_identity {
+                Some(call) => Arc::new((**defaults).clone().overlay((**call).clone())),
+                None => Arc::clone(defaults),
+            });
         }
     }
 }

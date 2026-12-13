@@ -12,7 +12,10 @@ use secrecy::ExposeSecret;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::api::shared::copilot_headers::github_copilot_route_headers;
+use crate::api::github_copilot_headers::{
+    github_copilot_route_headers, is_github_copilot_managed_header, project_copilot_auth,
+};
+use crate::api::shared::headers::chat::{ChatHeaders, OptionsOverlay};
 use crate::auth::{AuthInvalidPolicy, AuthScheme, ResolvedAuth};
 use crate::http::HttpClient;
 use crate::message::{
@@ -594,7 +597,8 @@ pub struct OpenAiChatMapper {
     text_content_index: Option<usize>,
     thinking_content_index: Option<usize>,
     reasoning_details: Vec<serde_json::Value>,
-    pending_stop_reason: Option<StopReason>,
+    pending_finish_reason: Option<String>,
+    openrouter_native_finish_reason: Option<String>,
     grammar_input_properties: HashMap<String, String>,
     strict_tools: HashMap<String, crate::message::ToolDef>,
     model_info: Option<crate::model_info::ModelInfo>,
@@ -604,6 +608,7 @@ struct ToolCallState {
     id: String,
     name: String,
     arguments: String,
+    draft: crate::streaming_json::text::DraftText,
     custom_input: Option<crate::constrained_sampling::GrammarInputBuffer>,
 }
 
@@ -643,7 +648,8 @@ impl OpenAiChatMapper {
             text_content_index: None,
             thinking_content_index: None,
             reasoning_details: Vec::new(),
-            pending_stop_reason: None,
+            pending_finish_reason: None,
+            openrouter_native_finish_reason: None,
             grammar_input_properties: HashMap::new(),
             strict_tools: HashMap::new(),
             model_info: None,
@@ -671,7 +677,7 @@ impl OpenAiChatMapper {
 
     /// Complete a Chat response at `[DONE]` or natural HTTP EOF.
     /// Finish reasons and usage only accumulate metadata. This method closes
-    /// blocks in content order, finalizes tool arguments, and emits one Done.
+    /// blocks in content order, finalizes tool arguments, and emits one terminal.
     /// Missing finish reasons fail unless the route explicitly disables them.
     /// Callers must stop consuming the response after any terminal or failure.
     pub fn finish(
@@ -681,22 +687,16 @@ impl OpenAiChatMapper {
         if self.saw_done {
             return Vec::new();
         }
-        let reason = match self.pending_stop_reason.take() {
-            Some(reason) => reason,
-            None if !supports_finish_reason => {
+        let finish = self.pending_finish_reason.take();
+        let reason = finish.as_deref().map(map_stop_reason).or_else(|| {
+            (!supports_finish_reason).then(|| {
                 if self.tool_calls.iter().any(|tool| !tool.id.is_empty()) {
                     StopReason::ToolUse
                 } else {
                     StopReason::Stop
                 }
-            }
-            None => {
-                self.saw_done = true;
-                return vec![Err(self.failure(ProviderError::StreamError(
-                    ProviderErrorSummary::attested_static("stream ended without a terminal event"),
-                )))];
-            }
-        };
+            })
+        });
         let mut events = Vec::new();
         self.ensure_start(&mut events);
         for content_index in 0..self.partial.content.len() {
@@ -715,7 +715,7 @@ impl OpenAiChatMapper {
                         partial: self.partial.clone(),
                     }));
                 }
-                AssistantContent::ToolCall { tool_call } => {
+                AssistantContent::ToolCall { tool_call } if reason.is_some() => {
                     let Some(state) = self
                         .tool_calls
                         .iter_mut()
@@ -740,8 +740,13 @@ impl OpenAiChatMapper {
                             }
                             events.push(Ok(AssistantStreamEvent::ToolCallDelta {
                                 content_index,
+                                partial: crate::stream::ToolCallDeltaPartial::from_append(
+                                    &mut self.partial,
+                                    content_index,
+                                    &mut state.draft,
+                                    &delta,
+                                ),
                                 delta,
-                                partial: self.partial.clone(),
                             }));
                         }
                     }
@@ -764,6 +769,7 @@ impl OpenAiChatMapper {
                     if let AssistantContent::ToolCall { tool_call } =
                         &mut self.partial.content[content_index]
                     {
+                        state.draft = Default::default();
                         tool_call.arguments = arguments;
                         tool_call.arguments_error = arguments_error;
                         events.push(Ok(AssistantStreamEvent::ToolCallEnd {
@@ -776,9 +782,87 @@ impl OpenAiChatMapper {
                 _ => {}
             }
         }
-        events.push(Ok(self.emit_done(reason)));
+        if reason.is_some()
+            && let Some(model_info) = &self.model_info
+        {
+            model_info.apply_response_cost(&mut self.partial);
+        }
+        self.saw_done = true;
+        let failure = |summary| {
+            Err(self.failure(ProviderError::StreamError(
+                ProviderErrorSummary::attested_static(summary),
+            )))
+        };
+        let terminal = match reason {
+            Some(StopReason::Stop) if self.openrouter_empty_stop() => {
+                failure("OpenRouter returned an empty response")
+            }
+            Some(StopReason::Error) => failure(match finish.as_deref() {
+                Some("content_filter") => "Provider finish_reason: content_filter",
+                Some("network_error") => "Provider finish_reason: network_error",
+                Some("model_context_window_exceeded") => {
+                    "Provider finish_reason: model_context_window_exceeded"
+                }
+                Some("error") => "Provider finish_reason: error",
+                _ => "provider terminal carried an error stop reason",
+            }),
+            Some(reason) => Ok(self.emit_done(reason)),
+            None => failure("stream ended without a terminal event"),
+        };
+        events.push(terminal);
         self.snapshot.record(&self.partial);
         events
+    }
+
+    fn process_observed_frame(
+        &mut self,
+        frame: ParsedEvent,
+        raw: Option<&serde_json::Value>,
+        supports_finish_reason: bool,
+        is_openrouter: bool,
+    ) -> Vec<Result<AssistantStreamEvent, ProviderError>> {
+        if is_openrouter
+            && matches!(frame, ParsedEvent::Valid(_))
+            && let Some(reason) = raw
+                .and_then(|raw| raw.pointer("/choices/0/native_finish_reason"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|reason| !reason.is_empty())
+        {
+            self.openrouter_native_finish_reason = Some(reason.to_owned());
+        }
+        self.process_frame(frame, supports_finish_reason)
+    }
+
+    fn openrouter_empty_stop(&self) -> bool {
+        self.openrouter_native_finish_reason
+            .as_deref()
+            .is_some_and(|reason| {
+                const CLEAN_STOPS: &[&str] = &[
+                    "stop",
+                    "end_turn",
+                    "stop_sequence",
+                    "eos",
+                    "complete",
+                    "completed",
+                    "pause_turn",
+                    "compaction",
+                    "end_of_stream",
+                ];
+                !CLEAN_STOPS
+                    .iter()
+                    .any(|clean| reason.eq_ignore_ascii_case(clean))
+                    && !self.partial.content.iter().any(|block| match block {
+                        AssistantContent::ToolCall { .. } => true,
+                        // The source tests JS trim(), which includes BOM and excludes NEL.
+                        AssistantContent::Text { text, .. } => !text
+                            .trim_matches(|c: char| {
+                                c == '\u{feff}' || (c != '\u{0085}' && c.is_whitespace())
+                            })
+                            .is_empty(),
+                        AssistantContent::Thinking { .. }
+                        | AssistantContent::RedactedThinking { .. } => false,
+                    })
+            })
     }
 
     pub(crate) fn process_frame(
@@ -825,11 +909,7 @@ impl OpenAiChatMapper {
     }
 
     fn emit_done(&mut self, reason: StopReason) -> AssistantStreamEvent {
-        if let Some(model_info) = &self.model_info {
-            model_info.apply_response_cost(&mut self.partial);
-        }
         self.partial.stop_reason = reason;
-        self.saw_done = true;
         AssistantStreamEvent::Done {
             reason,
             message: self.partial.clone(),
@@ -837,12 +917,15 @@ impl OpenAiChatMapper {
     }
 
     fn ensure_start(&mut self, events: &mut Vec<Result<AssistantStreamEvent, ProviderError>>) {
-        if !self.started {
-            self.started = true;
-            events.push(Ok(AssistantStreamEvent::Start {
-                partial: self.partial.clone(),
-            }));
+        if let Some(start) = self.take_start() {
+            events.push(Ok(start));
         }
+    }
+
+    fn take_start(&mut self) -> Option<AssistantStreamEvent> {
+        (!std::mem::replace(&mut self.started, true)).then(|| AssistantStreamEvent::Start {
+            partial: self.partial.clone(),
+        })
     }
 
     /// Process one OpenAI event, returning zero or more stream events.
@@ -972,6 +1055,7 @@ impl OpenAiChatMapper {
                         id: String::new(),
                         name: String::new(),
                         arguments: String::new(),
+                        draft: Default::default(),
                         custom_input: None,
                     });
                 }
@@ -981,6 +1065,7 @@ impl OpenAiChatMapper {
                     id: id.clone(),
                     name: name.clone(),
                     arguments: String::new(),
+                    draft: Default::default(),
                     custom_input: self.grammar_input_properties.get(&name).map(|property| {
                         crate::constrained_sampling::GrammarInputBuffer::new(
                             property.clone(),
@@ -993,6 +1078,7 @@ impl OpenAiChatMapper {
                         id,
                         name,
                         arguments: String::new(),
+                        namespace: None,
                         arguments_error: None,
                         signature: None,
                     },
@@ -1055,8 +1141,13 @@ impl OpenAiChatMapper {
                 }
                 vec![Ok(AssistantStreamEvent::ToolCallDelta {
                     content_index: tool_content_index,
+                    partial: crate::stream::ToolCallDeltaPartial::from_append(
+                        &mut self.partial,
+                        tool_content_index,
+                        &mut state.draft,
+                        &arguments,
+                    ),
                     delta: arguments,
-                    partial: self.partial.clone(),
                 })]
             }
             OpenAiChatEvent::Finish {
@@ -1068,18 +1159,46 @@ impl OpenAiChatMapper {
                 self.update_metadata(id, model, usage);
                 let mut events = Vec::new();
                 if !finish_reason.is_empty() {
-                    self.partial.raw_stop_reason = Some(finish_reason.clone());
-                    self.pending_stop_reason = Some(map_stop_reason(&finish_reason));
+                    self.partial.raw_stop_reason = Some(
+                        self.openrouter_native_finish_reason
+                            .as_deref()
+                            .filter(|native| *native != finish_reason)
+                            .map_or_else(
+                                || finish_reason.clone(),
+                                |native| {
+                                    format!(
+                                        "{finish_reason}.{}",
+                                        crate::errors::safe_excerpt(native)
+                                    )
+                                },
+                            ),
+                    );
+                    self.pending_finish_reason = Some(finish_reason);
                     self.ensure_start(&mut events);
                 }
                 events
             }
-            OpenAiChatEvent::Error { message: _ } => {
+            OpenAiChatEvent::Error { message } => {
                 // Preserve state that did not produce a public event (usage,
                 // opaque content or signatures), alongside the typed cause.
                 self.saw_done = true;
+                use crate::retry::CallErrorClassification;
+                let summary = match message.as_deref().map(|diagnostic| {
+                    crate::retry::classify_whole_call_error(&self.partial.provider, diagnostic)
+                }) {
+                    Some(CallErrorClassification::ContextOverflow) => {
+                        "openai chat stream error: context window exceeded"
+                    }
+                    Some(CallErrorClassification::Quota) => {
+                        "openai chat stream error: quota exceeded"
+                    }
+                    Some(CallErrorClassification::Transient) => {
+                        "openai chat stream error: upstream rate limit or temporary failure"
+                    }
+                    _ => OPENAI_CHAT_STREAM_ERROR,
+                };
                 vec![Err(self.failure(ProviderError::StreamError(
-                    ProviderErrorSummary::attested_static(OPENAI_CHAT_STREAM_ERROR),
+                    ProviderErrorSummary::attested_static(summary),
                 )))]
             }
         }
@@ -1092,10 +1211,9 @@ impl OpenAiChatMapper {
 
 fn map_stop_reason(raw: &str) -> StopReason {
     match raw {
-        "stop" => StopReason::Stop,
+        "stop" | "end" => StopReason::Stop,
         "length" => StopReason::Length,
-        "tool_calls" => StopReason::ToolUse,
-        "content_filter" => StopReason::Error,
+        "tool_calls" | "function_call" => StopReason::ToolUse,
         _ => StopReason::Error,
     }
 }
@@ -1183,6 +1301,9 @@ fn overlay_optional(
     if explicit.max_tokens_field.is_some() {
         base.max_tokens_field = explicit.max_tokens_field.clone();
     }
+    if explicit.requires_tools_with_tool_history.is_some() {
+        base.requires_tools_with_tool_history = explicit.requires_tools_with_tool_history;
+    }
     if explicit
         .requires_reasoning_content_on_assistant_messages
         .is_some()
@@ -1216,6 +1337,7 @@ fn overlay_explicit(base: &mut CompatConfig, explicit: &CompatConfig) {
     base.tool_result_name_field = explicit.tool_result_name_field;
     base.strict_tool_schema = explicit.strict_tool_schema;
     base.require_assistant_after_tool_result = explicit.require_assistant_after_tool_result;
+    base.requires_non_null_assistant_content = explicit.requires_non_null_assistant_content;
     base.requires_thinking_as_text = explicit.requires_thinking_as_text;
     base.zai_tool_stream = explicit.zai_tool_stream;
     base.supports_thinking_token_budget = explicit.supports_thinking_token_budget;
@@ -1564,6 +1686,21 @@ impl OpenAiConfiguredRoute {
             && !tools.tools.is_empty()
         {
             body["tools"] = serde_json::Value::Array(tools.tools);
+        } else if compat.requires_tools_with_tool_history == Some(true)
+            && request
+                .context
+                .messages()
+                .iter()
+                .any(|message| match message {
+                    crate::message::Message::ToolResult(_) => true,
+                    crate::message::Message::Assistant(turn) => turn
+                        .content
+                        .iter()
+                        .any(|block| matches!(block, AssistantContent::ToolCall { .. })),
+                    _ => false,
+                })
+        {
+            body["tools"] = serde_json::json!([]);
         }
         if !request.stop_sequences.is_empty() {
             body["stop"] = serde_json::Value::Array(
@@ -1580,9 +1717,14 @@ impl OpenAiConfiguredRoute {
         let (effort, budget_override) = match native {
             Some(options) if !options.simple => (
                 options.reasoning_effort,
-                options
-                    .reasoning_effort
-                    .and_then(|level| options.thinking_budgets.get(&level).copied()),
+                options.reasoning_effort.and_then(|level| {
+                    options.thinking_budgets.get(&level).copied().or_else(|| {
+                        crate::request_options::thinking_budget_for_level(
+                            level,
+                            Some(&options.thinking_budgets),
+                        )
+                    })
+                }),
             ),
             _ => (
                 (request.thinking.enabled
@@ -1642,7 +1784,7 @@ impl OpenAiConfiguredRoute {
         // request fields (model base < effective level < request, per key).
         let effective_level = effort.unwrap_or(crate::model_info::ThinkingLevel::None);
         if let Some(model) = self.route.models.iter().find(|model| model.id == model_id)
-            && let Some(sampling) = crate::model_info::resolve_sampling_params(
+            && let Some(sampling) = crate::request_options::resolve_sampling_params(
                 model,
                 effective_level,
                 request.sampling_params.as_ref(),
@@ -1667,10 +1809,12 @@ impl OpenAiConfiguredRoute {
         let mut stream_events: Vec<Result<AssistantStreamEvent, ProviderError>> = Vec::new();
         let is_openrouter =
             self.route.provider_id == "openrouter" || self.route.base_url.contains("openrouter.ai");
-        for (parsed, _raw) in parse_sse_events_with_raw_for_model(sse_body, is_openrouter) {
-            stream_events.extend(mapper.process_frame(
+        for (parsed, raw) in parse_sse_events_with_raw_for_model(sse_body, is_openrouter) {
+            stream_events.extend(mapper.process_observed_frame(
                 parsed,
+                raw.as_ref(),
                 self.policy.compat.supports_finish_reason.unwrap_or(true),
+                is_openrouter,
             ));
             if mapper.saw_done {
                 break;
@@ -1719,7 +1863,7 @@ impl OpenAiConfiguredRoute {
         model_info: Option<ModelInfo>,
         compat: CompatConfig,
         tool_metadata: Option<crate::api::shared::openai_responses::ResponsesWireTools>,
-        extra_headers: Vec<(String, String)>,
+        extra_headers: ChatHeaders,
         body: &serde_json::Value,
         cancel: CancellationToken,
         timeout: Option<std::time::Duration>,
@@ -1759,9 +1903,7 @@ impl OpenAiConfiguredRoute {
         if let Some(d) = timeout {
             req = req.timeout(d);
         }
-        for (name, value) in &extra_headers {
-            req = req.header(name.as_str(), value.as_str());
-        }
+        req = extra_headers.apply(req)?;
         let response = req
             .body(serde_json::to_string(body).unwrap_or_default())
             .send()
@@ -1782,31 +1924,38 @@ impl OpenAiConfiguredRoute {
                 }
             })?;
 
-        // Response observer (task 20.51): fires once the status and headers
-        // exist, before any body processing or error mapping.
-        let observed_headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_ascii_lowercase(),
-                    value.to_str().unwrap_or_default().to_string(),
-                )
-            })
-            .collect();
-
         let status = response.status();
         if !status.is_success() {
             let headers = response.headers().clone();
+            let body = crate::http::observe_chat_rejection(
+                response,
+                &callbacks,
+                &cancel,
+                timeout,
+                true,
+                status == reqwest::StatusCode::TOO_MANY_REQUESTS,
+            )
+            .await?;
             let cause = map_http_status(status, &headers, auth_invalid_policy, &provider_id);
-            return Err(if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                crate::http::openai_rate_limit_detail(response, cause, &cancel).await
+            let cause = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                crate::http::openai_rate_limit_detail(body.as_deref(), cause)
             } else {
                 cause
-            });
+            };
+            let detail = crate::http::context_rejection_detail(
+                status,
+                body.as_deref(),
+                provider_id == "cerebras",
+            );
+            return Err(snapshot
+                .failure(cause)
+                .with_assistant_error_detail(detail)
+                .with_http_retry(crate::retry::HttpRetryAdvice::for_chat(
+                    status.as_u16(),
+                    Some(&headers),
+                )));
         }
-        // Response callback (V-36): fired exactly once on the successfully
-        // acquired response; rejected dispatches never masquerade.
+        let observed_headers = response.headers().clone();
         snapshot.received_response();
 
         let mut byte_stream = response.bytes_stream();
@@ -1825,11 +1974,15 @@ impl OpenAiConfiguredRoute {
         mapper.set_model_info(model_info);
 
         mapper.set_tool_metadata(tool_metadata);
-        mapper.set_snapshot(snapshot);
-        callbacks
-            .notify_response_async(status.as_u16(), &observed_headers)
+        mapper.set_snapshot(snapshot.clone());
+        crate::http::notify_response(&callbacks, status, &observed_headers)
             .await
             .map_err(|error| mapper.failure(error))?;
+        if let Some(start) = mapper.take_start()
+            && !send_or_cancel(&cancel, tx, Ok(start)).await?
+        {
+            return Ok(());
+        }
         let result: Result<(), ProviderError> = async {
             loop {
                 let chunk = tokio::select! {
@@ -1859,18 +2012,30 @@ impl OpenAiConfiguredRoute {
                 buffer.push_str(&decoder.push(&chunk));
 
                 for (parsed, raw) in drain_sse_events(&mut buffer, is_openrouter) {
+                    if cancel.is_cancelled() {
+                        return Ok(());
+                    }
                     // Raw observer first: strictly before normalization, in
                     // wire order (task 20.51); failure ends the call with the
                     // partial preserved.
                     if !mapper.saw_done
                         && let Some(raw) = raw.as_ref()
+                        && raw.get("error").is_none_or(serde_json::Value::is_null)
                         && let Err(error) = callbacks.notify_raw_async(raw).await
                     {
                         return Err(mapper.failure(error));
                     }
-                    for item in
-                        mapper.process_frame(parsed, compat.supports_finish_reason.unwrap_or(true))
-                    {
+                    let items = mapper.process_observed_frame(
+                        parsed,
+                        raw.as_ref(),
+                        compat.supports_finish_reason.unwrap_or(true),
+                        is_openrouter,
+                    );
+                    if cancel.is_cancelled() {
+                        snapshot.retain_cancelled_frame(items);
+                        return Ok(());
+                    }
+                    for item in items {
                         let item = Self::stamp_chat_done_duration(item, response_activated_at);
                         let terminal = item.as_ref().map_or(true, |event| event.is_terminal());
                         if !send_or_cancel(&cancel, tx, item).await? || terminal {
@@ -1947,19 +2112,6 @@ fn map_http_status(
     }
 }
 
-/// Pi thinking-budget defaults per level; xhigh/max budget families
-/// downgrade to high (AIR-053).
-fn chat_thinking_budget_default(level: crate::model_info::ThinkingLevel) -> u64 {
-    use crate::model_info::ThinkingLevel::*;
-    match level {
-        Minimal => 1024,
-        Low => 2048,
-        Medium => 8192,
-        High | XHigh | Max => 16384,
-        None => 1024,
-    }
-}
-
 /// One declared thinking format's on/off/null/omission wire projection
 /// (AIR-022 / V-11). `effort` is the per-call intent (None when disabled or
 /// off); the model thinking-level map owns value mapping and off semantics:
@@ -2007,10 +2159,13 @@ fn apply_chat_thinking_projection(
     let mut thinking_budget: Option<u64> = None;
     if let (Some(level), true) = (effort, model_reasoning) {
         let ceiling = max_tokens
+            .filter(|limit| *limit != 0)
             .or(model.map(|model| model.capabilities.max_output_tokens))
             .unwrap_or(0);
-        let budget = budget_override.unwrap_or_else(|| chat_thinking_budget_default(level));
-        let clamped = budget.min(ceiling.saturating_sub(1024));
+        let budget = budget_override
+            .or_else(|| crate::request_options::thinking_budget_for_level(level, None))
+            .unwrap_or_default();
+        let clamped = crate::request_options::clamp_thinking_budget_to_answer_room(budget, ceiling);
         if clamped > 0 {
             thinking_budget = Some(clamped);
         }
@@ -2373,12 +2528,12 @@ fn serialize_messages(
                 let mut assistant_msg = serde_json::json!({
                     "role": "assistant",
                 });
-                // Bridge wires never send null assistant content.
-                assistant_msg["content"] = if bridge_wire {
-                    serde_json::Value::String(String::new())
-                } else {
-                    serde_json::Value::Null
-                };
+                assistant_msg["content"] =
+                    if bridge_wire || compat.requires_non_null_assistant_content {
+                        serde_json::Value::String(String::new())
+                    } else {
+                        serde_json::Value::Null
+                    };
                 if !thinking_blocks.is_empty() && thinking_as_text {
                     // Convert thinking to plain text (no tags, so the model
                     // does not mimic markup).
@@ -2485,13 +2640,14 @@ fn serialize_messages(
                     // Source placeholders keep distinct absence semantics;
                     // this wire has no native error field, so the deterministic
                     // failure marker rides the leading text (AIR-014).
-                    let tool_result_text = if !text_result.is_empty() {
-                        text_result
-                    } else if has_images {
-                        "(see attached image)".to_owned()
-                    } else {
-                        "(no tool output)".to_owned()
-                    };
+                    let tool_result_text =
+                        if !crate::schema::ecma_number::js_trim(&text_result).is_empty() {
+                            text_result
+                        } else if has_images {
+                            "(see attached image)".to_owned()
+                        } else {
+                            "(no tool output)".to_owned()
+                        };
                     let tool_result_text = if t.is_error {
                         format!("{TOOL_ERROR_MARKER}{tool_result_text}")
                     } else {
@@ -2642,7 +2798,7 @@ impl OpenAiConfiguredRoute {
     fn stream_prepared_with_options(
         &self,
         mut request: Request,
-        resolved: crate::auth::ResolvedAuth,
+        mut resolved: crate::auth::ResolvedAuth,
         native_options: Option<OpenAiCompletionsOptions>,
     ) -> EventStream {
         let projection = /* frozen call */ match crate::provider::request_projection(self, &request, self.route.wire) {
@@ -2694,7 +2850,13 @@ impl OpenAiConfiguredRoute {
             }
             let default_base_url = self.route.base_url.clone();
             let provider_id = self.route.provider_id.clone();
-            let auth_invalid_policy = self.policy.auth_invalid_policy;
+            let auth_invalid_policy = self
+                .policy
+                .auth_invalid_policy
+                .for_copilot_source(&provider_id, &resolved);
+            if provider_id == "github-copilot" {
+                project_copilot_auth(&mut resolved);
+            }
             let model_id = request
                 .model
                 .split_once(':')
@@ -2703,6 +2865,11 @@ impl OpenAiConfiguredRoute {
             let model = self.route.models.iter().find(|model| model.id == model_id);
             let model_info = model.cloned();
             let model_base_url = model.and_then(|model| model.base_url.clone());
+            let base_url = crate::auth::builtin::effective_base_url(
+                &provider_id,
+                model_base_url.as_deref().unwrap_or(&default_base_url),
+                &resolved,
+            );
             let compat = self.resolve_compat(model_id);
             let chat_completions_path = compat.chat_completions_path.clone();
             let tool_metadata = match crate::transcript::compile_request_projection(
@@ -2723,7 +2890,13 @@ impl OpenAiConfiguredRoute {
             };
             let mut extra_headers = self.route.route_headers.clone();
             let copilot_headers = if self.policy.copilot_initiator {
-                github_copilot_route_headers(&request)
+                github_copilot_route_headers(
+                    &request,
+                    self.route.headers.configured(),
+                    &self.route.route_headers,
+                    model.map_or(&[], |model| model.headers.as_slice()),
+                    compat.supports_mid_convo_system_messages.unwrap_or(false),
+                )
             } else {
                 Ok(Vec::new())
             };
@@ -2760,17 +2933,19 @@ impl OpenAiConfiguredRoute {
                         .map(|name| ((*name).into(), session_id.to_owned())),
                 );
             }
-            let extra_headers = copilot_headers.and_then(|copilot_headers| {
+            let extra_headers = copilot_headers.map(|copilot_headers| {
                 extra_headers.extend(copilot_headers);
-                self.route.headers.merge_model_request(
-                    self.route
-                        .models
-                        .iter()
-                        .find(|model| model.id == model_id)
-                        .map(|model| model.headers.as_slice())
-                        .unwrap_or_default(),
+                self.route.headers.prepare_chat_headers(
+                    model,
+                    (&provider_id, &base_url),
                     &extra_headers,
-                    &request.extra_headers,
+                    &request,
+                    OptionsOverlay::Exact {
+                        anthropic_beta: false,
+                    },
+                    self.policy
+                        .copilot_initiator
+                        .then_some(is_github_copilot_managed_header),
                 )
             });
             let timeout = request.timeout;
@@ -2801,23 +2976,24 @@ impl OpenAiConfiguredRoute {
             let producer_cancel = cancel.clone();
             let stream_cancel = cancel.clone();
 
+            callbacks.mark_cancellation_tail_ready();
             let producer = async move {
                 let work = async {
-                    let extra_headers = match extra_headers {
+                    let headers = async {
+                        extra_headers?
+                            .resolve(&callbacks)
+                            .await?
+                            .transform_assembled(&callbacks, &[])
+                            .await
+                    }
+                    .await;
+                    let extra_headers = match headers {
                         Ok(headers) => headers,
                         Err(error) => {
                             let _ = send_or_cancel(&producer_cancel, &tx, Err(error)).await;
                             return;
                         }
                     };
-                    let extra_headers =
-                        match callbacks.apply_header_transform_async(&extra_headers).await {
-                            Ok(headers) => headers,
-                            Err(error) => {
-                                let _ = send_or_cancel(&producer_cancel, &tx, Err(error)).await;
-                                return;
-                            }
-                        };
                     let body = match callbacks
                         .apply_payload_async(crate::callbacks::ORDINARY_PAYLOAD_VARIANT, body)
                         .await
@@ -2834,11 +3010,6 @@ impl OpenAiConfiguredRoute {
                             return;
                         }
                     };
-                    let base_url = crate::auth::builtin::effective_base_url(
-                        &provider_id,
-                        &model_base_url.unwrap_or(default_base_url),
-                        &resolved,
-                    );
                     if let Err(e) = Self::stream_http(
                         http_client,
                         resolved,
@@ -2877,11 +3048,10 @@ impl OpenAiConfiguredRoute {
                 tokio::spawn(producer);
             }
 
-            Box::pin(CancelAwareReceiverStream::with_snapshot(
-                rx,
-                stream_cancel,
-                snapshot,
-            ))
+            Box::pin(
+                CancelAwareReceiverStream::with_snapshot(rx, stream_cancel, snapshot)
+                    .with_cancellation_tail(crate::stream::CancellationTail::CloseChatBlocks),
+            )
         })
     }
 }

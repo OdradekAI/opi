@@ -148,10 +148,24 @@ impl SessionCoordinator {
         model: impl Into<String>,
         runtime_input_binding: RuntimeInputBinding,
     ) -> std::io::Result<Self> {
+        Self::new_with_context_prefix(dir, cwd, compaction_config, model, runtime_input_binding, 0)
+    }
+
+    /// Start after the Agent's in-memory bootstrap messages. Subsequent
+    /// entries use indices into the complete Agent context. The session
+    /// starts at its header, with the bootstrap prefix supplied by the host.
+    pub(crate) fn new_with_context_prefix(
+        dir: &Path,
+        cwd: &str,
+        compaction_config: CompactionConfig,
+        model: impl Into<String>,
+        runtime_input_binding: RuntimeInputBinding,
+        context_prefix_len: usize,
+    ) -> std::io::Result<Self> {
         let id = generate_session_id();
         let timestamp = now_iso();
         let model = model.into();
-        let header = SessionHeader::new_with_runtime_input_binding(
+        let header = SessionHeader::new(
             id.clone(),
             timestamp,
             cwd.into(),
@@ -172,7 +186,7 @@ impl SessionCoordinator {
             model_pricing: None,
             entries: Vec::new(),
             agent_message_indices: Vec::new(),
-            agent_message_count: 0,
+            agent_message_count: context_prefix_len,
             compaction_watermark_tokens: 0,
             active_tip_entry_id: None,
             name: None,
@@ -488,15 +502,12 @@ impl SessionCoordinator {
                 entry_id: tip.clone(),
             })
         });
-        let append_result: Result<(), std::io::Error> = (|| {
-            for (entry, _, _) in &prepared {
-                self.append_entry(entry)?;
-            }
-            if let Some(leaf) = &leaf {
-                self.append_entry(leaf)?;
-            }
-            Ok(())
-        })();
+        let append_result = self.append_entries(
+            prepared
+                .iter()
+                .map(|(entry, _, _)| entry)
+                .chain(leaf.iter()),
+        );
         if let Err(append_error) = append_result {
             return Err(self.rollback_or_poison(checkpoint, append_error));
         }
@@ -1046,25 +1057,43 @@ impl SessionCoordinator {
     }
 
     fn append_entry(&mut self, entry: &SessionEntry) -> Result<(), std::io::Error> {
+        self.append_entries(std::iter::once(entry))
+    }
+
+    fn append_entries<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = &'a SessionEntry>,
+    ) -> std::io::Result<()> {
         self.ensure_session_path_available()?;
-        #[cfg(test)]
-        if let Some(remaining) = self.append_failure_after.take() {
-            if remaining == 0 {
-                return Err(std::io::Error::other("injected session append failure"));
+        let path = &self.session_path;
+        self.writer.append_batch(|batch| {
+            for entry in entries {
+                if !path.is_file() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("session file missing: {}", path.display()),
+                    ));
+                }
+                #[cfg(test)]
+                if let Some(remaining) = self.append_failure_after.take() {
+                    if remaining == 0 {
+                        return Err(std::io::Error::other("injected session append failure"));
+                    }
+                    self.append_failure_after = Some(remaining - 1);
+                }
+                batch.append(entry)?;
+                #[cfg(test)]
+                if let Some(remaining) = self.post_write_sync_failure_after.take() {
+                    if remaining == 0 {
+                        return Err(std::io::Error::other(
+                            "injected session sync failure after append write",
+                        ));
+                    }
+                    self.post_write_sync_failure_after = Some(remaining - 1);
+                }
             }
-            self.append_failure_after = Some(remaining - 1);
-        }
-        self.writer.append(entry)?;
-        #[cfg(test)]
-        if let Some(remaining) = self.post_write_sync_failure_after.take() {
-            if remaining == 0 {
-                return Err(std::io::Error::other(
-                    "injected session sync failure after append write",
-                ));
-            }
-            self.post_write_sync_failure_after = Some(remaining - 1);
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn append_single_entry(&mut self, entry: &SessionEntry) -> Result<(), std::io::Error> {
@@ -1387,6 +1416,7 @@ mod tests {
                 id: "compaction-invalid".into(),
                 name: "write".into(),
                 arguments: "{".into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },

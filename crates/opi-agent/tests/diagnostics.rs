@@ -163,13 +163,17 @@ fn summary_redaction_scrubs_absolute_paths_but_keeps_relative() {
     let details = json!({
         "unix_path": "/Users/secret/proj/src/main.rs",
         "win_path": "C:\\Users\\secret\\proj",
+        "unc_path": r"see \\example\share for more",
         "rel_path": "src/main.rs",
+        "single_backslash": r"one \ separator",
         "mentions_path": "see /Users/secret/proj for more"
     });
     let redacted = redact(&details, RedactionMode::Summary);
     assert_eq!(redacted["unix_path"], "[REDACTED]");
     assert_eq!(redacted["win_path"], "[REDACTED]");
+    assert_eq!(redacted["unc_path"], "[REDACTED]");
     assert_eq!(redacted["rel_path"], "src/main.rs");
+    assert_eq!(redacted["single_backslash"], r"one \ separator");
     // A value that merely mentions an absolute path is scrubbed too: the path
     // must not leak out of the workspace by default.
     assert_eq!(redacted["mentions_path"], "[REDACTED]");
@@ -220,11 +224,11 @@ fn verbose_redaction_keeps_metadata_but_scrubs_structural_content_and_secrets() 
 }
 
 // ---------------------------------------------------------------------------
-// Diagnostic.redacted_details: redaction does not touch core fields
+// Public diagnostics preserve metadata and redact details
 // ---------------------------------------------------------------------------
 
 #[test]
-fn redacted_details_scrubs_only_details() {
+fn public_payload_preserves_metadata_and_scrubs_details() {
     let diag = Diagnostic::new(
         Severity::Error,
         "provider_request_failed",
@@ -234,21 +238,26 @@ fn redacted_details_scrubs_only_details() {
     .details(json!({ "api_key": "sk-ant-1234567890abcdefghijklmnopqrstuv", "status": 503 }))
     .action("retry with backoff");
 
-    let redacted = diag.redacted_details(RedactionMode::Summary).unwrap();
+    let payload = diag.redacted_payload(RedactionMode::Summary);
+    let redacted = payload.details.unwrap();
     assert_eq!(redacted["api_key"], "[REDACTED]");
     assert_eq!(redacted["status"], 503);
 
-    // Core diagnostic fields are untouched by redaction.
-    assert_eq!(diag.code, "provider_request_failed");
-    assert_eq!(diag.source, "provider");
-    assert_eq!(diag.severity, Severity::Error);
-    assert_eq!(diag.action.as_deref(), Some("retry with backoff"));
+    // Public metadata stays available alongside the scrubbed details.
+    assert_eq!(payload.code, "provider_request_failed");
+    assert_eq!(payload.source, "provider");
+    assert_eq!(payload.severity, Severity::Error);
+    assert_eq!(payload.action.as_deref(), Some("retry with backoff"));
 }
 
 #[test]
-fn redacted_details_is_none_when_no_details() {
+fn public_payload_preserves_absent_details() {
     let diag = Diagnostic::new(Severity::Info, "noop", "config", "nothing happened");
-    assert!(diag.redacted_details(RedactionMode::Summary).is_none());
+    assert!(
+        diag.redacted_payload(RedactionMode::Summary)
+            .details
+            .is_none()
+    );
 }
 
 // ---------------------------------------------------------------------------

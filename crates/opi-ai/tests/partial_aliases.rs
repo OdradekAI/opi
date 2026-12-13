@@ -125,8 +125,8 @@ fn message_mut(event: &mut AssistantStreamEvent) -> &mut AssistantMessage {
         | AssistantStreamEvent::TextDelta { partial, .. }
         | AssistantStreamEvent::TextEnd { partial, .. }
         | AssistantStreamEvent::ToolCallStart { partial, .. }
-        | AssistantStreamEvent::ToolCallDelta { partial, .. }
         | AssistantStreamEvent::ToolCallEnd { partial, .. } => partial,
+        AssistantStreamEvent::ToolCallDelta { partial, .. } => partial.make_mut(),
         AssistantStreamEvent::Done { message, .. } => message,
         other => panic!("unexpected fixture event: {other:?}"),
     }
@@ -367,6 +367,7 @@ fn mock_events() -> Vec<AssistantStreamEvent> {
             id: "call_alias".into(),
             name: "record".into(),
             arguments: String::new(),
+            namespace: None,
             arguments_error: None,
             signature: None,
         },
@@ -380,7 +381,7 @@ fn mock_events() -> Vec<AssistantStreamEvent> {
         events.push(AssistantStreamEvent::ToolCallDelta {
             content_index: 1,
             delta: delta.into(),
-            partial: partial.clone(),
+            partial: partial.clone().into(),
         });
     }
     events.push(AssistantStreamEvent::ToolCallEnd {

@@ -1,0 +1,386 @@
+{
+  "api_key": {"auth": "key", "calls": [200]},
+  "oauth_builtin": {"auth": "subscription", "wireBeta": "claude-code-20250219,oauth-2025-04-20", "calls": [200]},
+  "oauth_direct": {"auth": "subscription", "direct": true, "wireBeta": "claude-code-20250219,oauth-2025-04-20", "calls": [200]},
+  "oauth_user_agent": {"auth": "subscription", "modelHeaders": {"user-agent": "fixture-model/1"}, "headers": {"user-agent": "fixture-call/1"}, "wireBeta": "claude-code-20250219,oauth-2025-04-20", "calls": [200]},
+  "oauth_header_owned": {"auth": "header", "calls": [200]},
+  "oauth_payload_replace": {"auth": "subscription", "payloadBetas": ["fixture-beta", "oauth-2025-04-20", "fixture-beta"], "wireBeta": "fixture-beta,oauth-2025-04-20,fixture-beta", "calls": [200]},
+  "oauth_payload_remove": {"auth": "subscription", "removeBetas": true, "calls": [200]},
+  "oauth_payload_null": {"auth": "subscription", "payloadBetas": null, "calls": [200]},
+  "oauth_payload_empty": {"auth": "subscription", "payloadBetas": [], "wireBeta": "", "calls": [200]},
+  "oauth_payload_latin1": {"auth": "subscription", "payloadBetas": ["fixture-café"], "wireBeta": "fixture-café", "calls": [200]},
+  "oauth_payload_invalid": {"auth": "subscription", "payloadBetas": ["private-fixture-beta\ninvalid"], "failure": "header", "calls": [0]},
+  "oauth_tool_beta": {"auth": "subscription", "toolInput": "fine-grained", "wireBeta": "claude-code-20250219,oauth-2025-04-20,fine-grained-tool-streaming-2025-05-14", "calls": [200]},
+  "oauth_eager_tool": {"auth": "subscription", "toolInput": "eager", "wireBeta": "claude-code-20250219,oauth-2025-04-20", "calls": [200]},
+  "federation_cached": {"auth": "federation", "optionalIds": true, "removeIdentity": true, "grants": 1, "wireBeta": "oauth-2025-04-20", "calls": [200, 200, 200]},
+  "federation_prefixed": {"auth": "federation", "basePath": "/tenant/", "grants": 1, "wireBeta": "oauth-2025-04-20", "calls": [200]},
+  "federation_payload_beta": {"auth": "federation", "payloadBetas": ["fixture-feature"], "grants": 1, "wireBeta": "fixture-feature,oauth-2025-04-20", "calls": [200]},
+  "federation_payload_oauth": {"auth": "federation", "payloadBetas": ["oauth-2025-04-20", "fixture-feature"], "grants": 1, "wireBeta": "oauth-2025-04-20,fixture-feature", "calls": [200]},
+  "federation_payload_empty": {"auth": "federation", "payloadBetas": [], "grants": 1, "wireBeta": ",oauth-2025-04-20", "calls": [200]},
+  "federation_payload_invalid": {"auth": "federation", "payloadBetas": ["private-fixture-beta\ninvalid"], "failure": "header", "calls": [0]},
+  "federation_affinity_enabled": {"auth": "federation", "affinity": "short", "grants": 1, "wireBeta": "oauth-2025-04-20", "calls": [200]},
+  "federation_affinity_disabled": {"auth": "federation", "affinity": "none", "grants": 1, "wireBeta": "oauth-2025-04-20", "calls": [200]},
+  "federation_generation_401": {"auth": "federation", "denyGeneration": 1, "grants": 2, "wireBeta": "oauth-2025-04-20", "calls": [200, 401, 200]},
+  "federation_grant_denied": {"auth": "federation", "grantStatus": 401, "grants": 1, "failure": "grant", "calls": [0]},
+  "federation_grant_unavailable": {"auth": "federation", "grantStatus": 503, "grants": 1, "failure": "grant", "calls": [0]},
+  "federation_grant_recovery": {"auth": "federation", "grantStatus": 403, "recoverGrant": true, "grants": 2, "failure": "grant", "wireBeta": "oauth-2025-04-20", "calls": [0, 200]},
+  "federation_grant_invalid_json": {"auth": "federation", "grantResult": "invalid-json", "grants": 1, "failure": "grant", "calls": [0]},
+  "federation_grant_bad_type": {"auth": "federation", "grantResult": "bad-type", "grants": 1, "failure": "grant", "calls": [0]},
+  "federation_grant_bad_expiry": {"auth": "federation", "grantResult": "bad-expiry", "grants": 1, "failure": "grant", "calls": [0]},
+  "federation_grant_empty_token": {"auth": "federation", "grantResult": "empty-token", "grants": 1, "failure": "grant", "calls": [0]},
+  "federation_missing_identity": {"auth": "federation", "identity": "missing", "failure": "identity", "calls": [0]},
+  "federation_empty_identity": {"auth": "federation", "identity": "empty", "failure": "identity", "calls": [0]},
+  "federation_large_identity": {"auth": "federation", "identity": "large", "failure": "identity", "calls": [0]},
+  "federation_unsafe_endpoint": {"auth": "federation", "unsafeEndpoint": true, "failure": "endpoint", "calls": [0]},
+  "oauth_beta_model_list": {
+    "auth": "subscription", "modelHeaders": {"Anthropic-Beta": " model-first, model-second,model-first, "},
+    "expectedPayload": [["model-first", "model-second"]], "wireBeta": "model-first,model-second", "calls": [200]
+  },
+  "oauth_beta_call_precedence": {
+    "auth": "subscription", "modelHeaders": {"Anthropic-Beta": "model-beta"},
+    "headers": {"anthropic-beta": "call-beta, call-beta, another"},
+    "expectedPayload": [["call-beta", "another"]], "wireBeta": "call-beta,another", "calls": [200]
+  },
+  "oauth_beta_call_null": {
+    "auth": "subscription", "toolInput": "fine-grained", "modelHeaders": {"Anthropic-Beta": "model-beta"},
+    "headers": {"aNtHrOpIc-BeTa": null}, "expectedPayload": [null], "calls": [200]
+  },
+  "oauth_beta_call_empty": {
+    "auth": "subscription", "toolInput": "fine-grained",
+    "headers": {"anthropic-beta": ""}, "expectedPayload": [null], "wireBeta": "", "calls": [200]
+  },
+  "oauth_beta_model_comma_only": {
+    "auth": "subscription", "modelHeaders": {"anthropic-beta": " , , "},
+    "expectedPayload": [null], "wireBeta": ", ,", "calls": [200]
+  },
+  "oauth_beta_call_latin1": {
+    "auth": "subscription", "headers": {"Anthropic-Beta": "fixture-café"},
+    "expectedPayload": [["fixture-café"]], "wireBeta": "fixture-café", "calls": [200]
+  },
+  "oauth_beta_direct_case_variants": {
+    "auth": "subscription", "direct": true, "modelHeaders": {"Anthropic-Beta": "model-beta"},
+    "headers": {"Anthropic-Beta": "older", "anthropic-beta": "newer"},
+    "expectedPayload": [["newer"]], "wireBeta": "newer", "calls": [200]
+  },
+  "oauth_beta_payload_remove_default": {
+    "auth": "subscription", "modelHeaders": {"Anthropic-Beta": "  model-beta, model-beta ,, tail-beta  "},
+    "removeBetas": true, "expectedPayload": [["model-beta", "tail-beta"]],
+    "wireBeta": "model-beta, model-beta ,, tail-beta", "calls": [200]
+  },
+  "oauth_beta_payload_remove_case_order": {
+    "auth": "subscription", "modelHeaders": {"Anthropic-Beta": "older", "anthropic-beta": "later-model"},
+    "headers": {"Anthropic-Beta": "call-beta"}, "removeBetas": true,
+    "expectedPayload": [["call-beta"]], "wireBeta": "later-model", "calls": [200]
+  },
+  "oauth_beta_payload_null_default": {
+    "auth": "subscription", "headers": {"anthropic-beta": "call-beta, call-beta"},
+    "payloadBetas": null, "expectedPayload": [["call-beta"]], "wireBeta": "call-beta, call-beta", "calls": [200]
+  },
+  "oauth_beta_payload_empty_wins": {
+    "auth": "subscription", "modelHeaders": {"anthropic-beta": "model-beta"}, "payloadBetas": [],
+    "expectedPayload": [["model-beta"]], "wireBeta": "", "calls": [200]
+  },
+  "oauth_beta_payload_replacement_wins": {
+    "auth": "subscription", "headers": {"anthropic-beta": "call-beta"},
+    "payloadBetas": ["payload-beta", "payload-beta"],
+    "expectedPayload": [["call-beta"]], "wireBeta": "payload-beta,payload-beta", "calls": [200]
+  },
+  "oauth_beta_transform_add_vs_model": {
+    "auth": "subscription", "resolvedNative": true, "modelHeaders": {"anthropic-beta": "model-beta"},
+    "transforms": [{"Anthropic-Beta": "from-transform"}], "transformInput": [{"anthropic-beta": "model-beta"}],
+    "expectedPayload": [["from-transform"]], "wireBeta": "from-transform", "calls": [200]
+  },
+  "oauth_beta_transform_omit_call": {
+    "auth": "subscription", "modelHeaders": {"anthropic-beta": "model-beta"},
+    "headers": {"Anthropic-Beta": "call-beta"}, "transforms": [{}], "transformInput": [{"Anthropic-Beta": "call-beta"}],
+    "expectedPayload": [["model-beta"]], "wireBeta": "model-beta", "calls": [200]
+  },
+  "oauth_beta_transform_remove": {
+    "auth": "subscription", "modelHeaders": {"Anthropic-Beta": "model-beta"}, "headers": {"ANTHROPIC-BETA": "first"},
+    "transforms": [{"anthropic-beta": null}], "transformInput": [{"ANTHROPIC-BETA": "first"}],
+    "expectedPayload": [null], "calls": [200]
+  },
+  "oauth_beta_transform_successive": {
+    "auth": "subscription", "headers": {"Anthropic-Beta": null},
+    "transforms": [{"anthropic-beta": "first-beta"}, {"anthropic-beta": "second-beta"}],
+    "transformInput": [{"Anthropic-Beta": null}, {"Anthropic-Beta": null}],
+    "expectedPayload": [["first-beta"], ["second-beta"]], "wireBeta": ["first-beta", "second-beta"], "calls": [200, 200]
+  },
+  "oauth_beta_direct_skips_transform": {
+    "auth": "subscription", "direct": true, "headers": {"anthropic-beta": "direct-beta"},
+    "transforms": [{"anthropic-beta": "unused"}],
+    "expectedPayload": [["direct-beta"]], "wireBeta": "direct-beta", "calls": [200]
+  },
+  "federation_beta_null": {
+    "auth": "federation", "modelHeaders": {"anthropic-beta": "model-beta"},
+    "headers": {"Anthropic-Beta": null}, "expectedPayload": [null],
+    "wireBeta": "oauth-2025-04-20", "grants": 1, "calls": [200]
+  },
+  "federation_beta_wire_raw_trim": {
+    "auth": "federation", "modelHeaders": {"Anthropic-Beta": " first-beta , second-beta "},
+    "removeBetas": true, "expectedPayload": [["first-beta", "second-beta"]],
+    "wireBeta": "first-beta,second-beta,oauth-2025-04-20", "grants": 1, "calls": [200]
+  },
+  "federation_beta_present": {
+    "auth": "federation", "headers": {"anthropic-beta": "oauth-2025-04-20,custom-beta,oauth-2025-04-20"},
+    "expectedPayload": [["oauth-2025-04-20", "custom-beta"]],
+    "wireBeta": "oauth-2025-04-20,custom-beta", "grants": 1, "calls": [200]
+  },
+  "federation_beta_latin1": {
+    "auth": "federation", "modelHeaders": {"anthropic-beta": "café, à"},
+    "expectedPayload": [["café", "à"]], "wireBeta": "café,à,oauth-2025-04-20",
+    "grants": 1, "calls": [200]
+  },
+  "federation_beta_invalid_option": {
+    "auth": "federation", "headers": {"Anthropic-Beta": "private-fixture-beta\ninvalid"},
+    "expectedPayload": [["private-fixture-beta\ninvalid"]], "failure": "header", "calls": [0]
+  },
+  "federation_beta_invalid_default_after_valid_payload": {
+    "auth": "federation", "headers": {"Anthropic-Beta": "private-fixture-beta\ninvalid"},
+    "expectedPayload": [["private-fixture-beta\ninvalid"]], "payloadBetas": ["valid-feature"],
+    "grants": 1, "failure": "header", "calls": [0]
+  },
+  "oauth_beta_invalid_byte": {
+    "auth": "subscription", "headers": {"Anthropic-Beta": "private-fixture-beta-🐈"},
+    "expectedPayload": [["private-fixture-beta-🐈"]], "failure": "header", "calls": [0]
+  },
+  "beta_sources_resolver_changes_each_call": {
+    "auth": "subscription", "betaSources": true, "resolvedNative": true,
+    "resolverHeaders": [{"Anthropic-Beta": " alpha ,alpha, tail "}, {"ANTHROPIC-BETA": "café"}, {"anthropic-beta": null}],
+    "transforms": [true, true, true],
+    "transformInput": [{"Anthropic-Beta": " alpha ,alpha, tail "}, {"ANTHROPIC-BETA": "café"}, {"anthropic-beta": null}],
+    "expectedPayload": [["alpha", "tail"], ["café"], null], "wireBeta": ["alpha,tail", "café", null], "calls": [200, 200, 200]
+  },
+  "beta_sources_resolver_without_transform": {
+    "auth": "key", "betaSources": true, "resolverHeaders": [{"Anthropic-Beta": "auth-beta"}],
+    "expectedPayload": [["auth-beta"]], "wireBeta": "auth-beta", "calls": [200]
+  },
+  "beta_sources_model_over_resolver": {
+    "auth": "key", "betaSources": true, "resolverHeaders": [{"aNtHrOpIc-BeTa": "auth-beta"}],
+    "modelHeaders": {"Anthropic-Beta": "model-beta"}, "transforms": [true],
+    "transformInput": [{"Anthropic-Beta": "model-beta"}], "expectedPayload": [["model-beta"]],
+    "wireBeta": "model-beta", "calls": [200]
+  },
+  "beta_sources_call_null_over_resolver": {
+    "auth": "subscription", "betaSources": true, "resolverHeaders": [{"ANTHROPIC-BETA": "auth-beta"}],
+    "headers": {"Anthropic-Beta": null}, "transforms": [true], "transformInput": [{"Anthropic-Beta": null}],
+    "expectedPayload": [null], "calls": [200]
+  },
+  "beta_sources_transform_omits_resolver": {
+    "auth": "subscription", "betaSources": true, "resolverHeaders": [{"Anthropic-Beta": "auth-beta"}],
+    "transforms": [{}], "transformInput": [{"Anthropic-Beta": "auth-beta"}],
+    "expectedPayload": [["claude-code-20250219", "oauth-2025-04-20"]],
+    "wireBeta": "claude-code-20250219,oauth-2025-04-20", "calls": [200]
+  },
+  "beta_sources_resolver_raw_fallback": {
+    "auth": "subscription", "betaSources": true, "resolverHeaders": [{"Anthropic-Beta": " alpha, alpha ,, tail "}],
+    "removeBetas": true, "expectedPayload": [["alpha", "tail"]], "wireBeta": "alpha, alpha ,, tail", "calls": [200]
+  },
+  "beta_sources_direct_bypasses_resolver": {
+    "auth": "subscription", "betaSources": true, "direct": true, "resolverHeaders": [{"Anthropic-Beta": "unused"}],
+    "headers": {"anthropic-beta": "explicit"}, "transforms": [{"anthropic-beta": "unused-transform"}],
+    "expectedPayload": [["explicit"]], "wireBeta": "explicit", "calls": [200]
+  },
+  "beta_sources_direct_bypasses_provider_options": {
+    "auth": "subscription", "betaSources": true, "direct": true, "providerHeaders": {"Anthropic-Beta": "unused"},
+    "expectedPayload": [["claude-code-20250219", "oauth-2025-04-20"]],
+    "wireBeta": "claude-code-20250219,oauth-2025-04-20", "calls": [200]
+  },
+  "beta_sources_provider_only": {
+    "auth": "key", "betaSources": true, "providerHeaders": {"Anthropic-Beta": "provider-beta"},
+    "expectedPayload": [["provider-beta"]], "wireBeta": "provider-beta", "calls": [200]
+  },
+  "beta_sources_provider_over_resolver": {
+    "auth": "key", "betaSources": true, "resolverHeaders": [{"Anthropic-Beta": "auth-beta"}],
+    "providerHeaders": {"Anthropic-Beta": "provider-beta"}, "transforms": [true],
+    "transformInput": [{"Anthropic-Beta": "provider-beta"}], "expectedPayload": [["provider-beta"]],
+    "wireBeta": "provider-beta", "calls": [200]
+  },
+  "beta_sources_exact_provider_overlay_survives_retry": {
+    "auth": "key", "betaSources": true, "retryGeneration": true,
+    "resolverHeaders": [{"Anthropic-Beta": "resolver-first", "anthropic-beta": "resolver-last"}],
+    "providerHeaders": {"Anthropic-Beta": "provider-replaces-first"}, "transforms": [true],
+    "transformInput": [{"anthropic-beta": "resolver-last"}], "expectedPayload": [["resolver-last"]],
+    "wireBeta": "resolver-last", "calls": [200]
+  },
+  "beta_sources_call_over_provider_and_model": {
+    "auth": "key", "betaSources": true, "resolvedNative": true,
+    "resolverHeaders": [{"anthropic-beta": "auth-beta"}], "providerHeaders": {"Anthropic-Beta": "provider-beta"},
+    "modelHeaders": {"ANTHROPIC-BETA": "model-beta"}, "headers": {"aNtHrOpIc-BeTa": "call-beta"},
+    "transforms": [true], "transformInput": [{"aNtHrOpIc-BeTa": "call-beta"}],
+    "expectedPayload": [["call-beta"]], "wireBeta": "call-beta", "calls": [200]
+  },
+  "beta_sources_transform_omits_provider": {
+    "auth": "subscription", "betaSources": true, "providerHeaders": {"Anthropic-Beta": "provider-beta"},
+    "transforms": [{}], "transformInput": [{"Anthropic-Beta": "provider-beta"}],
+    "expectedPayload": [["claude-code-20250219", "oauth-2025-04-20"]],
+    "wireBeta": "claude-code-20250219,oauth-2025-04-20", "calls": [200]
+  },
+  "beta_sources_transform_omits_call_model_falls_back": {
+    "auth": "key", "betaSources": true, "resolverHeaders": [{"Anthropic-Beta": "auth-beta"}],
+    "providerHeaders": {"anthropic-beta": "provider-beta"}, "modelHeaders": {"ANTHROPIC-BETA": "model-beta"},
+    "headers": {"anthropic-beta": "call-beta"}, "transforms": [{}], "transformInput": [{"anthropic-beta": "call-beta"}],
+    "expectedPayload": [["model-beta"]], "wireBeta": "model-beta", "calls": [200]
+  },
+  "beta_sources_federation_resolver": {
+    "auth": "federation", "betaSources": true, "resolverHeaders": [{"Anthropic-Beta": "federated-alpha"}],
+    "expectedPayload": [["federated-alpha"]], "grants": 1, "wireBeta": "federated-alpha,oauth-2025-04-20", "calls": [200]
+  },
+  "beta_sources_federation_invalid_default_after_payload": {
+    "auth": "federation", "betaSources": true,
+    "resolverHeaders": [{"Anthropic-Beta": "private-fixture-beta-🐈"}],
+    "expectedPayload": [["private-fixture-beta-🐈"]], "payloadBetas": ["valid-feature"],
+    "grants": 1, "failure": "header", "calls": [0]
+  },
+  "beta_sources_resolver_cannot_replace_auth": {
+    "auth": "key", "betaSources": true, "resolverHeaders": [{"X-API-Key": "fixture-other-key", "Anthropic-Beta": "auth-beta"}],
+    "rejectResolver": true, "expectedPayload": [["auth-beta"]], "wireBeta": "auth-beta", "calls": [200]
+  },
+  "messages_selectors_key": {
+    "auth": "key", "messagesPayload": [{"user_profile_id": "profile-a", "workspace_id": "workspace-a"}],
+    "expectedPayload": [null], "wireSelectors": [["profile-a", "workspace-a"]], "calls": [200]
+  },
+  "messages_selectors_direct_subscription": {
+    "auth": "subscription", "direct": true, "modelHeaders": {"Anthropic-Workspace-Id": "model-workspace"},
+    "messagesPayload": [{"user_profile_id": "  profil-é\t", "workspace_id": ""}],
+    "expectedPayload": [["claude-code-20250219", "oauth-2025-04-20"]], "wireBeta": "claude-code-20250219,oauth-2025-04-20",
+    "wireSelectors": [["profil-é", ""]], "calls": [200]
+  },
+  "messages_selectors_header_owned": {
+    "auth": "header", "messagesPayload": [{"workspace_id": "header-owned-workspace"}],
+    "expectedPayload": [null], "wireSelectors": [[null, "header-owned-workspace"]], "calls": [200]
+  },
+  "messages_selectors_default_and_null": {
+    "auth": "key", "modelHeaders": {"Anthropic-User-Profile-Id": "model-profile", "anthropic-workspace-id": "model-workspace"},
+    "headers": {"anthropic-user-profile-id": "call-profile"},
+    "messagesPayload": [{"user_profile_id": null, "workspace_id": null}, {}, {"user_profile_id": "payload-profile"}],
+    "expectedPayload": [null, null, null],
+    "wireSelectors": [["call-profile", "model-workspace"], ["call-profile", "model-workspace"], ["payload-profile", "model-workspace"]],
+    "calls": [200, 200, 200]
+  },
+  "messages_selectors_transform_and_payload": {
+    "auth": "key", "modelHeaders": {"anthropic-workspace-id": "model-workspace"},
+    "headers": {"anthropic-user-profile-id": "call-profile"},
+    "transforms": [{"ANTHROPIC-USER-PROFILE-ID": null, "Anthropic-Workspace-Id": "transform-workspace"}, {}],
+    "transformInput": [{"anthropic-workspace-id": "model-workspace", "anthropic-user-profile-id": "call-profile"}, {"anthropic-workspace-id": "model-workspace", "anthropic-user-profile-id": "call-profile"}],
+    "messagesPayload": [{"user_profile_id": "payload-profile", "workspace_id": "payload-workspace"}, {"workspace_id": null}],
+    "expectedPayload": [null, null],
+    "wireSelectors": [["payload-profile", "payload-workspace"], [null, "model-workspace"]], "calls": [200, 200]
+  },
+  "messages_selectors_removed_default": {
+    "auth": "key", "modelHeaders": {"ANTHROPIC-USER-PROFILE-ID": "model-profile", "Anthropic-Workspace-Id": "model-workspace"},
+    "headers": {"anthropic-user-profile-id": null, "anthropic-workspace-id": null},
+    "messagesPayload": [{"user_profile_id": null, "workspace_id": "payload-workspace"}, {"workspace_id": null}],
+    "expectedPayload": [null, null], "wireSelectors": [[null, "payload-workspace"], [null, null]], "calls": [200, 200]
+  },
+  "messages_selectors_federation_grant_scope": {
+    "auth": "federation", "optionalIds": true, "affinity": "none", "grants": 1,
+    "messagesPayload": [{"user_profile_id": "generation-profile", "workspace_id": "generation-workspace"}, {}],
+    "expectedPayload": [null, null], "wireBeta": "oauth-2025-04-20",
+    "wireSelectors": [["generation-profile", "generation-workspace"], [null, null]], "calls": [200, 200]
+  },
+  "messages_selectors_federation_bad_profile": {
+    "auth": "federation", "failure": "header",
+    "messagesPayload": [{"user_profile_id": "private-fixture-selector\ninvalid", "workspace_id": "otherwise-valid"}],
+    "expectedPayload": [null], "calls": [0]
+  },
+  "messages_selectors_federation_bad_workspace_then_success": {
+    "auth": "federation", "grants": 1, "failure": "header",
+    "messagesPayload": [{"workspace_id": "private-fixture-selector-漢"}, {"workspace_id": "valid-after-failure"}],
+    "expectedPayload": [null, null], "wireBeta": "oauth-2025-04-20",
+    "wireSelectors": [[null, "valid-after-failure"]], "calls": [0, 200]
+  },
+  "messages_selectors_invalid_default_after_projection": {
+    "auth": "federation", "grants": 1, "failure": "header",
+    "headers": {"anthropic-workspace-id": "private-fixture-selector-漢"},
+    "messagesPayload": [{"workspace_id": "valid-payload-workspace"}],
+    "expectedPayload": [null], "calls": [0]
+  },
+  "messages_selectors_retry": {
+    "auth": "key", "betaSources": true, "retryGeneration": true,
+    "resolverHeaders": [{"Anthropic-Workspace-Id": "resolver-workspace", "anthropic-beta": "resolver-beta"}],
+    "headers": {"anthropic-workspace-id": "call-workspace"}, "transforms": [true],
+    "transformInput": [{"anthropic-workspace-id": "call-workspace", "anthropic-beta": "resolver-beta"}],
+    "messagesPayload": [{"user_profile_id": "retry-profile", "workspace_id": "retry-workspace"}],
+    "expectedPayload": [["resolver-beta"]], "wireBeta": "resolver-beta",
+    "wireSelectors": [["retry-profile", "retry-workspace"], ["retry-profile", "retry-workspace"]], "calls": [200]
+  },
+  "messages_output_format_merge": {
+    "auth": "key", "expectedPayload": [null, null, null], "calls": [200, 200, 200],
+    "messagesPayload": [
+      {"output_format": {"type": "json_schema", "schema": {"type": "string"}}},
+      {"output_format": {"type": "json_schema", "schema": {"type": "number"}}, "output_config": null},
+      {"output_format": {"type": "json_schema", "schema": {"type": "boolean"}},
+       "output_config": {"format": null, "effort": "low", "task_budget": {"type": "tokens", "total": 4096}}}
+    ],
+    "wireOutput": [
+      {"output_config": {"format": {"type": "json_schema", "schema": {"type": "string"}}}},
+      {"output_config": {"format": {"type": "json_schema", "schema": {"type": "number"}}}},
+      {"output_config": {"format": {"type": "json_schema", "schema": {"type": "boolean"}},
+       "effort": "low", "task_budget": {"type": "tokens", "total": 4096}}}
+    ]
+  },
+  "messages_output_format_passthrough": {
+    "auth": "key", "expectedPayload": [null, null, null], "calls": [200, 200, 200],
+    "messagesPayload": [
+      {},
+      {"output_config": {"format": {"type": "json_schema", "schema": {"type": "number"}}, "effort": "medium"}},
+      {"output_format": null, "output_config": {"format": {"type": "json_schema", "schema": {"type": "string"}}}}
+    ],
+    "wireOutput": [
+      {},
+      {"output_config": {"format": {"type": "json_schema", "schema": {"type": "number"}}, "effort": "medium"}},
+      {"output_format": null, "output_config": {"format": {"type": "json_schema", "schema": {"type": "string"}}}}
+    ]
+  },
+  "messages_output_format_falsy_json": {
+    "auth": "key", "expectedPayload": [null, null, null, null, null], "calls": [200, 200, 200, 200, 200],
+    "messagesPayload": [
+      {"output_format": false}, {"output_format": 0}, {"output_format": ""},
+      {"output_format": {"type": "json_schema", "schema": {}}, "output_config": {"format": false}},
+      {"output_format": {"type": "json_schema", "schema": {}}, "output_config": {"format": ""}}
+    ],
+    "wireOutput": [
+      {"output_format": false}, {"output_format": 0}, {"output_format": ""},
+      {"output_config": {"format": {"type": "json_schema", "schema": {}}}},
+      {"output_config": {"format": {"type": "json_schema", "schema": {}}}}
+    ]
+  },
+  "messages_output_format_federation_conflict": {
+    "auth": "federation", "failure": "output-format", "expectedPayload": [null], "calls": [0],
+    "messagesPayload": [{
+      "output_format": {"type": "json_schema", "schema": {"title": "private-fixture-format"}},
+      "output_config": {"format": {"type": "json_schema", "schema": {"title": "private-fixture-format"}}},
+      "workspace_id": "unused-workspace"
+    }],
+    "wireOutput": []
+  },
+  "messages_output_format_conflict_precedes_selector": {
+    "auth": "key", "failure": "output-format", "expectedPayload": [null], "calls": [0],
+    "messagesPayload": [{
+      "output_format": {"type": "json_schema", "schema": {"title": "private-fixture-format"}},
+      "output_config": {"format": {"type": "json_schema", "schema": {"type": "number"}}},
+      "user_profile_id": "private-fixture-selector\ninvalid"
+    }],
+    "wireOutput": []
+  },
+  "messages_output_format_federation": {
+    "auth": "federation", "optionalIds": true, "grants": 1, "expectedPayload": [null],
+    "wireBeta": "oauth-2025-04-20", "wireSelectors": [[null, "generation-workspace"]], "calls": [200],
+    "messagesPayload": [{"output_format": {"type": "json_schema", "schema": {"type": "number"}},
+                         "workspace_id": "generation-workspace"}],
+    "wireOutput": [{"output_config": {"format": {"type": "json_schema", "schema": {"type": "number"}}}}]
+  },
+  "messages_output_format_retry": {
+    "auth": "key", "betaSources": true, "retryGeneration": true,
+    "resolverHeaders": [{"Anthropic-Beta": "resolver-beta"}], "transforms": [true],
+    "transformInput": [{"Anthropic-Beta": "resolver-beta"}], "expectedPayload": [["resolver-beta"]],
+    "wireBeta": "resolver-beta", "wireSelectors": [["retry-profile", null], ["retry-profile", null]], "calls": [200],
+    "messagesPayload": [{"output_format": {"type": "json_schema", "schema": {"type": "string"}},
+                         "user_profile_id": "retry-profile", "output_config": {"effort": "high"}}],
+    "wireOutput": [
+      {"output_config": {"effort": "high", "format": {"type": "json_schema", "schema": {"type": "string"}}}},
+      {"output_config": {"effort": "high", "format": {"type": "json_schema", "schema": {"type": "string"}}}}
+    ]
+  }
+}

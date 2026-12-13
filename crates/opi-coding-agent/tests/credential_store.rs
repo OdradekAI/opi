@@ -70,6 +70,34 @@ impl KeyringBackend for PresenceOnlyBackend {
     }
 }
 
+struct BlockingRuntimeBackend(FakeKeyringBackend);
+
+impl BlockingRuntimeBackend {
+    fn call<T>(operation: impl FnOnce() -> T) -> T {
+        static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+        let runtime = RUNTIME.get_or_init(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+        });
+        runtime.block_on(async { operation() })
+    }
+}
+
+impl KeyringBackend for BlockingRuntimeBackend {
+    fn get(&self, service: &str, provider_id: &str) -> Result<Option<String>, BackendError> {
+        Self::call(|| self.0.get(service, provider_id))
+    }
+
+    fn set(&self, service: &str, provider_id: &str, value: &str) -> Result<(), BackendError> {
+        Self::call(|| self.0.set(service, provider_id, value))
+    }
+
+    fn delete(&self, service: &str, provider_id: &str) -> Result<(), BackendError> {
+        Self::call(|| self.0.delete(service, provider_id))
+    }
+}
+
 struct OperationalErrorBackend;
 
 impl KeyringBackend for OperationalErrorBackend {
@@ -246,6 +274,7 @@ impl OAuthProvider for BlockingRefreshProvider {
                 client_id: None,
                 enterprise_domain: None,
                 available_model_ids: None,
+                available_classifier_model_ids: None,
                 scopes: None,
             })
         })
@@ -445,8 +474,30 @@ fn oauth_credential() -> Credential {
         client_id: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
         scopes: None,
     }
+}
+
+#[tokio::test]
+async fn credential_store_allows_a_blocking_backend_runtime() {
+    let dir = TempDir::new().unwrap();
+    let store = KeychainCredentialStore::new(
+        Box::new(BlockingRuntimeBackend(FakeKeyringBackend::new())),
+        dir.path().to_owned(),
+    );
+    store.write("anthropic", &oauth_credential()).await.unwrap();
+    assert!(matches!(
+        store.probe("anthropic").await,
+        CredentialSource::Present { .. }
+    ));
+    let Some(Credential::OAuthToken { refresh, .. }) = store.read("anthropic").await.unwrap()
+    else {
+        panic!("expected a stored OAuth credential");
+    };
+    assert_eq!(refresh.expose_secret(), REFRESH);
+    store.delete("anthropic").await.unwrap();
+    assert!(store.read("anthropic").await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -602,32 +653,75 @@ async fn scoped_api_key_envelope_reads_legacy_v1_and_keeps_oauth_at_v1() {
 
 #[tokio::test]
 async fn oauth_envelope_preserves_issued_client_and_catalog_identity() {
-    let (_dir, store) = store_with(FakeKeyringBackend::new());
-    let mut credential = oauth_credential();
-    if let Credential::OAuthToken {
-        client_id,
-        enterprise_domain,
-        available_model_ids,
-        ..
-    } = &mut credential
-    {
-        *client_id = Some("issued-client".into());
-        *enterprise_domain = Some("enterprise.example".into());
-        *available_model_ids = Some(vec!["enabled-model".into()]);
+    const ID: &str = "github-copilot";
+    for ids in [
+        None,
+        Some(vec![]),
+        Some(vec!["gpt-6-luna-decisions".into()]),
+    ] {
+        let backend = FakeKeyringBackend::new();
+        let (dir, store) = store_with(backend.clone());
+        let mut credential = oauth_credential();
+        if let Credential::OAuthToken {
+            client_id,
+            enterprise_domain,
+            available_model_ids,
+            available_classifier_model_ids,
+            ..
+        } = &mut credential
+        {
+            *client_id = Some("issued-client".into());
+            *enterprise_domain = Some("enterprise.example".into());
+            *available_model_ids = Some(vec!["gpt-6-luna".into()]);
+            *available_classifier_model_ids = ids.clone().map(Arc::new);
+        }
+        store.write(ID, &credential).await.unwrap();
+        let raw = backend.raw_entry(KEYCHAIN_SERVICE, ID).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["version"], 1);
+        assert_eq!(
+            value.get("available_classifier_model_ids").cloned(),
+            ids.as_ref().map(|ids| serde_json::json!(ids))
+        );
+
+        drop(store);
+        let reopened = KeychainCredentialStore::new(Box::new(backend), dir.path().to_path_buf());
+        let Credential::OAuthToken {
+            client_id,
+            enterprise_domain,
+            available_model_ids,
+            available_classifier_model_ids,
+            ..
+        } = reopened.read(ID).await.unwrap().unwrap()
+        else {
+            panic!("OAuth credential")
+        };
+        assert_eq!(client_id.as_deref(), Some("issued-client"));
+        assert_eq!(enterprise_domain.as_deref(), Some("enterprise.example"));
+        assert_eq!(available_model_ids, Some(vec!["gpt-6-luna".into()]));
+        assert_eq!(available_classifier_model_ids.as_deref(), ids.as_ref());
+
+        let mut models = opi_ai::Models::new();
+        models.set_credential_store(Arc::new(reopened));
+        opi_ai::providers::collection::register_builtin(
+            &mut models,
+            Arc::new(opi_ai::auth::AmbientAuthContext),
+            Arc::new(opi_ai::http::HttpClient::new()),
+            &Default::default(),
+        )
+        .unwrap();
+        let mut visible = models
+            .get_available_classifiers(Some(ID))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|model| model.id)
+            .collect::<Vec<_>>();
+        visible.sort_unstable();
+        let expected = ids
+            .unwrap_or_else(|| vec!["gpt-6-luna-decisions".into(), "microsoft-decision-1".into()]);
+        assert_eq!(visible, expected);
     }
-    store.write("scripted-oauth", &credential).await.unwrap();
-    let Credential::OAuthToken {
-        client_id,
-        enterprise_domain,
-        available_model_ids,
-        ..
-    } = store.read("scripted-oauth").await.unwrap().unwrap()
-    else {
-        panic!("OAuth credential")
-    };
-    assert_eq!(client_id.as_deref(), Some("issued-client"));
-    assert_eq!(enterprise_domain.as_deref(), Some("enterprise.example"));
-    assert_eq!(available_model_ids, Some(vec!["enabled-model".into()]));
 }
 
 #[tokio::test]
@@ -702,6 +796,7 @@ async fn oauth_envelope_round_trips_and_preserves_base_url() {
             client_id: _,
             enterprise_domain: None,
             available_model_ids: None,
+            available_classifier_model_ids: None,
             scopes: None,
         } => {
             assert_eq!(access.expose_secret(), ACCESS);
@@ -730,6 +825,7 @@ async fn oauth_envelope_round_trips_optional_account_id() {
                 client_id: None,
                 enterprise_domain: None,
                 available_model_ids: None,
+                available_classifier_model_ids: None,
                 scopes: None,
             },
         )
@@ -1404,6 +1500,7 @@ async fn oauth_refresh_serializes_against_public_write_on_the_same_lock_path() {
                 client_id: None,
                 enterprise_domain: None,
                 available_model_ids: None,
+                available_classifier_model_ids: None,
                 scopes: None,
             },
         )
@@ -2168,6 +2265,7 @@ fn near_expiry_oauth() -> Credential {
         client_id: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
         scopes: None,
     }
 }
@@ -2396,6 +2494,7 @@ async fn github_copilot_resolves_request_base_from_token_proxy_endpoint() {
             client_id: None,
             enterprise_domain: enterprise,
             available_model_ids: None,
+            available_classifier_model_ids: None,
             scopes: None,
         }
     };

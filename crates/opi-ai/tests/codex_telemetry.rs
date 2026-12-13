@@ -269,6 +269,10 @@ async fn real_codex_callbacks_keep_source_parent_across_b_poll_and_pending() {
     tokio::time::timeout(std::time::Duration::from_secs(1), entered.notified())
         .await
         .unwrap();
+    assert!(matches!(
+        dispatcher::with_default(&ambient_dispatch, || Pin::new(&mut call).poll_next(&mut cx)),
+        std::task::Poll::Ready(Some(Ok(opi_ai::stream::AssistantStreamEvent::Start { .. })))
+    ));
     assert!(
         dispatcher::with_default(&ambient_dispatch, || Pin::new(&mut call).poll_next(&mut cx))
             .is_pending()

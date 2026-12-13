@@ -131,7 +131,8 @@ impl AdcTokenCache {
         Fut: std::future::Future<Output = Result<AdcResolvedToken, AdcResolutionError>>,
     {
         let observed = self.version(key);
-        self.resolve_observed(key, now, observed, acquire).await
+        self.resolve_observed(key, now, observed, true, acquire)
+            .await
     }
 
     pub(crate) fn version(&self, key: AdcCacheKey) -> u64 {
@@ -147,6 +148,7 @@ impl AdcTokenCache {
         key: AdcCacheKey,
         now: OffsetDateTime,
         observed: u64,
+        reuse_access: bool,
         acquire: F,
     ) -> Result<AdcResolvedToken, AdcResolutionError>
     where
@@ -167,7 +169,11 @@ impl AdcTokenCache {
             let slot = slots.get(&key.0).expect("slot registered with its flight");
             (
                 slot.generation,
-                slot.token.clone(),
+                if reuse_access {
+                    slot.token.clone()
+                } else {
+                    None
+                },
                 (slot.version != observed)
                     .then(|| slot.outcome.clone())
                     .flatten(),

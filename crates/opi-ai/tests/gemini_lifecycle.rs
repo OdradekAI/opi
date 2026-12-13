@@ -975,17 +975,31 @@ async fn google_activated_connect_failure_retains_identity_and_duration() {
 async fn google_preflight_failure_before_owner_remains_untimed() {
     for vertex in [false, true] {
         let server = MockServer::start().await;
+        let (provider, auth): (Box<dyn Provider>, _) = if vertex {
+            (
+                Box::new(opi_ai::providers::vertex::VertexProvider::new(
+                    "p1".into(),
+                    "us-central1".into(),
+                    Some(server.uri()),
+                )),
+                opi_ai::test_support::resolved_bearer_auth(),
+            )
+        } else {
+            (
+                Box::new(GeminiProvider::new(Some(server.uri()))),
+                opi_ai::test_support::resolved_auth(),
+            )
+        };
         let mut request = make_request(CancellationToken::new());
-        request.callbacks = opi_ai::callbacks::RequestCallbacks::new()
-            .with_on_response(std::sync::Arc::new(|_, _| Ok(())));
-        let stream = google_direct_stream(server.uri(), vertex, request);
+        request.model = format!("{}:unregistered-fixture", provider.id());
+        let stream = provider.stream_prepared(request, auth);
         let failure = opi_ai::stream::ChatStream::new(stream)
             .result()
             .await
             .unwrap_err();
         assert!(matches!(
             failure.cause(),
-            ProviderError::UnsupportedCapability(_)
+            ProviderError::UnknownModel { .. }
         ));
         assert_eq!(failure.message().duration_ms, None);
         assert!(server.received_requests().await.unwrap().is_empty());

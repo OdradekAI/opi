@@ -330,6 +330,7 @@ fn config_scope_reports_proxy_for_custom_provider() {
             }),
             headers: Vec::new(),
             models: Vec::new(),
+            model_headers: Default::default(),
         },
     );
 
@@ -593,6 +594,7 @@ fn provider_scope_uses_live_oauth_subscription_and_custom_availability() {
             proxy: None,
             headers: Vec::new(),
             models: Vec::new(),
+            model_headers: Default::default(),
         },
     );
 
@@ -714,6 +716,7 @@ async fn provider_scope_uses_stored_kind_for_precedence_and_wrong_kind_rejection
                 WireApi::OpenAiCompletions,
                 ModelCapabilities::new(8_192, 1_024),
             )],
+            model_headers: Default::default(),
         },
     );
 
@@ -764,6 +767,7 @@ async fn provider_scope_uses_stored_kind_for_precedence_and_wrong_kind_rejection
                 client_id: None,
                 enterprise_domain: None,
                 available_model_ids: None,
+                available_classifier_model_ids: None,
                 scopes: None,
             },
         )
@@ -875,6 +879,29 @@ fn provider_scope_bedrock_requires_access_key_and_secret() {
         "bedrock should report credentials present when access key and secret are present: {:?}",
         present.entries
     );
+}
+
+#[test]
+fn provider_scope_bedrock_accepts_bearer_without_exposing_it() {
+    let config = test_config("amazon-bedrock:anthropic.claude-test");
+    let dir = tempfile::tempdir().unwrap();
+    let env = |name: &str| match name {
+        "AWS_BEARER_TOKEN_BEDROCK" => Some("synthetic-bedrock-bearer-secret".to_owned()),
+        "AWS_ACCESS_KEY_ID" => Some("partial-ambient-pair".to_owned()),
+        _ => None,
+    };
+    let report = run_doctor(&[DoctorScope::Provider], &ctx(&config, dir.path(), &env));
+    assert!(report.entries.iter().any(|entry| {
+        entry.diagnostic.severity == Severity::Info
+            && entry
+                .diagnostic
+                .details
+                .as_ref()
+                .is_some_and(|details| details["credentials_present"] == true)
+    }));
+    let json = format_json(&report);
+    assert!(json.contains("AWS_BEARER_TOKEN_BEDROCK"));
+    assert!(!json.contains("synthetic-bedrock-bearer-secret"));
 }
 
 #[test]
@@ -1480,6 +1507,7 @@ async fn stored_credential_probe_is_redacted() {
                 client_id: None,
                 enterprise_domain: None,
                 available_model_ids: None,
+                available_classifier_model_ids: None,
                 scopes: None,
             },
         )

@@ -1,0 +1,411 @@
+{
+  "references": [
+    {
+      "id": "annotation-id-is-not-a-resource",
+      "schema": {"x-meta":{"$id":"https://schema.test/hidden","type":"integer"},"$ref":"https://schema.test/hidden"},
+      "expected": "unresolved"
+    },
+    {
+      "id": "annotation-anchor-is-not-a-resource",
+      "schema": {"enum":[{"$anchor":"hidden"}],"$ref":"#hidden"},
+      "expected": "unresolved"
+    },
+    {
+      "id": "explicit-pointer-can-select-annotation-data",
+      "schema": {"x-meta":{"definition":{"type":"integer"}},"$ref":"#/x-meta/definition"},
+      "inputs": [3,"3"],
+      "expected": [true,false]
+    },
+    {
+      "id": "pointer-uses-only-its-resource",
+      "schema": {"$defs":{"x":{"const":3}},"$ref":"https://schema.test/missing#/$defs/x"},
+      "expected": "unresolved"
+    },
+    {
+      "id": "relative-resource-base-applied-once",
+      "schema": {
+        "$id":"https://schema.test/root",
+        "$defs":{"value":{"$id":"branch/value.json","properties":{"n":{"$ref":"limit.json"}}},
+          "limit":{"$id":"branch/limit.json","minimum":3}},
+        "$ref":"branch/value.json"
+      },
+      "inputs": [{"n":3},{"n":2}],
+      "expected": [true,false]
+    },
+    {
+      "id": "embedded-resource-precedes-registry",
+      "schema": {"$defs":{"registered":{"$id":"https://schema.test/leaf","type":"integer"}},"$ref":"https://schema.test/leaf"},
+      "schemas": {"https://schema.test/leaf":{"type":"string"}},
+      "inputs": [3,"3"],
+      "expected": [true,false]
+    },
+    {
+      "id": "register-only-requested-document",
+      "schema": {"$ref":"https://schema.test/unloaded"},
+      "schemas": {"https://schema.test/entry":{"$defs":{"alias":{"$id":"unloaded","type":"integer"}}}},
+      "expected": "unresolved"
+    },
+    {
+      "id": "load-document-before-its-nested-alias",
+      "schema": {"allOf":[{"$ref":"https://schema.test/entry"},{"$ref":"https://schema.test/alias"}]},
+      "schemas": {"https://schema.test/entry":{"$defs":{"alias":{"$id":"alias","type":"integer"}}}},
+      "inputs": [3,"3"],
+      "expected": [true,false]
+    },
+    {
+      "id": "duplicate-anchor-follows-structural-index-order",
+      "schema": {"$defs":{"a":{"$anchor":"leaf","const":"first"},"b":{"$anchor":"leaf","const":"last"}},"$ref":"#leaf"},
+      "inputs": ["first","last"],
+      "expected": [false,true]
+    },
+    {
+      "id": "fragment-only-reference-on-opaque-uri",
+      "schema": {"$id":"urn:opi:example","$defs":{"entry":{"$anchor":"leaf","type":"array"}},"$ref":"#leaf"},
+      "inputs": [[],{}],
+      "expected": [true,false]
+    },
+    {
+      "id": "pointer-selects-only-canonical-array-indices",
+      "schema": {"$defs":[{"type":"integer"}],"$ref":"#/$defs/00"},
+      "expected": "unresolved"
+    },
+    {
+      "id": "pointer-can-select-own-json-key-constructor",
+      "schema": {"$defs":{"constructor":{"type":"integer"}},"$ref":"#/$defs/constructor"},
+      "inputs": [3,"3"],
+      "expected": [true,false]
+    }
+  ],
+  "drafts": [
+    {
+      "id": "ref-sibling-constraint",
+      "schema": {"definitions":{"s":{"type":"string"}},"$ref":"#/definitions/s","maxLength":1},
+      "inputs": ["ab",1,"a"],
+      "expected7": [true,false,true],
+      "expected2020": [false,false,true]
+    },
+    {
+      "id": "ref-sibling-id",
+      "schema": {"$id":"https://schema.test/root","$defs":{"n":{"$id":"target","type":"integer"}},
+        "properties":{"p":{"$id":"nested/","$ref":"target"}}},
+      "inputs": [{"p":2},{"p":"x"}],
+      "expected7": [true,false],
+      "expected2020": "unresolved"
+    },
+    {
+      "id": "ref-sibling-invalid-regex",
+      "schema": {"definitions":{"s":{"type":"string"}},"$ref":"#/definitions/s","pattern":"["},
+      "inputs": ["ok",2],
+      "expected7": [true,false],
+      "expected2020": "regex"
+    },
+    {
+      "id": "ref-sibling-reference-admission",
+      "schema": {"definitions":{"s":{"type":"string"}},"$ref":"#/definitions/s","allOf":[{"$ref":"#/missing"}]},
+      "inputs": ["ok",2],
+      "expected7": [true,false],
+      "expected2020": "unresolved"
+    },
+    {
+      "id": "draft-seven-fragment-id",
+      "schema": {"definitions":{"n":{"$id":"#value","type":"integer"}},"properties":{"n":{"$ref":"#value"}}},
+      "inputs": [{"n":5},{"n":"5"}],
+      "expected7": [true,false],
+      "expected2020": [true,false]
+    },
+    {
+      "id": "modern-anchor-in-draft-seven",
+      "schema": {"definitions":{"n":{"$anchor":"value","type":"integer"}},"properties":{"n":{"$ref":"#value"}}},
+      "inputs": [{"n":5},{"n":"5"}],
+      "expected7": "unresolved",
+      "expected2020": [true,false]
+    },
+    {
+      "id": "ref-only-sibling-definitions-are-not-indexed-by-name",
+      "schema": {"definitions":{"n":{"$id":"#value","type":"integer"}},"$ref":"#value"},
+      "inputs": [5,"5"],
+      "expected7": "unresolved",
+      "expected2020": [true,false]
+    }
+  ],
+  "dynamic": [
+    {
+      "id": "first-dynamic-scope-overrides-bookend",
+      "schema": {
+        "$id":"https://schema.test/strict-tree",
+        "$dynamicAnchor":"node",
+        "$ref":"tree",
+        "properties":{"data":{"type":"string"}}
+      },
+      "schemas": {
+        "https://schema.test/tree":{
+          "$id":"https://schema.test/tree","$dynamicAnchor":"node","type":"object",
+          "properties":{"data":true,"children":{"type":"array","items":{"$dynamicRef":"#node"}}}
+        }
+      },
+      "inputs": [{"data":"a","children":[{"data":"b"}]},{"data":"a","children":[{"data":1}]}],
+      "expected": [true,false]
+    },
+    {
+      "id": "non-bookended-reference-keeps-static-target",
+      "schema": {
+        "$id":"https://schema.test/strict-tree","$dynamicAnchor":"node","$ref":"tree",
+        "properties":{"data":{"type":"string"}}
+      },
+      "schemas": {
+        "https://schema.test/tree":{
+          "$id":"https://schema.test/tree","$anchor":"node","type":"object",
+          "properties":{"children":{"items":{"$dynamicRef":"#node"}}}
+        }
+      },
+      "inputs": [{"data":"a","children":[{"data":1}]},{"data":1}],
+      "expected": [true,false]
+    },
+    {
+      "id": "dangling-bookend-does-not-use-an-outer-anchor",
+      "schema": {"$id":"https://schema.test/root","$dynamicAnchor":"node",
+        "properties":{"p":{"$id":"other","$dynamicRef":"#node"}}},
+      "expected": "unresolved"
+    }
+  ],
+  "diagnostics": [
+    {
+      "id":"ordered-nested-object",
+      "schema":{"type":"object","required":["first","second"],
+        "properties":{"a/b~":{"type":"string","minLength":4,"pattern":"^prefix"}},"additionalProperties":false},
+      "input":{"a/b~":"no","extra":"DO_NOT_ECHO_INSTANCE"},
+      "expected":[["/first","required","missing"],["/second","required","missing"],
+        ["/a~1b~0","minLength","expected at least 4 characters"],["/a~1b~0","pattern","expected to match ^prefix"],
+        ["/extra","additionalProperties","unknown field"]],
+      "tool":true
+    },
+    {
+      "id":"same-string-many-keywords",
+      "schema":{"type":"string","enum":["valid"],"const":"exact","minLength":4,"maxLength":1,"pattern":"^A","format":"date"},
+      "input":"bc",
+      "expected":[["","enum","expected one of [\"valid\"]"],["","const","expected \"exact\""],
+        ["","minLength","expected at least 4 characters"],["","maxLength","expected at most 1 characters"],
+        ["","pattern","expected to match ^A"],["","format","expected format date"]]
+    },
+    {
+      "id":"tuple-items-before-counts-and-contains",
+      "schema":{"type":"array","prefixItems":[{"type":"integer"}],"items":{"type":"boolean"},
+        "minItems":4,"uniqueItems":true,"contains":{"const":9}},
+      "input":["a","a"],
+      "expected":[["/0","type","expected integer, got string"],["/1","type","expected boolean, got string"],
+        ["","minItems","expected at least 4 items"],["","uniqueItems","expected unique items"],
+        ["","contains","expected at least 1 matching item"]]
+    },
+    {
+      "id":"successful-anyof-and-ambiguous-oneof",
+      "schema":{"anyOf":[{"required":["unused"]},true],"oneOf":[true,{}]},
+      "input":{},
+      "expected":[["","oneOf","matches more than one alternative"]]
+    },
+    {
+      "id":"only-report-selected-conditional",
+      "schema":{"if":{"required":["flag"]},"then":{"required":["other"]},"else":{"required":["fallback"]}},
+      "input":{},
+      "expected":[["/fallback","required","missing"]]
+    },
+    {
+      "id":"allof-repeats-real-constraints",
+      "schema":{"allOf":[{"minimum":5},{"minimum":5},{"not":{"const":1}}]},
+      "input":1,
+      "expected":[["","minimum","expected >= 5"],["","minimum","expected >= 5"],["","not","must not match the schema in not"]]
+    },
+    {
+      "id":"same-reference-at-different-paths",
+      "schema":{"$defs":{"P":{"required":["count"]}},"properties":{"a":{"$ref":"#/$defs/P"},"b":{"$ref":"#/$defs/P"}}},
+      "input":{"a":{},"b":{}},
+      "expected":[["/a/count","required","missing"],["/b/count","required","missing"]]
+    },
+    {
+      "id":"empty-failed-condition-does-not-annotate",
+      "schema":{"if":{"properties":{"x":true},"not":{}},"else":true,"unevaluatedProperties":false},
+      "input":{"x":1,"y":2},
+      "expected":[["/x","unevaluatedProperties","unknown field"],["/y","unevaluatedProperties","unknown field"]]
+    },
+    {
+      "id":"skip-unevaluated-when-declared-value-fails",
+      "schema":{"properties":{"x":{"type":"integer"}},"unevaluatedProperties":false},
+      "input":{"x":"invalid","foreign":1},
+      "expected":[["/x","type","expected integer, got string"]]
+    },
+    {
+      "id":"untagged-union-chooses-most-declared-fields",
+      "schema":{"anyOf":[{"required":["s"],"properties":{"other":true}},
+        {"required":["count","ready"],"properties":{"a":true}}]},
+      "input":{"a":1},
+      "expected":[["/count","required","missing"],["/ready","required","missing"]]
+    },
+    {
+      "id":"tagged-union-invalid-tag",
+      "schema":{"anyOf":[{"properties":{"kind":{"const":"text"},"text":{"type":"string"}},"required":["kind","text"]},
+        {"properties":{"kind":{"const":"count"},"count":{"type":"integer"}},"required":["kind","count"]}]},
+      "input":{"kind":"DO_NOT_ECHO_INSTANCE"},
+      "expected":[["/kind","anyOf","expected one of [\"text\",\"count\"]"]]
+    },
+    {
+      "id":"valid-empty-error-list",
+      "schema":{"required":["ok"]},
+      "input":{"ok":true},
+      "expected":[]
+    }
+  ],
+  "arrays": [
+    {
+      "id":"integer-string-singleton",
+      "schema":{"type":"array","items":{"type":"integer"}},
+      "input":"42.1","normalized":[42]
+    },
+    {
+      "id":"untyped-homogeneous-array",
+      "schema":{"items":{"type":"integer"}},
+      "input":"42.1","normalized":[42]
+    },
+    {
+      "id":"bare-array-object-singleton",
+      "schema":{"type":"array"},
+      "input":{"a":1},"normalized":[{"a":1}]
+    },
+    {
+      "id":"null-in-bare-array",
+      "schema":{"type":"array"},
+      "input":null,"normalized":[null]
+    },
+    {
+      "id":"null-converted-by-item",
+      "schema":{"type":"array","items":{"type":"integer"}},
+      "input":null,"normalized":[0]
+    },
+    {
+      "id":"null-spelling-converted-during-wrap",
+      "schema":{"type":"array","items":{"type":"null"}},
+      "input":"NULL","normalized":[null]
+    },
+    {
+      "id":"null-item-retained-when-nested-ref-accepts-it",
+      "schema":{"type":"array","$defs":{"n":{"type":"null"}},"items":{"type":"object","properties":{"v":{"anyOf":[{"$ref":"#/$defs/n"}]}}}},
+      "input":[{"v":null}],"normalized":[{"v":null}]
+    },
+    {
+      "id":"optional-nulls-under-pattern-and-additional-items",
+      "schema":{"type":"array","items":{"type":"object","patternProperties":{"^x":{"type":"object","properties":{"opt":{"type":"integer"}}}},"additionalProperties":{"type":"object","properties":{"opt":{"type":"integer"}}}}},
+      "input":[{"x1":{"opt":null},"y":{"opt":null}}],"normalized":[{"x1":{},"y":{}}]
+    },
+    {
+      "id":"failed-conversion-still-wraps",
+      "schema":{"type":"array","items":{"type":"integer"}},
+      "input":"bad","normalized":["bad"],"errors":[["/0","type"]]
+    },
+    {
+      "id":"false-items-rejects-wrapped-scalar",
+      "schema":{"type":"array","items":false},
+      "input":1,"normalized":[1],"errors":[["/0","false"]]
+    },
+    {
+      "id":"false-items-accepts-existing-empty-array",
+      "schema":{"type":"array","items":false},
+      "input":[],"normalized":[]
+    },
+    {
+      "id":"modern-tuple-does-not-wrap",
+      "schema":{"type":"array","prefixItems":[{"type":"integer"}],"items":false},
+      "input":"7","normalized":"7","errors":[["","type"]]
+    },
+    {
+      "id":"empty-tuple-does-not-wrap",
+      "schema":{"type":"array","prefixItems":[]},
+      "input":"7","normalized":"7","errors":[["","type"]]
+    },
+    {
+      "id":"modern-tuple-coerces-prefix-and-tail",
+      "schema":{"type":"array","prefixItems":[{"type":"integer"}],"items":{"type":"boolean"}},
+      "input":["1.7","true","1"],"normalized":[1,true,true]
+    },
+    {
+      "id":"draft-seven-tuple-leaves-additional-items",
+      "draft":"7",
+      "schema":{"type":"array","items":[{"type":"integer"}],"additionalItems":{"type":"boolean"}},
+      "input":["1.7","true"],"normalized":[1,"true"],"errors":[["/1","type"]]
+    },
+    {
+      "id":"declared-type-union-does-not-wrap",
+      "schema":{"type":["array","null"],"items":{"type":"integer"}},
+      "input":"bad","normalized":"bad","errors":[["","type"]]
+    },
+    {
+      "id":"declared-type-union-only-uses-primitive-pass-for-items",
+      "schema":{"type":["array","null"],"items":{"type":"integer"}},
+      "input":["7","42.1"],"normalized":[7,"42.1"],"errors":[["/1","type"]]
+    },
+    {
+      "id":"literal-item-conversion",
+      "schema":{"type":"array","items":{"const":1}},
+      "input":"True","normalized":[1]
+    },
+    {
+      "id":"coercion-primitives-use-array-items",
+      "schema":{"type":"array","items":{"type":"integer"}},
+      "input":["  ","12n","TRUE",7.9],
+      "normalized":[0,12,1,7]
+    },
+    {
+      "id":"referenced-homogeneous-array",
+      "schema":{"$defs":{"a":{"type":"array","items":{"type":"integer"}}},"$ref":"#/$defs/a"},
+      "input":"42.1","normalized":[42]
+    },
+    {
+      "id":"referenced-item-in-singleton",
+      "schema":{"$defs":{"n":{"type":"integer"}},"type":"array","items":{"$ref":"#/$defs/n"}},
+      "input":"42.1","normalized":[42]
+    },
+    {
+      "id":"direct-recursive-wrapper-is-bounded",
+      "schema":{"type":"array","items":{"$ref":"#"}},
+      "input":"x","normalized":[["x"]],"errors":[["/0/0","type"]]
+    },
+    {
+      "id":"referenced-recursive-wrapper-is-bounded",
+      "schema":{"$defs":{"a":{"type":"array","items":{"$ref":"#/$defs/a"}}},"$ref":"#/$defs/a"},
+      "input":"x","normalized":["x"],"errors":[["/0","type"]]
+    },
+    {
+      "id":"anyof-keeps-already-valid-scalar",
+      "schema":{"anyOf":[{"type":"array","items":{"type":"integer"}},{"type":"string"}]},
+      "input":"7","normalized":"7"
+    },
+    {
+      "id":"anyof-wraps-when-other-branch-rejects",
+      "schema":{"anyOf":[{"type":"array","items":{"type":"integer"}},{"type":"boolean"}]},
+      "input":"7","normalized":[7]
+    },
+    {
+      "id":"oneof-discards-overlapping-candidate",
+      "schema":{"oneOf":[{"type":"array","items":{"type":"integer"}},{"type":"array","items":{"type":"number"}}]},
+      "input":"7","normalized":"7","errors":[["","type"]]
+    },
+    {
+      "id":"candidate-must-satisfy-parent-array-items",
+      "schema":{"type":"array","items":{"type":"integer"},"anyOf":[{"type":"array","minItems":1}]},
+      "input":"7","normalized":"7","errors":[["","type"]]
+    },
+    {
+      "id":"unique-items-checks-converted-values",
+      "schema":{"type":"array","items":{"type":"integer"},"uniqueItems":true},
+      "input":["1",1],"normalized":[1,1],"errors":[["","uniqueItems"]]
+    },
+    {
+      "id":"tool-normalizes-singleton-without-changing-raw",
+      "schema":{"type":"object","required":["samples"],"properties":{"samples":{"type":"array","items":{"type":"integer"}}}},
+      "input":{"samples":"42.1"},"normalized":{"samples":[42]},"tool":true
+    },
+    {
+      "id":"tool-rejects-invalid-singleton-item-at-its-position",
+      "schema":{"type":"object","required":["samples"],"properties":{"samples":{"type":"array","items":{"type":"integer"}}}},
+      "input":{"samples":"DO_NOT_ECHO_INSTANCE"},"normalized":{"samples":["DO_NOT_ECHO_INSTANCE"]},
+      "errors":[["/samples/0","type"]],"tool":true
+    }
+  ]
+}

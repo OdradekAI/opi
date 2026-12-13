@@ -33,6 +33,11 @@ pub fn operation_token(parent: Option<&CancellationToken>) -> CancellationToken 
 /// `cancel` fires — including when it was already cancelled, in which case
 /// the timer is never armed. The timer is released on cancel, completion,
 /// and drop.
+///
+/// ```compile_fail
+/// // A wait takes a cancellation token and an unsigned millisecond count.
+/// let _ = opi_ai::cancel::sleep_cancel(2);
+/// ```
 pub async fn sleep_cancel(duration_ms: u64, cancel: &CancellationToken) -> Result<(), Cancelled> {
     if cancel.is_cancelled() {
         return Err(Cancelled);

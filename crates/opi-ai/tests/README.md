@@ -256,6 +256,12 @@ tests/support/oauth_radius.rs
 tests/support/oauth_store.rs
 ```
 
+`oauth_radius` checks consecutive browser callbacks for a rejected and a
+successful exchange. The Pi replay uses the same loopback gateway and checks
+callback status, exchange order, redaction and port reuse.
+The `interaction::` cases use the same gateway to check link normalization,
+query replacement, refresh thresholds and post-write token validity.
+
 The crypto owner keeps only this test declaration:
 
 ```rust,ignore
@@ -311,7 +317,7 @@ error and projection cases. `lifecycle.rs` retains 25 HTTP, callback, request-he
 and prepared-call cases. `aws_credentials.rs` is the credential-source topic index.
 Its `support.rs` owns shared source fixtures and helper contracts, while `chain.rs`
 owns 15 environment/profile/process precedence cases, `role_sources.rs` owns 11
-assume-role/MFA/web-identity cases, `metadata.rs` owns nine ECS/IMDS cases, and
+assume-role/MFA/web-identity cases, `metadata.rs` owns ten ECS/IMDS cases, and
 the nested `lifecycle.rs` owns 11 Models, HTTP, cancellation and frozen-process
 cases. `aws_sso.rs` is the SSO topic index. Its `support.rs` owns shared SSO,
 login, refresh and DPoP fixtures, while `discovery.rs` owns nine source discovery
@@ -320,8 +326,11 @@ and federation cases, `expiry.rs` owns 11 expiry and passive-refresh cases,
 and throttling cases. The SSO topics reuse the credential helpers through the
 topic index. `fixtures.rs` owns shared requests,
 event-stream bytes, auth and response helpers consumed by the root target and
-nested topics. `builtin_routes.rs` owns eight builtin registration and local
-endpoint cases, `constrained_guard.rs` owns two strict sampling cases, and
+nested topics. `builtin_routes.rs` owns thirteen builtin registration and local
+endpoint cases, including SSO cache discovery, IMDS configuration and the STS
+proxy route. It checks the attempt budget for retryable model responses and
+the terminal behavior on model certificate rejection. `constrained_guard.rs`
+owns two strict sampling cases, and
 `converse_adapter.rs` is the adapter topic index. Its `projection.rs` owns 13
 request and message projection cases, `stream.rs` owns six stream, stop-reason,
 usage and strict-tool cases, `replay.rs` owns five persisted-history cases, and
@@ -360,7 +369,11 @@ complete `openai_responses_fixtures` target.
 
 The Vertex fixture target keeps one executable. `fixtures.rs` owns shared request,
 stream, provider and local response helpers without assertions. `builtin_routes.rs` owns
-builtin registration and cross-provider route cases. `wire.rs` owns endpoint, auth, catalog,
+builtin registration and cross-provider route cases, including default ADC
+refresh, explicit empty `NO_PROXY` precedence, CONNECT request form and
+separation of proxy and credential headers.
+`adc_owner_regressions` covers same-origin token
+redirects and zero cross-origin credential sends. `wire.rs` owns endpoint, auth, catalog,
 model resolution, request bodies, SSE, tool, error and usage projection. `lifecycle.rs` owns
 local HTTP, timeout, cancellation, body limits and header routing. `adc_vertex.rs`,
 `adc_external.rs` and `adc_impersonation.rs` own the three ADC credential-source contracts.
@@ -417,6 +430,18 @@ topic index, with `node5/fixtures.rs` owning replay builders and `node5/replay.r
 and reload regressions. The package consumer remains `provider-pi-messages`. Changing a shared
 fixture or topic index selects the complete `chat_pi_messages` target.
 
+`classifier_contract` owns the Pi Decision wire, typed answers and retained
+response metadata. The named `pi_decision::paired_driver` test runs under the
+shared HTTP peer replay. `radius_builtin_catalog` covers refresh, persistence,
+and dispatch through the built-in Radius provider.
+Its `catalog_auth::` tests cover OAuth eligibility, credential commit before
+discovery, cancellation and failures through the public refresh API.
+`catalog_auth::lifecycle::` also holds the token response and the older
+catalog response to check overlapping refreshes. It exercises legacy import
+through `Models::import_radius_catalog` and reads the reopened catalog.
+Pi Decision replay
+· [Radius catalog replay](../../../scripts/pi-sdk-conformance/differential/README.md#radius-catalog-credentials-in-pi-161)
+
 The authentication contract target keeps one executable. `errors.rs` owns typed credential
 failures, object-safe auth contracts and redaction assertions. `fixtures.rs` owns the shared
 resolver/store contexts, OAuth doubles, stored API-key constructor and synthetic service-account
@@ -457,8 +482,8 @@ following filters.
 | Topic | Filter | Assertions owned here |
 | --- | --- | --- |
 | `ordinary.rs` | `ordinary::` | Ordinary and raw started-stream progress, call setup, event order, and typed outcomes |
-| `deferred.rs` | `deferred::` | Deferred fetch readiness, result timing, and fetch-owned source and poll settlement |
-| `terminal_release.rs` | `terminal_release::` | EOF and source release for started, ordinary and prepared calls, including abort joins and attempt seals |
+| `deferred.rs` | `deferred::` | Deferred terminal, result and public EOF before source EOF, consumer Drop, local cancellation, and explicit cleanup joins |
+| `terminal_release.rs` | `terminal_release::` | Ordinary terminal and result before source EOF, explicit cleanup joins, abort, prepared calls and attempt seals |
 
 `fixtures.rs` owns the controlled channels, held tails and chat setup shared within this
 target. Changing it or the root index selects all three topics. Use the selector on a topic
@@ -534,13 +559,13 @@ Pass a topic path under `tests/http_acceptance/` to the selector or use its libt
 | --- | --- | --- |
 | `response_parsing.rs` | `response_parsing::` | HTTP/1 response-head sizes and counts, chunk framing, trailers and EOF acceptance |
 | `redirects_and_disconnects.rs` | `redirects_and_disconnects::` | Same-origin and cross-origin redirects, protected headers, send budgets and failures around response acquisition |
-| `https_proxy.rs` | `https_proxy::` | Outer TLS, CONNECT, inner TLS and scoped `NO_PROXY` bypass |
+| `https_proxy.rs` | `https_proxy::` | Outer TLS, CONNECT, inner TLS, model bypass, and isolated AWS and ADC credential trust and routing |
 
 `fixtures.rs` holds the shared request reader, scripted peer, request capture and
 Models Chat driver. The root index and this fixture select the full target.
 Response boundary bytes, redirect scripts and TLS/CONNECT setup stay with the
 topic that uses them. Certificates and keys come from the shared
-`tests/support/tls_fixtures.rs`, whose path selects all six consumer targets.
+`tests/support/tls_fixtures.rs`, whose path selects all seven consumer targets.
 [Support inventory](support/OWNERS.tsv)
 
 The external `consumer-http` exercises public Models and HTTP transport calls,
@@ -561,7 +586,7 @@ filter to `cargo test --locked --offline -p opi-ai --no-default-features --featu
 
 The target-local `fixtures.rs` owns the loopback peer and HttpClient-to-Models Chat
 driver. It and the root index select the full target. The shared `tests/support/tls_fixtures.rs`
-owns certificate and key material and selects all six consumer targets, including
+owns certificate and key material and selects all seven consumer targets, including
 `ws_upgrade`. [Support inventory](support/OWNERS.tsv)
 
 The external `crypto` package consumer uses its own test peer and trust material to
@@ -578,12 +603,23 @@ a topic path under `tests/external_sdk/` to the selector or use its libtest filt
 | `chat_matrix.rs` | `chat_matrix::` | Ten Chat routes on one Models instance with builtin registration, injected auth and real adapters to local peers |
 | `classifier_and_images.rs` | `classifier_and_images::` | Typed dispatch to System One, Workers AI, OpenAI Decisions and llama.cpp classifiers, plus OpenRouter image generation |
 | `models_contract.rs` | `models_contract::` | Option admission, callbacks, timing, tool continuation, instance isolation, constructors, zero-I/O reads, lawful large collections and explicit Deferred fetch |
+| `provider_dependencies.rs` | `provider_dependencies::` | Seven provider groups over controlled HTTP, including Azure Chat and Responses queries, response and retry callbacks, cancellation tails and Bedrock request IDs |
+| `provider_dependencies/anthropic_auth.rs` | `provider_dependencies::anthropic_auth::` | Subscription headers, federation grants, beta precedence, profile and workspace headers, and legacy output format projection and failures before sending |
+| `provider_dependencies/anthropic_federation_transport.rs` | `provider_dependencies::anthropic_federation_transport::` | Grant redirects and request counts, header and credential placement, failure redaction, and loopback certificate verification and ALPN |
+| `provider_dependencies/anthropic_threads.rs` | `provider_dependencies::anthropic_threads::` | Thread creation, incremental text and tool turns, output format and reply claims, callback order, retries, cleanup, and cache opt-outs |
+| `provider_dependencies/lazy_bedrock_oauth.rs` | `provider_dependencies::lazy_bedrock_oauth::` | Bedrock first use and one attempt budget, Radius OAuth cancellation, origin-relative credential paths, and reuse |
+| `provider_dependencies/bedrock_hosts.rs` | `provider_dependencies::bedrock_hosts::` | Native Bedrock streams and Pi static, Bun, Node Worker and workerd paths, including lazy registration with `nodejs_compat` |
+| `provider_dependencies/lazy_responses.rs` | `provider_dependencies::lazy_responses::` | Responses registration, pre-send failure and cancellation, first use and reuse, and requested reasoning on the span |
+| `provider_dependencies/oauth_first_use.rs` | `provider_dependencies::oauth_first_use::` | Eight OAuth flows through Models, pre-cancel before interaction, first-use exchanges, stored credentials and reuse |
 
 `fixtures.rs` owns the recording auth context, request builders and SSE replies
 shared by Chat and Models. Topic-specific peers, replies and assertions live with
 their topic. The root index and shared fixture paths select the full target. The
 production selectors can still run `assembled_matrix_drives` and
 `classifier_and_image_apis_answer_typed_through_one_instance` individually.
+The provider tests run Rust assertions in an ordinary Cargo test. The
+versioned replay runs the installed Pi 1.6.1 SDKs against those same peers.
+[Replay commands](../../../scripts/pi-sdk-conformance/differential/README.md#pi-161-provider-dependencies)
 
 The external `consumer-readme` executes the three examples shipped in the Cargo
 archive in both caller feature profiles. The extracted `external_sdk` target
@@ -655,6 +691,30 @@ single-send EOF after response acceptance in two feature graphs. The extracted
 Smithy policy. `bedrock_retry` owns Bedrock Converse-specific retry and rebuild
 behavior. `whole_call_retry` owns explicit retries of completed calls.
 [HTTP package runner](../../../scripts/pi-sdk-conformance/package_slice.py)
+
+`bedrock_retry` also checks actual sends on manually registered direct,
+native and simple calls. A success response staged after two 503s detects
+any third send on the simple route. The budget-one and cancellation cases
+each require exactly one send.
+The strict-tool cases verify a fresh invocation ID for the rebuilt command
+and cancellation while it awaits an adaptive send token. `strict_sessions::`
+checks session memory, retry bodies and named cleanup, plus cross-provider
+sharing when `provider-anthropic` is enabled. The RestJson cases
+check error-name precedence, modeled retry classes, actual sends and
+redaction of unknown header and body values.
+
+`builtin_native_scoped` checks the built-in Bedrock retry mode and budget
+from the host and the selected shared profile. It observes the budget on
+signed requests and checks mode selection for empty and invalid values.
+Its `lookup::` test covers Bedrock and Vertex call-scoped credentials through
+provider and model lookups and actual chat. It checks store reads, bearer and
+SigV4 selection, ADC exchanges, Vertex collection paths, cancellation and
+request counts. The paired run uses the published Pi 1.6.1 release and the
+same loopback peer.
+[Cloud lookup replay](../../../scripts/pi-sdk-conformance/differential/README.md#builtin-cloud-credential-queries-and-dispatch)
+`bedrock_fixtures` checks that each prepared call freezes its policy, that
+an explicit policy bypasses profile lookup, and that the built-in transient
+backoff uses the published Smithy constants.
 
 The `retry` owner runs `whole_call_retry` with `builtins` at the public-contract
 boundary. Select a topic by its path under `tests/whole_call_retry/` or by its
@@ -761,20 +821,39 @@ under `tests/schema_engine/` or pass the corresponding libtest filter.
 | `container_keywords.rs` | `container_keywords::` | Array and object cardinality, items, properties and dependencies |
 | `applicators.rs` | `applicators::` | Branch selection and propagation of evaluated properties and items |
 | `reference_resolution.rs` | `reference_resolution::` | Pointers, anchors, resource identity, enumeration and evaluation recursion |
-| `admission.rs` | `admission::` | Compile-time diagnostics and resource traversal, including recursive frames |
+| `admission.rs` | `admission::` | Offline admission, named-resource indexing, and retired recursive tool declarations |
 | `stack_safety.rs` | `stack_safety::` | Deep compile, check, reference search and release on a 2 MiB child worker stack |
 
 The root and `fixtures.rs` select the whole target. The shared helpers call the
 public compile/check API. `corpus.rs` consumes `tests/data/schema-cases.jsonl`
-and `tests/data/schema-expected.json`. For data edits, use `corpus::` alongside
-the broader-check guidance from the selector. The depth tests require the
-module-qualified child case to execute and report completion.
+and `tests/data/schema-expected.json`. String-length and reference cases carry
+Pi 1.6.1 outcomes alongside the historical TypeBox evidence. For data edits,
+use `corpus::` alongside the broader-check guidance from the selector. The
+depth tests require the module-qualified child case to execute and report
+completion.
 
 The external `opi-sdk-conformance-consumer` runs 73 named public Schema checks
 in each of its two feature profiles. The extracted SDK archive can also run
 the complete `schema_engine` integration target. `schema_public` owns
 tool-argument normalization and public error paths.
 [Schema package runner](../../../scripts/pi-sdk-conformance/run_early_package_proof.py)
+
+`schema_public::pi_1_6_1` covers the public Schema builders, reference
+registry, standard and custom formats, argument copies and JSON equality.
+Run the four tests with `--show-output` to produce the Rust trace consumed
+by the pinned Pi replay. Replay commands
+
+`schema_public::alignment` exercises resource indexing, Draft 7 reference
+siblings, dynamic scope, ordered diagnostics, and single-value array conversion.
+Run `alignment::` with `--test-threads 1 --show-output` to compare the six Rust
+tests against the Pi 1.6.1 release. Replay commands
+
+`schema_public::finish` checks URI identity, diagnostic literals, coercion
+across drafts, recursive unions and tool redaction. Run `finish::` with
+`--test-threads 1 --show-output` for the targeted release comparison. The full
+corpus runner replays every Draft 7 and 2020-12 file from the same pinned Pi
+snapshot using the candidate library reported by Cargo.
+Replay commands
 
 The `models` owner runs `custom_provider_registration` with no default
 features. Select files under `tests/custom_provider_registration/` or use

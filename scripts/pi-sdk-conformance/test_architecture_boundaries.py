@@ -62,8 +62,9 @@ class ArchitectureBoundaryTests(unittest.TestCase):
         self.assertEqual(report["counts"]["models_registration_records"], 5)
         self.assertEqual(report["counts"]["models_registration_record_files"], 1)
         self.assertEqual(report["counts"]["models_registration_records_in_facade"], 0)
-        self.assertEqual(report["counts"]["models_chat_call_orchestration"], 8)
-        self.assertEqual(report["counts"]["models_chat_call_files"], 1)
+        self.assertEqual(
+            report["models_chat_call_files"], ["crates/opi-ai/src/models/chat_call.rs"]
+        )
         self.assertEqual(report["counts"]["models_chat_call_orchestration_in_facade"], 0)
         self.assertLess(report["models_lines"], 4000)
 

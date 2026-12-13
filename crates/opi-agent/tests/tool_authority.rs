@@ -25,9 +25,7 @@ use opi_agent::evidence::{
     CallId, EvidenceGeneration, EvidenceHealth, PermissionReference, PermissionScope,
     PolicyReference, RunId, ScopedGrantReference, TurnId,
 };
-use opi_agent::hooks::{
-    AgentHooks, BeforeToolCallContext, BeforeToolCallResult, ShouldStopAfterTurnContext,
-};
+use opi_agent::hooks::{AgentHooks, BeforeToolCallContext, BeforeToolCallResult};
 use opi_agent::loop_types::{
     AgentError, AgentLoopConfig, AgentLoopContext, InferenceConfig, ModelSelection, NextTurnState,
 };
@@ -168,12 +166,6 @@ impl AgentHooks for TestHooks {
                 _ => None,
             })
             .collect())
-    }
-    fn should_stop_after_turn(
-        &self,
-        _ctx: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
-        Box::pin(async { false })
     }
     fn before_tool_call(
         &self,

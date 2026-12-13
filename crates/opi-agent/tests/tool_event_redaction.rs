@@ -10,9 +10,7 @@ use opi_agent::compaction::{
 };
 use opi_agent::diagnostic::code::CODE_TOOL_EXECUTION_FAILED;
 use opi_agent::event::{AgentEvent, AgentEventSink};
-use opi_agent::hooks::{
-    AgentHooks, BeforeToolCallContext, BeforeToolCallResult, ShouldStopAfterTurnContext,
-};
+use opi_agent::hooks::{AgentHooks, BeforeToolCallContext, BeforeToolCallResult};
 use opi_agent::loop_types::{
     AgentError, AgentLoopConfig, AgentLoopContext, InferenceConfig, ModelSelection, NextTurnState,
 };
@@ -89,13 +87,6 @@ impl AgentHooks for AllowHooks {
                 _ => None,
             })
             .collect())
-    }
-
-    fn should_stop_after_turn(
-        &self,
-        _: ShouldStopAfterTurnContext,
-    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
-        Box::pin(async { false })
     }
 
     fn before_tool_call(
@@ -383,6 +374,96 @@ async fn loop_events_cross_the_same_subscriber_fanout_exactly_once() {
 }
 
 #[tokio::test]
+async fn filtered_listener_keeps_order_while_full_listeners_keep_tool_previews() {
+    let mut first = test_support::tool_call_response(
+        "tool",
+        "bash",
+        r#"{"command":"OPI_FILTERED_SUBSCRIPTION_CANARY","value":"visible"}"#,
+    );
+    let AssistantStreamEvent::ToolCallEnd { partial, .. } = &first[1] else {
+        unreachable!("the mock response contains a tool call");
+    };
+    first.insert(
+        1,
+        AssistantStreamEvent::ToolCallDelta {
+            content_index: 0,
+            delta: "OPI_FILTERED_SUBSCRIPTION_CANARY".into(),
+            partial: partial.clone().into(),
+        },
+    );
+    let provider = MockProvider::new("mock", vec![first, test_support::text_response("done")]);
+    let mut agent = agent_with_provider_and_tools(provider, vec![Box::new(SecretTool)]);
+    let sync = subscribe_as_json(&mut agent);
+    let filtered = Arc::new(Mutex::new(Vec::new()));
+    let subscription = agent.subscribe_without_tool_deltas(Box::new({
+        let filtered = filtered.clone();
+        move |event| {
+            filtered
+                .lock()
+                .unwrap()
+                .push(serde_json::to_value(event).unwrap());
+        }
+    }));
+    let retained = Arc::new(Mutex::new(Vec::new()));
+    agent.subscribe_async({
+        let retained = retained.clone();
+        move |event, _| {
+            let retained = retained.clone();
+            async move {
+                tokio::task::yield_now().await;
+                retained.lock().unwrap().push(event);
+            }
+        }
+    });
+
+    assert!(agent.prompt("run the tool").await.error().is_none());
+    let full: Vec<serde_json::Value> = sync
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| serde_json::from_str(event).unwrap())
+        .collect();
+    let async_events: Vec<_> = retained
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| serde_json::to_value(event.as_ref()).unwrap())
+        .collect();
+    assert_eq!(full, async_events);
+    assert_eq!(full.last().unwrap()["type"], "AgentEnd");
+    let mut deltas = 0;
+    let expected: Vec<_> = full
+        .into_iter()
+        .filter(|event| {
+            if event["assistant_event"]["type"] == "tool_call_delta" {
+                deltas += 1;
+                assert_eq!(event["assistant_event"]["delta"], "[REDACTED]");
+                assert!(
+                    !event
+                        .to_string()
+                        .contains("OPI_FILTERED_SUBSCRIPTION_CANARY")
+                );
+                assert_eq!(
+                    event["message"]["content"],
+                    event["assistant_event"]["partial"]["content"]
+                );
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+    assert!(deltas > 0);
+    assert_eq!(*filtered.lock().unwrap(), expected);
+    subscription.unsubscribe();
+    agent.emit_event(AgentEvent::CompactionStart {
+        reason: CompactionReason::Manual,
+    });
+    assert_eq!(*filtered.lock().unwrap(), expected);
+    assert_eq!(sync.lock().unwrap().len(), expected.len() + deltas + 1);
+}
+
+#[tokio::test]
 async fn tool_events_redact_command_context_and_provider_content_stays_unchanged() {
     let first = test_support::tool_call_response(
         "tc1",
@@ -523,6 +604,7 @@ fn public_message_events_redact_assistant_tool_call_arguments() {
             id: "tc-message".into(),
             name: "bash".into(),
             arguments: r#"{"command":"echo OPI_MESSAGE_COMMAND_SECRET_CANARY","safe":true}"#.into(),
+            namespace: None,
             arguments_error: None,
             signature: None,
         },
@@ -548,6 +630,7 @@ fn public_stream_tool_call_delta_redacts_delta_and_partial_arguments() {
             id: "tc-delta".into(),
             name: "bash".into(),
             arguments: r#"{"command":"echo OPI_DELTA_PARTIAL_SECRET_CANARY"}"#.into(),
+            namespace: None,
             arguments_error: None,
             signature: None,
         },
@@ -558,7 +641,7 @@ fn public_stream_tool_call_delta_redacts_delta_and_partial_arguments() {
         assistant_event: Box::new(AssistantStreamEvent::ToolCallDelta {
             content_index: 0,
             delta: r#"{"command":"echo OPI_DELTA_COMMAND_SECRET_CANARY"}"#.into(),
-            partial,
+            partial: partial.into(),
         }),
     };
 

@@ -1,0 +1,232 @@
+{
+  "documents": {
+    "https://example.test/meta/custom-required": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://example.test/meta/custom-required",
+      "$vocabulary": {
+        "https://json-schema.org/draft/2020-12/vocab/core": true,
+        "https://json-schema.org/draft/2020-12/vocab/validation": true,
+        "https://example.test/vocab/custom": true
+      }
+    }
+  },
+  "tests": [
+    {
+      "path": "controls/default",
+      "groups": [
+        {
+          "description": "draft7-label-keeps-default-ref-siblings",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "definitions": {"value": {"type": "integer"}},
+            "$ref": "#/definitions/value",
+            "minimum": 10
+          },
+          "tests": [
+            {"description": "root label keeps minimum in default draft", "data": 5, "valid": false},
+            {"description": "both keywords pass", "data": 10, "valid": true},
+            {"description": "coercion then validates", "data": "10", "valid": false, "normalized": 10, "parse_ok": true}
+          ]
+        },
+        {
+          "description": "vocabulary-on-instance-schema-does-not-switch-rules",
+          "schema": {
+            "$vocabulary": {"https://json-schema.org/draft/2020-12/vocab/core": true, "https://example.test/vocab/custom": true},
+            "type": "integer",
+            "minimum": 10
+          },
+          "tests": [
+            {"description": "minimum still runs", "data": 5, "valid": false},
+            {"description": "unknown vocabulary has no effect at this position", "data": 10, "valid": true}
+          ]
+        },
+        {
+          "description": "registered-custom-meta-does-not-switch-rules",
+          "schema": {"$schema": "https://example.test/meta/custom-required", "type": "object", "required": ["visible"]},
+          "tests": [
+            {"description": "fixed validation vocabulary still runs", "data": {}, "valid": false},
+            {"description": "unknown required vocabulary does not stop compile", "data": {"visible": true}, "valid": true}
+          ]
+        },
+        {
+          "description": "metadata-does-not-change-coercion",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "count": {"type": "integer", "default": 10, "title": "Count", "description": "A count", "examples": [11], "readOnly": true, "writeOnly": true, "deprecated": true},
+              "note": {"type": "string", "default": {"$ref": "https://example.test/annotation-only"}, "examples": ["note"]}
+            }
+          },
+          "tests": [
+            {"description": "missing defaults stay missing", "data": {}, "valid": true},
+            {"description": "metadata does not change conversion", "data": {"count": "12", "note": "note"}, "valid": false, "normalized": {"count": 12, "note": "note"}, "parse_ok": true}
+          ]
+        },
+        {
+          "description": "content-annotations-leave-the-string-alone",
+          "schema": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "contentMediaType": "application/json",
+            "contentSchema": {"$ref": "https://example.test/content-only"}
+          },
+          "tests": [
+            {"description": "invalid base64 stays a string", "data": "not base64!", "valid": true},
+            {"description": "encoded JSON stays encoded", "data": "e30=", "valid": true},
+            {"description": "ordinary type assertion still applies", "data": [], "valid": false}
+          ]
+        }
+      ]
+    },
+    {
+      "path": "controls/draft7",
+      "draft": "7",
+      "groups": [
+        {
+          "description": "draft2020-label-keeps-draft7-ref-only",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "definitions": {"value": {"type": "integer"}},
+            "$ref": "#/definitions/value",
+            "minimum": 10
+          },
+          "tests": [
+            {"description": "ref ignores the sibling minimum", "data": 5, "valid": true},
+            {"description": "ref still checks its target", "data": "x", "valid": false}
+          ]
+        },
+        {
+          "description": "draft7-ignores-modern-array-keywords",
+          "schema": {"type": "array", "prefixItems": [{"type": "string"}], "contains": {"type": "integer"}, "minContains": 0, "maxContains": 1, "unevaluatedItems": false},
+          "tests": [
+            {"description": "modern prefix is ignored by check but used in coercion", "data": [true, 1, 2], "valid": true, "normalized": ["true", 1, 2]},
+            {"description": "draft7 still requires a contains match", "data": ["x"], "valid": false},
+            {"description": "draft7 permits unused items and multiple matches", "data": ["x", true, 1, 2], "valid": true}
+          ]
+        },
+        {
+          "description": "draft7-ignores-modern-object-keywords",
+          "schema": {"type": "object", "properties": {"trigger": true}, "dependentSchemas": {"trigger": {"required": ["value"]}}, "unevaluatedProperties": false},
+          "tests": [
+            {"description": "a dependent schema has no effect", "data": {"trigger": true}, "valid": true},
+            {"description": "an unevaluated property has no effect", "data": {"extra": true}, "valid": true}
+          ]
+        }
+      ]
+    },
+    {
+      "path": "controls/draft2020",
+      "draft": "2020-12",
+      "groups": [
+        {
+          "description": "draft2020-applies-modern-array-keywords",
+          "schema": {"type": "array", "prefixItems": [{"type": "string"}], "contains": {"type": "integer"}, "minContains": 0, "maxContains": 1, "unevaluatedItems": false},
+          "tests": [
+            {"description": "prefix and max both reject before coercion", "data": [true, 1, 2], "valid": false, "normalized": ["true", 1, 2]},
+            {"description": "zero contains matches are allowed", "data": ["x"], "valid": true},
+            {"description": "prefix and contains together cover both items", "data": ["x", 1], "valid": true},
+            {"description": "an unannotated item still fails", "data": ["x", true, 1], "valid": false},
+            {"description": "contains fails before an unevaluated report", "data": ["x", true, 1, 2], "valid": false}
+          ]
+        },
+        {
+          "description": "legacy-dependency-does-not-export-annotations",
+          "schema": {"properties": {"trigger": true}, "dependencies": {"trigger": {"properties": {"added": {"type": "integer"}}}}, "unevaluatedProperties": false},
+          "tests": [
+            {"description": "legacy assertion passes but added remains unevaluated", "data": {"trigger": true, "added": 1}, "valid": false},
+            {"description": "a legacy assertion can reject a property", "data": {"trigger": true, "added": "x"}, "valid": false},
+            {"description": "trigger alone is evaluated", "data": {"trigger": true}, "valid": true}
+          ]
+        },
+        {
+          "description": "dependent-schemas-export-annotations",
+          "schema": {"properties": {"trigger": true}, "dependentSchemas": {"trigger": {"properties": {"added": {"type": "integer"}}}}, "unevaluatedProperties": false},
+          "tests": [
+            {"description": "triggered schema evaluates added", "data": {"trigger": true, "added": 1}, "valid": true},
+            {"description": "missing trigger leaves added unevaluated", "data": {"added": 1}, "valid": false},
+            {"description": "triggered subschema can reject added", "data": {"trigger": true, "added": "x"}, "valid": false}
+          ]
+        },
+        {
+          "description": "dependent-schemas-isolate-local-unevaluated",
+          "schema": {
+            "properties": {"first": true, "outside": true},
+            "dependentSchemas": {
+              "first": {"properties": {"outside": true}},
+              "trigger": {"properties": {"first": true, "trigger": true}, "unevaluatedProperties": false}
+            },
+            "unevaluatedProperties": false
+          },
+          "tests": [
+            {"description": "nested check cannot use the parent evaluation", "data": {"trigger": true, "outside": 1}, "valid": false},
+            {"description": "nested check cannot use an earlier dependency's evaluation", "data": {"first": true, "trigger": true, "outside": 1}, "valid": false},
+            {"description": "nested successful evaluation reaches the parent", "data": {"trigger": true}, "valid": true},
+            {"description": "without the trigger the parent alone validates", "data": {"outside": 1}, "valid": true}
+          ]
+        },
+        {
+          "description": "conditional-branches-isolate-local-unevaluated",
+          "schema": {
+            "properties": {"outside": true},
+            "if": {"properties": {"flag": {"const": true}}, "required": ["flag"]},
+            "then": {"properties": {"flag": true, "yes": true}, "unevaluatedProperties": false},
+            "else": {"properties": {"flag": true, "no": true}, "unevaluatedProperties": false},
+            "unevaluatedProperties": false
+          },
+          "tests": [
+            {"description": "successful then annotations reach the parent", "data": {"flag": true, "yes": 1}, "valid": true},
+            {"description": "then cannot use its parent's evaluation of outside", "data": {"flag": true, "outside": 1}, "valid": false},
+            {"description": "successful else annotations reach the parent", "data": {"flag": false, "no": 1}, "valid": true},
+            {"description": "else cannot use its parent's evaluation of outside", "data": {"flag": false, "outside": 1}, "valid": false}
+          ]
+        },
+        {
+          "description": "unevaluated-properties-isolates-child-locations",
+          "schema": {"unevaluatedProperties": {"type": "object", "properties": {"b": true}, "required": ["b"]}},
+          "tests": [
+            {"description": "a child property cannot evaluate its parent's sibling", "data": {"a": {"b": 1}, "b": "uncovered"}, "valid": false},
+            {"description": "the verdict is independent of key order", "data": {"b": "uncovered", "a": {"b": 1}}, "valid": false},
+            {"description": "both sibling objects can pass", "data": {"a": {"b": 1}, "b": {"b": 2}}, "valid": true}
+          ]
+        },
+        {
+          "description": "unevaluated-items-isolates-child-locations",
+          "schema": {"unevaluatedItems": {"type": "array", "minItems": 1, "prefixItems": [true, true]}},
+          "tests": [
+            {"description": "inner index one cannot cover outer index one", "data": [[1, 2], "uncovered"], "valid": false},
+            {"description": "a second empty array is still checked", "data": [[1, 2], []], "valid": false},
+            {"description": "both array elements can pass", "data": [[1, 2], [3]], "valid": true}
+          ]
+        },
+        {
+          "description": "contains-isolates-child-locations",
+          "schema": {"contains": {"type": "array", "prefixItems": [true, true]}, "unevaluatedItems": false},
+          "tests": [
+            {"description": "only matching outer indices count", "data": [[1, 2], "uncovered"], "valid": false},
+            {"description": "no match reports contains itself", "data": ["uncovered"], "valid": false},
+            {"description": "both outer indices match", "data": [[1, 2], [3]], "valid": true}
+          ]
+        },
+        {
+          "description": "contains-bounds-isolate-child-locations",
+          "schema": {"contains": {"type": "array", "prefixItems": [true, true]}, "minContains": 0, "maxContains": 2, "unevaluatedItems": false},
+          "tests": [
+            {"description": "unmatched index remains uncovered", "data": [[1, 2], "uncovered"], "valid": false},
+            {"description": "two matches are allowed", "data": [[1, 2], [3]], "valid": true},
+            {"description": "three matches exceed max", "data": [[1, 2], [3], [4]], "valid": false}
+          ]
+        },
+        {
+          "description": "closed-object-requires-the-same-keys-it-declares",
+          "schema": {"properties": {"covered": true}, "required": ["different"], "additionalProperties": false, "unevaluatedProperties": true},
+          "tests": [
+            {"description": "same key count does not satisfy closed properties", "data": {"different": 1}, "valid": false},
+            {"description": "covered alone lacks the required key", "data": {"covered": 1}, "valid": false},
+            {"description": "both keys still include an undeclared property", "data": {"covered": 1, "different": 1}, "valid": false}
+          ]
+        }
+      ]
+    },
+    {"path": "json-schema-test-suite/tests/draft2020-12/optional/format-assertion.json", "draft": "2020-12", "formats": true}
+  ]
+}

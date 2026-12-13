@@ -27,6 +27,22 @@ pub enum Message {
     ToolResult(ToolResultMessage),
 }
 
+impl Message {
+    pub(crate) fn has_input_image(&self) -> bool {
+        match self {
+            Self::User(user) => user
+                .content
+                .iter()
+                .any(|content| matches!(content, InputContent::Image { .. })),
+            Self::ToolResult(result) => result
+                .content
+                .iter()
+                .any(|content| matches!(content, OutputContent::Image { .. })),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserMessage {
     pub content: Vec<InputContent>,
@@ -39,6 +55,7 @@ pub struct AssistantMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projection: Option<crate::types::transcript::ProjectionFacts>,
     pub content: Vec<AssistantContent>,
+    /// Response API family or exact custom API ID.
     pub api: crate::types::ApiKind,
     pub provider: String,
     pub model: String,
@@ -87,6 +104,58 @@ pub struct AssistantMessage {
 }
 
 impl AssistantMessage {
+    /// Replace the execution's private progress snapshot, reusing buffers for
+    /// successive deltas. Each delivered event still owns its full snapshot.
+    pub(crate) fn update_progress_from(&mut self, source: &Self) {
+        let Self {
+            projection,
+            content,
+            api,
+            provider,
+            model,
+            response_model,
+            wire,
+            response_id,
+            usage,
+            stop_reason,
+            raw_stop_reason,
+            error_message,
+            timestamp_ms,
+            diagnostics,
+            duration_ms,
+            provider_thinking_level,
+            deferred,
+        } = source;
+        if self.projection != *projection {
+            self.projection.clone_from(projection);
+        }
+        if self.api != *api {
+            self.api = api.clone();
+        }
+        self.provider.clone_from(provider);
+        self.model.clone_from(model);
+        self.response_model.clone_from(response_model);
+        self.wire = *wire;
+        self.response_id.clone_from(response_id);
+        self.usage.clone_from(usage);
+        self.stop_reason = *stop_reason;
+        self.raw_stop_reason.clone_from(raw_stop_reason);
+        self.error_message.clone_from(error_message);
+        self.timestamp_ms = *timestamp_ms;
+        self.diagnostics.clone_from(diagnostics);
+        self.duration_ms = *duration_ms;
+        self.provider_thinking_level
+            .clone_from(provider_thinking_level);
+        self.deferred.clone_from(deferred);
+
+        self.content.truncate(content.len());
+        for (stored, next) in self.content.iter_mut().zip(content) {
+            stored.update_progress_from(next);
+        }
+        self.content
+            .extend_from_slice(&content[self.content.len()..]);
+    }
+
     /// Codex's reported terminal `end_turn` signal for diagnostics.
     ///
     /// Preserves both boolean values. Returns `None` when absent.
@@ -235,9 +304,9 @@ pub enum AssistantContent {
     #[serde(rename = "text")]
     Text {
         text: String,
-        /// Opaque provider thought signature riding the text block
-        /// (task 20.40, Gemini thought signatures): replay echoes it on the
-        /// same wire part for same-provider/same-model history only.
+        /// Opaque replay metadata for a text block, such as a Gemini thought
+        /// signature or a Codex item ID and phase. Retain it with the block.
+        /// Native replay uses it only with the same wire, provider and model.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signature: Option<String>,
     },
@@ -253,6 +322,50 @@ pub enum AssistantContent {
     RedactedThinking { data: String },
     #[serde(rename = "tool_call")]
     ToolCall { tool_call: ToolCall },
+}
+
+impl AssistantContent {
+    fn update_progress_from(&mut self, source: &Self) {
+        match (self, source) {
+            (
+                Self::Text { text, signature },
+                Self::Text {
+                    text: next,
+                    signature: next_signature,
+                },
+            )
+            | (
+                Self::Thinking {
+                    thinking: text,
+                    signature,
+                },
+                Self::Thinking {
+                    thinking: next,
+                    signature: next_signature,
+                },
+            ) => {
+                text.clone_from(next);
+                signature.clone_from(next_signature);
+            }
+            (Self::ToolCall { tool_call }, Self::ToolCall { tool_call: next }) => {
+                let ToolCall {
+                    id,
+                    name,
+                    arguments,
+                    namespace,
+                    arguments_error,
+                    signature,
+                } = next;
+                tool_call.id.clone_from(id);
+                tool_call.name.clone_from(name);
+                tool_call.arguments.clone_from(arguments);
+                tool_call.namespace.clone_from(namespace);
+                tool_call.arguments_error.clone_from(arguments_error);
+                tool_call.signature.clone_from(signature);
+            }
+            (stored, next) => stored.clone_from(next),
+        }
+    }
 }
 
 #[non_exhaustive]
@@ -273,6 +386,10 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: String,
+    /// Provider namespace carried with the call for transcript replay. Local
+    /// registry lookup and authorization still bind the executable tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
     /// Final-parse outcome for textual tool arguments (AIR-048).
     ///
     /// `None` means `arguments` finalized as a complete JSON object (the
@@ -303,7 +420,7 @@ impl ToolCall {
     /// redacted-safe `arguments_error`, never a partial-prefix success.
     pub(crate) fn finalize_text_arguments(raw: String) -> (String, Option<String>) {
         const NOT_AN_OBJECT: &str = "final tool arguments were not a complete JSON object";
-        if raw.trim().is_empty() {
+        if crate::schema::ecma_number::js_trim(&raw).is_empty() {
             return ("{}".to_owned(), None);
         }
         if serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw).is_ok() {
@@ -428,17 +545,16 @@ pub fn repair_json(raw: &str) -> String {
 /// 1. Empty or whitespace input returns an empty object.
 /// 2. A complete document parses (after escape repair) and is
 ///    authoritative.
-/// 3. The raw text completes as a partial prefix (dangling quotes,
-///    brackets, keys and values are filled; truncated numbers and literals
-///    complete conservatively; junk after the first complete top-level
-///    value is ignored).
+/// 3. The trimmed raw text completes as a partial prefix. An unfinished
+///    string or container can contribute a value. Object members with no
+///    value and incomplete fractions are omitted.
 /// 4. The repaired text completes as a partial prefix.
 /// 5. Otherwise the result is a valid empty object.
 ///
 /// This is a display-only projection: it never fails and never serves as a
 /// final-parse authority; `finalize_tool_arguments` owns final results.
 pub fn parse_streaming_json(partial: &str) -> serde_json::Value {
-    if partial.trim().is_empty() {
+    if crate::schema::ecma_number::js_trim(partial).is_empty() {
         return serde_json::Value::Object(serde_json::Map::new());
     }
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(partial) {
@@ -450,6 +566,7 @@ pub fn parse_streaming_json(partial: &str) -> serde_json::Value {
     }
     complete_partial_json(partial)
         .or_else(|| complete_partial_json(&repaired))
+        .filter(|value| !value.is_null())
         .unwrap_or(serde_json::Value::Object(serde_json::Map::new()))
 }
 
@@ -466,20 +583,27 @@ enum JsonSlot {
     After,
 }
 
-/// Complete a JSON prefix by filling dangling structure, then parse it.
+/// Complete the visible prefix and parse it.
 /// Returns `None` when even the completed text is not valid JSON.
 fn complete_partial_json(partial: &str) -> Option<serde_json::Value> {
+    let partial = crate::schema::ecma_number::js_trim(partial);
+    if partial.starts_with(|ch: char| ch == '-' || ch.is_ascii_digit()) {
+        return serde_json::from_str(&fix_dangling_token(partial)?).ok();
+    }
     let mut completed = String::with_capacity(partial.len() + 8);
-    let mut stack: Vec<(char, JsonSlot)> = Vec::new();
+    // Last offset at which this member/element can be left out.
+    let mut stack: Vec<(char, JsonSlot, usize)> = Vec::new();
     let mut in_string = false;
     let mut escaped = false;
+    let mut string_start = 0;
+    let mut last_escape = None;
     let mut token = String::new();
     let mut top_level_done = false;
 
     /// A closed string is either a dangling key (colon expected next) or a
     /// completed value/member (comma or close expected next).
-    fn close_string_slot(stack: &mut [(char, JsonSlot)]) {
-        if let Some((_, slot)) = stack.last_mut() {
+    fn close_string_slot(stack: &mut [(char, JsonSlot, usize)]) {
+        if let Some((_, slot, _)) = stack.last_mut() {
             *slot = if *slot == JsonSlot::Key {
                 JsonSlot::Colon
             } else {
@@ -491,28 +615,30 @@ fn complete_partial_json(partial: &str) -> Option<serde_json::Value> {
     fn flush_token(
         out: &mut String,
         token: &mut String,
-        stack: &mut [(char, JsonSlot)],
-        completed: bool,
-    ) {
+        stack: &mut [(char, JsonSlot, usize)],
+        at_eof: bool,
+    ) -> bool {
         if token.is_empty() {
-            return;
+            return true;
         }
-        if completed {
-            // Only the dangling trailing token gets corrective treatment.
+        let valid = if at_eof {
             if let Some(fixed) = fix_dangling_token(token) {
                 out.push_str(&fixed);
-                if let Some((_, slot)) = stack.last_mut() {
-                    *slot = JsonSlot::After;
-                }
+                true
+            } else {
+                false
             }
-            token.clear();
-            return;
-        }
-        out.push_str(token);
+        } else if serde_json::from_str::<serde_json::Value>(token).is_ok() {
+            out.push_str(token);
+            true
+        } else {
+            false
+        };
         token.clear();
-        if let Some((_, slot)) = stack.last_mut() {
+        if valid && let Some((_, slot, _)) = stack.last_mut() {
             *slot = JsonSlot::After;
         }
+        valid
     }
 
     for ch in partial.chars() {
@@ -525,7 +651,15 @@ fn complete_partial_json(partial: &str) -> Option<serde_json::Value> {
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
+                last_escape = Some(completed.len() - 1);
             } else if ch == '"' {
+                if last_escape.is_some()
+                    && serde_json::from_str::<String>(&completed[string_start..]).is_err()
+                {
+                    completed.truncate(string_start);
+                    in_string = false;
+                    break;
+                }
                 in_string = false;
                 close_string_slot(&mut stack);
                 if stack.is_empty() {
@@ -534,33 +668,36 @@ fn complete_partial_json(partial: &str) -> Option<serde_json::Value> {
             }
             continue;
         }
+        if (matches!(ch, '"' | '{' | '[' | '}' | ']' | ',' | ':') || ch.is_whitespace())
+            && !flush_token(&mut completed, &mut token, &mut stack, false)
+        {
+            break;
+        }
         match ch {
             '"' => {
-                flush_token(&mut completed, &mut token, &mut stack, false);
+                string_start = completed.len();
+                last_escape = None;
                 completed.push(ch);
                 in_string = true;
             }
             '{' => {
-                flush_token(&mut completed, &mut token, &mut stack, false);
                 completed.push(ch);
-                if let Some((_, slot)) = stack.last_mut() {
+                if let Some((_, slot, _)) = stack.last_mut() {
                     *slot = JsonSlot::After;
                 }
-                stack.push(('{', JsonSlot::Key));
+                stack.push(('{', JsonSlot::Key, completed.len()));
             }
             '[' => {
-                flush_token(&mut completed, &mut token, &mut stack, false);
                 completed.push(ch);
-                if let Some((_, slot)) = stack.last_mut() {
+                if let Some((_, slot, _)) = stack.last_mut() {
                     *slot = JsonSlot::After;
                 }
-                stack.push(('[', JsonSlot::Value));
+                stack.push(('[', JsonSlot::Value, completed.len()));
             }
             '}' | ']' => {
-                flush_token(&mut completed, &mut token, &mut stack, false);
                 completed.push(ch);
                 if stack.pop().is_some() && !stack.is_empty() {
-                    if let Some((_, slot)) = stack.last_mut() {
+                    if let Some((_, slot, _)) = stack.last_mut() {
                         *slot = JsonSlot::After;
                     }
                 } else {
@@ -568,9 +705,10 @@ fn complete_partial_json(partial: &str) -> Option<serde_json::Value> {
                 }
             }
             ',' => {
-                flush_token(&mut completed, &mut token, &mut stack, false);
+                let member_start = completed.len();
                 completed.push(ch);
-                if let Some((container, slot)) = stack.last_mut() {
+                if let Some((container, slot, start)) = stack.last_mut() {
+                    *start = member_start;
                     *slot = if *container == '{' {
                         JsonSlot::Key
                     } else {
@@ -579,16 +717,14 @@ fn complete_partial_json(partial: &str) -> Option<serde_json::Value> {
                 }
             }
             ':' => {
-                flush_token(&mut completed, &mut token, &mut stack, false);
                 completed.push(ch);
-                if let Some((container, slot)) = stack.last_mut()
+                if let Some((container, slot, _)) = stack.last_mut()
                     && *container == '{'
                 {
                     *slot = JsonSlot::Value;
                 }
             }
             ch if ch.is_whitespace() => {
-                flush_token(&mut completed, &mut token, &mut stack, false);
                 completed.push(ch);
             }
             ch => token.push(ch),
@@ -597,36 +733,28 @@ fn complete_partial_json(partial: &str) -> Option<serde_json::Value> {
 
     flush_token(&mut completed, &mut token, &mut stack, true);
     if in_string {
-        if escaped {
-            // A dangling escape never contributes a character.
-            completed.pop();
-        }
         completed.push('"');
+        // partial-json discards an unfinished escape before attempting a
+        // repaired prefix. A complete repaired document still wins above.
+        if let Some(slash) = last_escape
+            && serde_json::from_str::<String>(&completed[string_start..]).is_err()
+        {
+            completed.truncate(slash);
+            completed.push('"');
+        }
         close_string_slot(&mut stack);
     }
-    while let Some((container, slot)) = stack.pop() {
-        match (container, slot) {
-            ('{', JsonSlot::Colon) => completed.push_str(":null}"),
-            ('{', JsonSlot::Value) => completed.push_str("null}"),
-            ('{', _) => {
-                if completed.ends_with(',') {
-                    completed.pop();
-                }
-                completed.push('}');
-            }
-            (_, _) => {
-                if completed.ends_with(',') {
-                    completed.pop();
-                }
-                completed.push(']');
-            }
+    while let Some((container, slot, member_start)) = stack.pop() {
+        if slot != JsonSlot::After {
+            completed.truncate(member_start);
         }
+        completed.push(if container == '{' { '}' } else { ']' });
     }
     serde_json::from_str(&completed).ok()
 }
 
 /// Fix a dangling trailing bare token: a valid JSON number passes through
-/// (after dropping a truncated fraction/exponent), a prefix of a JSON
+/// (with an unfinished exponent omitted), a prefix of a JSON
 /// literal completes to the literal, anything else is dropped.
 fn fix_dangling_token(token: &str) -> Option<String> {
     for literal in ["true", "false", "null"] {
@@ -634,18 +762,14 @@ fn fix_dangling_token(token: &str) -> Option<String> {
             return Some(literal.to_owned());
         }
     }
-    let mut candidate = token.to_owned();
-    loop {
-        if serde_json::from_str::<serde_json::Number>(&candidate).is_ok() {
-            return Some(candidate);
-        }
-        match candidate.chars().next_back() {
-            Some('e' | 'E' | '+' | '-' | '.') => {
-                candidate.pop();
-            }
-            _ => return None,
-        }
+    if serde_json::from_str::<serde_json::Number>(token).is_ok() {
+        return Some(token.to_owned());
     }
+    let exponent = token.rfind('e')?;
+    let (mantissa, tail) = token.split_at(exponent);
+    (matches!(tail.as_bytes(), [b'e'] | [b'e', b'+' | b'-'])
+        && serde_json::from_str::<serde_json::Number>(mantissa).is_ok())
+    .then(|| mantissa.to_owned())
 }
 
 /// Build a portable string-enum JSON Schema for tool parameters (pinned
@@ -694,75 +818,73 @@ pub fn string_enum(
 // ---------------------------------------------------------------------------
 // Public context-overflow and recoverable-Length predicates.
 
-/// Provider error message patterns merged into one case-insensitive
-/// alternation.
-fn context_overflow_pattern() -> &'static regex::Regex {
-    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    PATTERN.get_or_init(|| {
-        regex::RegexBuilder::new(
-            &[
-                r"prompt (?:is )?too long",               // Anthropic, z.ai
-                r"prompt exceeds max length",             // z.ai CN endpoint
-                r"request_too_large",                     // Anthropic HTTP 413
-                r"input is too long for requested model", // Amazon Bedrock
-                r"exceeds the context window",            // OpenAI
-                r"exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))", // LiteLLM proxies
-                r"context window exceeded", // LiteLLM pre-call check
-                r"input token count.*exceeds the maximum", // Google (Gemini)
-                r"maximum prompt length is \d+", // xAI (Grok)
-                r"reduce the length of the messages", // Groq
-                r"maximum context length is \d+ tokens", // OpenRouter
-                r"exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?", // OpenRouter/Poolside
-                r"input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)", // Together AI
-                r"exceeds the limit of \d+",           // GitHub Copilot
-                r"exceeds the available context size", // llama.cpp
-                r"greater than the context length",    // LM Studio
-                r"context window exceeds limit",       // MiniMax
-                r"exceeded model token limit",         // Kimi For Coding
-                r"too large for model with \d+ maximum context length", // Mistral
-                r"prompt has [\d,]+ tokens?, but the configured context size is [\d,]+ tokens?", // DS4
-                r"model_context_window_exceeded", // z.ai finish reason
-                r"prompt too long; exceeded (?:max )?context length", // Ollama
-                r"range of input length should be", // DashScope/Qwen
-                r"context[_ ]length[_ ]exceeded", // generic fallback
-                r"too many tokens",               // generic fallback
-                r"token limit exceeded",          // generic fallback
-                // Match JavaScript's ASCII word class and whitespace at the 413 boundary.
-                r"^(?:(?-u:[\w -]+) API error \(413\):|413(?:[\s:\u{FEFF}--\u{0085}]|$))",
-            ]
-            .join("|"),
-        )
-        .case_insensitive(true)
-        .build()
-        .expect("pinned overflow pattern set")
+/// The case-insensitive provider patterns used by [is_context_overflow], in
+/// diagnostic evaluation order. This slice excludes the rate-limit vetoes and
+/// the Cerebras-specific bodyless fallback. Use [regex::Regex::is_match] to
+/// inspect an individual pattern.
+pub fn get_overflow_patterns() -> &'static [regex::Regex] {
+    static PATTERNS: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        [
+            r"prompt (?:is )?too long",               // Anthropic, z.ai
+            r"prompt exceeds max length",             // z.ai CN endpoint
+            r"\brequest_too_large\b",                 // Anthropic request size
+            r"input is too long for requested model", // Bedrock
+            r"exceeds the context window",            // OpenAI
+            r"exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))", // LiteLLM proxies
+            r"context window exceeded", // LiteLLM pre-call check
+            r"input token count(?u:[^\r\n\u{2028}\u{2029}])*exceeds the maximum", // Gemini
+            r"maximum prompt length is \d+", // xAI
+            r"reduce the length of the messages", // Groq
+            r"maximum context length is \d+ tokens", // OpenRouter
+            r"exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?", // OpenRouter/Poolside
+            r"input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)", // Together AI
+            r"exceeds the limit of \d+",           // GitHub Copilot
+            r"exceeds the available context size", // llama.cpp
+            r"greater than the context length",    // LM Studio
+            r"context window exceeds limit",       // MiniMax
+            r"exceeded model token limit",         // Kimi For Coding
+            r"too large for model with \d+ maximum context length", // Mistral
+            r"prompt has [\d,]+ tokens?, but the configured context size is [\d,]+ tokens?", // DS4
+            r"model_context_window_exceeded",      // z.ai finish reason
+            r"prompt too long; exceeded (?:max )?context length", // Ollama
+            r"range of input length should be",    // DashScope/Qwen
+            r"context[_ ]length[_ ]exceeded",
+            r"too many tokens",
+            r"token limit exceeded",
+            r"^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))",
+        ]
+        .into_iter()
+        .map(compile_overflow_pattern)
+        .collect()
     })
 }
 
-/// Pinned non-overflow patterns (throttling/rate limiting) that exclude an
-/// error message from overflow detection even when it also matches an
-/// overflow pattern.
+fn compile_overflow_pattern(pattern: &str) -> regex::Regex {
+    // Pi's non-Unicode JavaScript regexes use ASCII words, digits and case
+    // folding. Its whitespace class includes BOM and excludes NEL.
+    let pattern = pattern.replace(r"\s", r"(?u:[\s\u{FEFF}--\u{0085}])");
+    regex::RegexBuilder::new(&pattern)
+        .unicode(false)
+        .case_insensitive(true)
+        .build()
+        .expect("pinned overflow pattern")
+}
+
+/// Rate-limit and service diagnostics veto an otherwise positive pattern.
 fn non_context_overflow_pattern() -> &'static regex::Regex {
     static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     PATTERN.get_or_init(|| {
-        regex::RegexBuilder::new(
+        compile_overflow_pattern(
             r"^(Throttling error|Service unavailable):|rate limit|too many requests",
         )
-        .case_insensitive(true)
-        .build()
-        .expect("pinned non-overflow pattern set")
     })
 }
 
-/// Pinned Cerebras bodyless 400/413 overflow shape, applied only when the
-/// message was produced by the `cerebras` provider.
 fn cerebras_bodyless_overflow_pattern() -> &'static regex::Regex {
     static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    PATTERN.get_or_init(|| {
-        regex::RegexBuilder::new(r"^4(?:00|13)\s*(?:status code)?\s*\(no body\)")
-            .case_insensitive(true)
-            .build()
-            .expect("pinned cerebras bodyless pattern")
-    })
+    PATTERN
+        .get_or_init(|| compile_overflow_pattern(r"^4(?:00|13)\s*(?:status code)?\s*\(no body\)"))
 }
 
 /// Check whether an assistant message represents a context overflow error
@@ -814,10 +936,16 @@ pub fn is_context_overflow(message: &AssistantMessage, context_window: Option<u6
 }
 
 pub(crate) fn is_context_overflow_error(provider: &str, error_message: &str) -> bool {
-    !non_context_overflow_pattern().is_match(error_message)
-        && (context_overflow_pattern().is_match(error_message)
+    !is_context_overflow_veto(error_message)
+        && (get_overflow_patterns()
+            .iter()
+            .any(|pattern| pattern.is_match(error_message))
             || (provider == "cerebras"
                 && cerebras_bodyless_overflow_pattern().is_match(error_message)))
+}
+
+pub(crate) fn is_context_overflow_veto(error_message: &str) -> bool {
+    non_context_overflow_pattern().is_match(error_message)
 }
 
 /// Check whether a length stop ended below the caller's or model's intended
@@ -854,10 +982,44 @@ pub struct ToolDef {
 
 #[cfg(test)]
 mod tool_argument_tests {
-    use super::ToolCall;
+    use super::{AssistantContent, ToolCall};
 
     fn json_object(text: &str) -> serde_json::Map<String, serde_json::Value> {
         serde_json::from_str(text).expect("finalized arguments parse as a JSON object")
+    }
+
+    #[test]
+    fn tool_progress_reuses_the_argument_buffer_and_replaces_all_fields() {
+        let mut stored = AssistantContent::ToolCall {
+            tool_call: ToolCall {
+                id: "previous".into(),
+                name: "replace".into(),
+                arguments: "x".repeat(128),
+                namespace: None,
+                arguments_error: Some("previous parse failure".into()),
+                signature: None,
+            },
+        };
+        let buffer = match &stored {
+            AssistantContent::ToolCall { tool_call } => tool_call.arguments.as_ptr(),
+            _ => unreachable!(),
+        };
+        let next = AssistantContent::ToolCall {
+            tool_call: ToolCall {
+                id: "next".into(),
+                name: "write".into(),
+                arguments: "different prefix".into(),
+                namespace: Some("local".into()),
+                arguments_error: None,
+                signature: Some("opaque".into()),
+            },
+        };
+        stored.update_progress_from(&next);
+        assert_eq!(stored, next);
+        let AssistantContent::ToolCall { tool_call } = &stored else {
+            unreachable!()
+        };
+        assert_eq!(tool_call.arguments.as_ptr(), buffer);
     }
 
     #[test]
@@ -937,6 +1099,7 @@ mod tool_argument_tests {
             id: "t1".into(),
             name: "read".into(),
             arguments: r#"{"path": "trunc"#.into(),
+            namespace: None,
             arguments_error: Some("final tool arguments were not a complete JSON object".into()),
             signature: None,
         };
@@ -952,6 +1115,7 @@ mod tool_argument_tests {
             id: "t2".into(),
             name: "read".into(),
             arguments: "{}".into(),
+            namespace: None,
             arguments_error: None,
             signature: None,
         };

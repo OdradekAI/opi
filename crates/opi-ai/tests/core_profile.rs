@@ -1,5 +1,9 @@
 //! Backend-neutral SDK behavior, also executed from the actual minimum package.
 use futures_util::StreamExt;
+use opi_ai::api::github_copilot_headers::{
+    CopilotInitiator, build_copilot_dynamic_headers, has_copilot_vision_input,
+    infer_copilot_initiator,
+};
 use opi_ai::auth::{
     AuthProvenanceSource, AuthScheme, LoginPresenter, OAuthCredential, OAuthProvider,
     StaticAuthResolver,
@@ -47,6 +51,31 @@ fn request(messages: Vec<Message>) -> Request {
         callbacks: Default::default(),
         telemetry_context: None,
     }
+}
+
+#[test]
+fn copilot_header_helpers_work_without_a_transport() {
+    use opi_ai::message::UserMessage;
+    use opi_ai::transcript::SystemMessage;
+
+    let history = [
+        Message::User(UserMessage {
+            content: Vec::new(),
+            timestamp_ms: 0,
+        }),
+        Message::System(SystemMessage::default()),
+    ];
+    assert_eq!(infer_copilot_initiator(&[]), CopilotInitiator::User);
+    assert_eq!(infer_copilot_initiator(&history), CopilotInitiator::Agent);
+    assert!(!has_copilot_vision_input(&history));
+    assert_eq!(
+        build_copilot_dynamic_headers(&history, true),
+        [
+            ("X-Initiator".into(), "agent".into()),
+            ("Openai-Intent".into(), "conversation-edits".into()),
+            ("Copilot-Vision-Request".into(), "true".into()),
+        ],
+    );
 }
 
 #[tokio::test]
@@ -185,6 +214,7 @@ impl OAuthProvider for Flow {
                 client_id: None,
                 enterprise_domain: None,
                 available_model_ids: None,
+                available_classifier_model_ids: None,
                 scopes: None,
             })
         })

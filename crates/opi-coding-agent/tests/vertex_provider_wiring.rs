@@ -575,7 +575,7 @@ mod adc_wiring {
                         .flat_map(|owner| cases.iter().map(move |case| (owner, case))),
                 )
             {
-                let scope = if express {
+                let scope = if express || *prefix == "sdk-proxy" {
                     String::new()
                 } else {
                     format!("/projects/{PROJECT}/locations/{LOCATION}")

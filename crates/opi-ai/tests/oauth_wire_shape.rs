@@ -48,7 +48,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// The Anthropic OAuth beta tags. Pinned as a literal here (not re-exported
 /// from the provider, which keeps them in a private module constant) so a
 /// future rotation in `anthropic.rs` is caught at this assertion. The value is
-/// pinned to the reviewed pi 0.80.6 profile.
+/// pinned to the Pi 1.6.1 subscription profile without additional features.
 const ANTHROPIC_OAUTH_BETA: &str = "claude-code-20250219,oauth-2025-04-20";
 
 fn sample_request(model: &str) -> Request {
@@ -189,6 +189,9 @@ async fn anthropic_oauth_emits_bearer_plus_exact_beta_header() {
         Some(ANTHROPIC_OAUTH_BETA),
         "Anthropic OAuth must send the required beta header"
     );
+    assert_eq!(req.headers["user-agent"], "claude-cli/2.1.322");
+    let body: serde_json::Value = req.body_json().unwrap();
+    assert!(body.get("betas").is_none());
     // API-key header must NOT appear on the OAuth/Bearer path.
     assert!(
         req.headers.get("x-api-key").is_none(),

@@ -1,0 +1,125 @@
+{
+  "model": {"contextWindow": 128000, "maxTokens": 16000},
+  "samplingModels": {
+    "absent": {},
+    "empty": {"samplingParams": {}},
+    "layers": {
+      "reasoning": true,
+      "thinkingLevelMap": {"off": null, "low": null, "xhigh": "xhigh"},
+      "samplingParams": {"temperature": 0.9, "top_p": 0.65, "top_k": 30, "model_only": true, "replace": {"base": true}},
+      "samplingParamsByThinkingLevel": {
+        "off": {"top_k": 2}, "minimal": {"top_k": 4}, "low": {"top_k": 5},
+        "medium": {"temperature": 0.4, "top_k": 11, "level_only": "medium"}, "xhigh": {"top_k": 20}
+      }
+    },
+    "nonReasoning": {
+      "reasoning": false,
+      "samplingParams": {"base": 1},
+      "samplingParamsByThinkingLevel": {"off": {"top_k": 2}, "high": {"top_k": 5}}
+    }
+  },
+  "sampling": [
+    {"id": "absent", "model": "absent", "level": "off"},
+    {"id": "empty-model", "model": "empty", "level": "off"},
+    {"id": "empty-call", "model": "absent", "level": "off", "request": {}},
+    {"id": "three-layers", "model": "layers", "level": "medium", "request": {"top_k": 0, "top_p": null, "replace": {"call": true}}},
+    {"id": "nearest-higher", "model": "layers", "level": "low"},
+    {"id": "nearest-lower", "model": "layers", "level": "max"},
+    {"id": "implicit-off", "model": "layers", "level": "off"},
+    {"id": "non-reasoning", "model": "nonReasoning", "level": "high"}
+  ],
+  "clamps": [
+    {"id": "unknown", "window": 0, "chars": 14, "asked": 20000},
+    {"id": "unknown-zero", "window": 0, "chars": 14, "asked": 0},
+    {"id": "known-zero", "window": 8000, "chars": 14, "asked": 0},
+    {"id": "fits", "window": 8000, "chars": 14, "asked": 1000},
+    {"id": "small-window", "window": 8000, "chars": 3500, "asked": 16000},
+    {"id": "no-room", "window": 4096, "chars": 14, "asked": 16000},
+    {"id": "ratio", "window": 200000, "chars": 245007, "asked": 160000},
+    {"id": "fallback", "window": 74000, "chars": 126000, "asked": 160000}
+  ],
+  "budgets": [
+    {"id": "minimal", "level": "minimal", "base": 900, "max": 16000, "ceiling": 999},
+    {"id": "low", "level": "low", "base": 2000, "max": 16000, "ceiling": 2800},
+    {"id": "medium", "level": "medium", "base": 400, "max": 16000, "ceiling": 8193},
+    {"id": "high", "level": "high", "max": 8000, "ceiling": 8000},
+    {"id": "xhigh", "level": "xhigh", "base": 12000, "max": 24000, "ceiling": 14000},
+    {"id": "max-override", "level": "max", "base": 2000, "max": 16000, "ceiling": 3000, "custom": {"high": 5555}},
+    {"id": "zero-override", "level": "low", "base": 2048, "max": 4096, "ceiling": 1800, "custom": {"low": 0}},
+    {"id": "exact-cap", "level": "low", "base": 0, "max": 2048, "ceiling": 2048},
+    {"id": "cap-just-above-budget", "level": "low", "base": 3000, "max": 2049, "ceiling": 2049}
+  ],
+  "hashes": ["", "opi-agent", "\u0000\r\n", "你好，世界", "α😀中文", "é", "é", "openai-responses/call_123|fc_456"],
+  "headerEntries": [
+    {"id": "empty", "pairs": []},
+    {"id": "case-order", "pairs": [["Z-TEST", " \t value\t "], ["X-Joined", "one"], ["x-joined", "two"], ["x-latin", "café"], ["set-cookie", "a=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT"], ["set-cookie", "b=2"]]},
+    {"id": "empty-values", "pairs": [["x-empty", ""], ["X-A", ""], ["x-a", "1"], ["x-a", ""]]}
+  ],
+  "headerMerges": [
+    {"id": "absent", "sources": [null, []]},
+    {"id": "replacement-removal", "sources": [[ ["X-A", "one"], ["X-B", "keep"], ["X-C", "remove"] ], null, [["x-a", "two"], ["x-c", null], ["X-Z", ""]]]},
+    {"id": "erase-all", "sources": [[["X-A", "one"]], [["x-a", null], ["x-unknown", null]]]},
+    {"id": "restore", "sources": [[["x-a", "one"]], [["X-A", null]], [["X-A", "resurrected"]]]}
+  ],
+  "enums": [
+    {"id": "plain", "values": ["sum", "subtract"], "description": "Operation", "default": "sum"},
+    {"id": "absent", "values": ["α", "😀"]},
+    {"id": "empty-keywords", "values": ["", "same", "same"], "description": "", "default": ""},
+    {"id": "empty-values", "values": []}
+  ],
+  "uuid": [
+    {"mode": "ordinary", "ms": 1700000000000}, {"mode": "ordinary", "ms": 1700000000000},
+    {"mode": "follower", "ms": 281474976710655}, {"mode": "ordinary", "ms": 1699999999999},
+    {"mode": "follower", "ms": 0}, {"mode": "follower", "ms": 281474976710656},
+    {"mode": "ordinary", "ms": 281474976710656}, {"mode": "ordinary", "ms": 1700000000001}
+  ],
+  "requests": [
+    {"id": "chat-default", "route": "chat"},
+    {"id": "chat-request-overrides", "route": "chat", "apiKey": "synthetic-override", "maxTokens": 80, "initialMaxTokens": 444, "temperature": 0, "initialTemperature": 0.8, "transform": true, "headers": true, "payloadReplace": true, "customFetch": true, "tool": true},
+    {"id": "chat-sampling-stack", "route": "chat", "samplingModel": "layers", "level": "low", "temperature": 0.8, "requestSampling": {"top_k": 0, "top_p": null, "replace": {"call": true}}},
+    {"id": "chat-sampling-off-unsupported", "route": "chat", "samplingModel": "layers"},
+    {"id": "chat-sampling-empty", "route": "chat", "samplingModel": "empty", "requestSampling": {}},
+    {"id": "responses-sampling-stack", "route": "responses", "samplingModel": "layers", "level": "low", "temperature": 0.8, "requestSampling": {"top_k": 0, "top_p": null, "replace": {"call": true}}},
+    {"id": "responses-sampling-off-unsupported", "route": "responses", "samplingModel": "layers"},
+    {"id": "responses-default", "route": "responses"},
+    {"id": "chat-small-context", "route": "chat", "clamp": "small-window"},
+    {"id": "chat-ratio-context", "route": "chat", "clamp": "ratio"},
+    {"id": "chat-fallback-context", "route": "chat", "clamp": "fallback"},
+    {"id": "chat-context-full", "route": "chat", "clamp": "no-room"},
+    {"id": "chat-unknown-window-zero", "route": "chat", "clamp": "unknown-zero"},
+    {"id": "chat-known-window-zero", "route": "chat", "clamp": "known-zero"},
+    {"id": "chat-token-thinking-default", "route": "chat", "level": "xhigh", "budgetField": true},
+    {"id": "chat-token-thinking-capped", "route": "chat", "level": "low", "maxTokens": 1800, "budget": 4000, "budgetField": true},
+    {"id": "chat-token-thinking-no-room", "route": "chat", "level": "low", "maxTokens": 1024, "budgetField": true},
+    {"id": "chat-token-thinking-zero-cap", "route": "chat", "level": "low", "maxTokens": 0, "budgetField": true},
+    {"id": "chat-token-thinking-zero-cap-override", "route": "chat", "level": "low", "maxTokens": 0, "budget": 4000, "budgetField": true},
+    {"id": "chat-native-high-budget-fallback", "route": "chat", "level": "xhigh", "maxTokens": 4096, "nativeBudgets": {"high": 1234}, "budgetField": true},
+    {"id": "chat-native-extended-budget-override", "route": "chat", "level": "xhigh", "maxTokens": 4096, "nativeBudgets": {"high": 1234, "xhigh": 1777}, "budgetField": true},
+    {"id": "anthropic-default", "route": "anthropic"},
+    {"id": "anthropic-budget-expanded", "route": "anthropic", "maxTokens": 4096, "level": "low"},
+    {"id": "anthropic-budget-model-cap", "route": "anthropic", "modelMax": 4096, "level": "low", "budget": 6000},
+    {"id": "anthropic-budget-context", "route": "anthropic", "window": 6000, "maxTokens": 4096, "level": "low"},
+    {"id": "anthropic-budget-no-answer-room", "route": "anthropic", "window": 4500, "maxTokens": 4096, "level": "low"},
+    {"id": "anthropic-budget-zero", "route": "anthropic", "maxTokens": 3000, "level": "low", "budget": 0},
+    {"id": "anthropic-budget-unsupported-level", "route": "anthropic", "samplingModel": "layers", "maxTokens": 3000, "level": "low"},
+    {"id": "anthropic-metadata", "route": "anthropic", "metadata": {"user_id": "fixture-user", "ignored": 3}},
+    {"id": "anthropic-metadata-wrong-type", "route": "anthropic", "metadata": {"user_id": 123}},
+    {"id": "chat-headers-case", "route": "chat", "headers": true},
+    {"id": "chat-http-rejected", "route": "chat", "reply": "bad-request"},
+    {"id": "chat-retry-default", "route": "chat", "reply": "retry"},
+    {"id": "chat-retry-once", "route": "chat", "reply": "retry", "maxRetries": 1, "payloadReplace": true},
+    {"id": "chat-retry-disabled", "route": "chat", "reply": "retry", "maxRetries": 0},
+    {"id": "chat-retry-delay-capped", "route": "chat", "reply": "long-retry", "maxRetries": 1, "maxRetryDelayMs": 5},
+    {"id": "chat-retry-delay-unlimited", "route": "chat", "reply": "long-retry", "maxRetries": 1, "maxRetryDelayMs": 0},
+    {"id": "chat-payload-error", "route": "chat", "fail": "payload"},
+    {"id": "chat-transform-error", "route": "chat", "transform": true, "fail": "headers"},
+    {"id": "chat-response-error", "route": "chat", "fail": "response"},
+    {"id": "chat-retry-response-error", "route": "chat", "reply": "retry", "maxRetries": 1, "fail": "response"},
+    {"id": "chat-raw-error", "route": "chat", "fail": "raw"},
+    {"id": "chat-pre-aborted", "route": "chat", "fail": "abort"},
+    {"id": "chat-timeout-before-headers", "route": "chat", "reply": "delay", "timeoutMs": 150, "initialTimeoutMs": 1500, "maxRetries": 0},
+    {"id": "chat-missing-auth", "route": "chat", "fail": "auth"},
+    {"id": "chat-invalid-header", "route": "chat", "fail": "invalid-header"},
+    {"id": "chat-protected-header", "route": "chat", "fail": "protected-header"}
+  ]
+}

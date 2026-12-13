@@ -1,0 +1,15 @@
+{
+  "integers": [7, "7", 7.5],
+  "emails": ["pi@example.org", "pi@"],
+  "span": {
+    "id": "span-1",
+    "traceId": "trace-1",
+    "name": "first-call",
+    "startedMs": 10,
+    "endedMs": 11.25,
+    "attributes": {"entry": "release"},
+    "events": [{"name": "ready", "timeMs": 0.5, "attributes": {}}],
+    "links": [],
+    "status": {"status": "ok"}
+  }
+}

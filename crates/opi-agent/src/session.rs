@@ -126,18 +126,6 @@ impl SessionHeader {
             crate::evidence::RuntimeInputBinding::direct(digest, source),
         )
     }
-
-    /// Backward-compatible spelling for callers that already supply an exact
-    /// runtime-input binding.
-    pub fn new_with_runtime_input_binding(
-        id: String,
-        timestamp: String,
-        cwd: String,
-        parent_session: Option<String>,
-        runtime_input_binding: crate::evidence::RuntimeInputBinding,
-    ) -> Self {
-        Self::new(id, timestamp, cwd, parent_session, runtime_input_binding)
-    }
 }
 
 /// A message tree entry (S9.3 `message` type).
@@ -461,6 +449,23 @@ pub struct SessionWriter {
     format_version: u32,
 }
 
+/// A group of JSONL writes sharing one durability boundary. Each successful
+/// append writes a whole encoded entry. The enclosing batch synchronizes it.
+pub struct SessionBatch<'a> {
+    file: &'a mut std::fs::File,
+    encoded: Vec<u8>,
+}
+
+impl SessionBatch<'_> {
+    /// Write one required entry. The caller's checkpoint covers partial I/O.
+    pub fn append(&mut self, entry: &SessionEntry) -> std::io::Result<()> {
+        self.encoded.clear();
+        serde_json::to_writer(&mut self.encoded, &SessionEntryEnvelope::required(entry)?)?;
+        self.encoded.push(b'\n');
+        self.file.write_all(&self.encoded)
+    }
+}
+
 impl SessionWriter {
     /// Create a new session file with the given header.
     pub fn create(path: &Path, header: SessionHeader) -> std::io::Result<Self> {
@@ -486,13 +491,22 @@ impl SessionWriter {
     /// crashed write), the incomplete tail is truncated so subsequent appends
     /// land on a clean line boundary.
     pub fn open(path: &Path) -> std::io::Result<Self> {
-        use std::io::{Read, Seek, SeekFrom};
+        use std::io::{BufRead, BufReader, Seek, SeekFrom};
 
-        let header_content = std::fs::read_to_string(path)?;
-        let header_line = header_content.lines().next().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "empty session file")
-        })?;
-        let header: SessionHeader = serde_json::from_str(header_line).map_err(|error| {
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)?;
+        let mut reader = BufReader::new(&mut file);
+        let mut line = Vec::new();
+        let header_len = reader.read_until(b'\n', &mut line)?;
+        if header_len == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "empty session file",
+            ));
+        }
+        let header: SessionHeader = serde_json::from_slice(&line).map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("invalid session header: {error}"),
@@ -504,46 +518,29 @@ impl SessionWriter {
                 "legacy session is read-only; fork or export it without rewriting",
             ));
         }
-
-        // Open read+write (not append) so set_len works on Windows.
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)?;
-
-        // Check whether the file ends with a newline. If not, truncate the
-        // incomplete trailing line so the first appended entry lands cleanly.
-        let len = file.seek(SeekFrom::End(0))?;
-        if len > 0 {
-            let mut last = [0u8; 1];
-            file.seek(SeekFrom::End(-1))?;
-            file.read_exact(&mut last)?;
-            if last[0] != b'\n' {
-                // Scan backwards for the last newline to find the truncation point.
-                let mut pos = len;
-                let mut buf = [0u8; 1];
-                let mut found_newline = false;
-                loop {
-                    if pos == 0 {
-                        // No newline found — truncate the whole file to empty.
-                        break;
-                    }
-                    pos -= 1;
-                    file.seek(SeekFrom::Start(pos))?;
-                    file.read_exact(&mut buf)?;
-                    if buf[0] == b'\n' {
-                        found_newline = true;
-                        break;
-                    }
-                }
-                // When a newline was found, keep it (truncate to pos+1) so the
-                // next append starts on a fresh line. Without this the prior
-                // complete entry and the new entry would be concatenated on one
-                // line, corrupting the JSONL.
-                file.set_len(if found_newline { pos + 1 } else { pos })?;
-            }
-            file.seek(SeekFrom::End(0))?;
+        if !line.ends_with(b"\n") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "incomplete session header",
+            ));
         }
+        let mut committed = header_len as u64;
+        loop {
+            line.clear();
+            let count = reader.read_until(b'\n', &mut line)?;
+            if count == 0 {
+                break;
+            }
+            if !line.ends_with(b"\n") {
+                // A crash can split a UTF-8 code point in the uncommitted row.
+                reader.get_mut().set_len(committed)?;
+                break;
+            }
+            std::str::from_utf8(&line)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            committed += count as u64;
+        }
+        file.seek(SeekFrom::End(0))?;
 
         Ok(Self {
             file,
@@ -553,10 +550,26 @@ impl SessionWriter {
 
     /// Append a session entry as a new JSONL line.
     pub fn append(&mut self, entry: &SessionEntry) -> std::io::Result<()> {
+        self.append_batch(|batch| batch.append(entry))
+    }
+
+    /// Synchronize the entries written by `write` together. A successful
+    /// return makes all entries durable. On failure the file may contain a
+    /// partial batch. Transactional callers must restore their checkpoint.
+    pub fn append_batch(
+        &mut self,
+        write: impl FnOnce(&mut SessionBatch<'_>) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         debug_assert_eq!(self.format_version, FORMAT_VERSION);
-        let json = serde_json::to_string(&SessionEntryEnvelope::required(entry)?)?;
-        writeln!(self.file, "{json}")?;
-        self.file.sync_all()
+        let mut batch = SessionBatch {
+            file: &mut self.file,
+            encoded: Vec::new(),
+        };
+        write(&mut batch)?;
+        if !batch.encoded.is_empty() {
+            batch.file.sync_all()?;
+        }
+        Ok(())
     }
 
     /// Record the current durable append boundary for a multi-entry write.
@@ -590,33 +603,33 @@ impl SessionReader {
     pub fn read_with_recovery(
         path: &Path,
     ) -> std::io::Result<(SessionHeader, Vec<SessionEntry>, CrashRecovery)> {
-        let content = std::fs::read_to_string(path)?;
-
-        if content.is_empty() {
+        let bytes = std::fs::read(path)?;
+        if bytes.is_empty() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "empty session file",
             ));
         }
-
-        let last_line_incomplete = !content.ends_with('\n') && !content.ends_with('\r');
-
-        // Single-pass: collect lines, then parse.
-        let all_lines: Vec<&str> = content.lines().collect();
-        if all_lines.is_empty() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "empty session file",
-            ));
-        }
-
+        let last_line_incomplete = !bytes.ends_with(b"\n") && !bytes.ends_with(b"\r");
+        let committed = if last_line_incomplete {
+            bytes
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(bytes.as_slice(), |end| &bytes[..=end])
+        } else {
+            &bytes
+        };
+        let content = std::str::from_utf8(committed)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let mut lines = content.lines();
         // First line is the header.
-        let header: SessionHeader = serde_json::from_str(all_lines[0]).map_err(|e| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("invalid session header: {e}"),
-            )
-        })?;
+        let header: SessionHeader = serde_json::from_str(lines.next().unwrap_or_default())
+            .map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("invalid session header: {e}"),
+                )
+            })?;
 
         // Validate header type and version.
         if header.type_ != "session" {
@@ -647,18 +660,12 @@ impl SessionReader {
             ));
         }
 
-        let data_lines = &all_lines[1..];
-        let total = data_lines.len();
         let mut entries = Vec::new();
         let mut corrupt_count = 0;
         let mut unknown_count = 0;
 
-        for (i, line) in data_lines.iter().enumerate() {
+        for line in lines {
             if line.trim().is_empty() {
-                continue;
-            }
-            // Skip the last line if the file ended without a newline (truncated write).
-            if last_line_incomplete && i == total - 1 {
                 continue;
             }
             if header.version == LEGACY_FORMAT_VERSION {
@@ -699,7 +706,12 @@ impl SessionReader {
                     ),
                 ));
             }
-            match serde_json::from_value::<SessionEntry>(envelope.entry.clone()) {
+            let unknown = envelope
+                .entry
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|tag| !KNOWN_ENTRY_TYPES.contains(&tag));
+            match serde_json::from_value::<SessionEntry>(envelope.entry) {
                 Ok(entry) => {
                     if envelope.classification == SessionEntryClassification::IgnorableObservation {
                         return Err(std::io::Error::new(
@@ -709,35 +721,25 @@ impl SessionReader {
                     }
                     entries.push(entry);
                 }
-                Err(_) => {
-                    let unknown = envelope
-                        .entry
-                        .get("type")
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(|tag| !KNOWN_ENTRY_TYPES.contains(&tag));
-                    match envelope.classification {
-                        SessionEntryClassification::Required => {
-                            let detail = if unknown {
-                                "unknown required session entry type"
-                            } else {
-                                "invalid required session entry"
-                            };
+                Err(_) => match envelope.classification {
+                    SessionEntryClassification::Required => {
+                        let detail = if unknown {
+                            "unknown required session entry type"
+                        } else {
+                            "invalid required session entry"
+                        };
+                        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, detail));
+                    }
+                    SessionEntryClassification::IgnorableObservation => {
+                        if !unknown {
                             return Err(std::io::Error::new(
                                 std::io::ErrorKind::InvalidData,
-                                detail,
+                                "ignorable observation must carry an unknown entry type",
                             ));
                         }
-                        SessionEntryClassification::IgnorableObservation => {
-                            if !unknown {
-                                return Err(std::io::Error::new(
-                                    std::io::ErrorKind::InvalidData,
-                                    "ignorable observation must carry an unknown entry type",
-                                ));
-                            }
-                            unknown_count += 1;
-                        }
+                        unknown_count += 1;
                     }
-                }
+                },
             }
         }
 

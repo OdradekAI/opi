@@ -2,122 +2,76 @@
 
 [简体中文](README.zh.md)
 
-This crate follows the current workspace version `0.8.4`.
+Record spans, events and metrics from Rust code. Pass a `TelemetryContext` into the operation you want to observe. Start with an in-memory recorder to see the result locally, pass `TelemetryContext::noop()` to disable recording, or connect the same instrumentation to your application's tracing subscriber.
 
-Explicit, backend-neutral telemetry for Rust libraries. Use a no-op context,
-an in-memory recorder, or the optional tracing adapter without initializing a
-global subscriber. The default build has no tracing, async runtime, networking,
-AI, agent or CLI dependency.
+## Record your first trace
 
-This crate is introduced in 0.8.4. The manifest below applies
-when the matching package is available in your registry; registry publication
-is a separate release step. You can also consume an extracted `.crate` artifact
-with a Cargo path dependency, independently of the Opi workspace.
+For a binary project next to the `opi` checkout, add the local `0.8.4` crate to `Cargo.toml`. The in-memory example runs offline with the default features.
 
 ```toml
 [dependencies]
-opi-telemetry = { version = "0.8.4", default-features = false }
+opi-telemetry = { path = "../opi/crates/opi-telemetry" }
 ```
 
-## Record an operation
-
-The complete offline program is [examples/record_request.rs](examples/record_request.rs).
-Run it with `cargo run -p opi-telemetry --example record_request` in the workspace,
-or copy it as `src/main.rs` into a project using the dependency above.
+Save this as `src/main.rs` and run `cargo run`. The output shows a `search` operation with a nested `index.lookup` and a `cache.hit` event. A **span** measures an operation from start to finish. An **event** marks a point inside it.
 
 ```rust
-use opi_telemetry::memory::Recorder;
 use opi_telemetry::{Attributes, SpanOptions};
+use opi_telemetry::memory::Recorder;
+use opi_telemetry::render::render_trace;
+use opi_telemetry::store::TraceQuery;
 
 fn main() -> opi_telemetry::Result<()> {
     let recorder = Recorder::default();
-    let context = recorder.context();
-    let owner = context.start_span(SpanOptions::new("example.operation"))?;
-    let observed = owner.span();
-    observed.add_event("work.started", &Attributes::new())?;
-    let answer = owner.context().in_scope(|| 42);
-    observed.set_attributes(&[("answer".into(), answer.to_string().into())].into())?;
-    owner.finish(None)?;
-    assert_eq!(recorder.spans()[0].end_sequence, Some(0));
+    let request = recorder.context().start_span(SpanOptions::new("search"))?;
+    let lookup = request.context().start_span(SpanOptions::new("index.lookup"))?;
+    lookup.span().add_event("cache.hit", &Attributes::new())?;
+    lookup.finish(None)?;
+    request.finish(None)?;
+
+    for trace in recorder.find_traces(&TraceQuery::default()).traces {
+        println!("{}", render_trace(&trace.spans));
+    }
     Ok(())
 }
 ```
 
-## Ownership and failure
+For a smaller example that adds an attribute and checks completion, run `cargo run -p opi-telemetry --example record_request` from the repository root. [Example source](examples/record_request.rs)
 
-`start_span` starts synchronously. Keep its unique `SpanOwner` in the execution
-task and call `finish` when that operation ends. The cloneable `TelemetrySpan`
-only records observations; its `context()` starts children and provides metrics.
-Dropping a context or observation handle neither finishes a logical span nor
-cancels business work. Dropping an instrumented future does drop its inner future
-in the captured scope; cancellation follows that future's own contract. The
-wrapper never finishes a logical span. Dropping an unfinished owner leaves the
-record unfinished. The execution layer must keep request ownership separate
-from stream consumption.
+## Pass context and finish spans
 
-`finish(None)` retains the latest explicit status, defaulting to `Ok`.
-`finish(Some(ErrorStatus { .. }))` supplies an automatic error only if no explicit
-status was set. Explicit status wins. Late attributes, events and status changes
-are ignored; new children through a settled live context are inert but retain
-metrics capability. An already-started child has its own completion lifetime.
+- Keep the `SpanOwner` returned by `start_span` with the task doing the work. Pass `owner.context()` to create a child, or clone `owner.span()` to let another component add events and attributes.
+- Call `finish(None)` on success. Call `finish(Some(ErrorStatus { name, message }))` to record an error. An explicitly set span status takes precedence. Dropping the owner leaves the span unfinished.
+- Use `context.in_scope(|| ...)` around synchronous work and `context.instrument(future).await` for asynchronous work. Finish the logical operation when its work ends.
+- To carry a trace across a process boundary with the memory adapter, send the map from `owner.context().inject()?` with the request. On the receiving side use `recorder.extract(carrier.as_ref())` as the parent for a new span. Use `SpanLink` to record a relationship that does not change the parent.
 
-Adapter errors return `TelemetryError` with their original source. Factories,
-recording and completion are synchronous, independently fallible operations.
-There is no implicit retry, panic catch or automatic business-error conversion.
-`finish` consumes the owner even if the backend fails; that failure is not a
-successful settlement. Backend implementations own serialization with concurrent
-recording. Business callback/promise error mapping belongs to the execution layer.
+## Record metrics and query traces
 
-`in_scope` executes its body once and restores the caller's scope on return or
-unwind. `instrument` is lazy, polls the inner future once per poll, preserves its
-output and `Pending`, and scopes its Drop. No scope guard crosses an await.
-No-op disables only this interface's recording and preserves ambient host tracing.
+Use a counter for totals (cache hits), an up/down counter for quantities that can decrease (active searches), and a histogram for a distribution (latency). The context supplies all three.
 
-## Metrics and schemas
+```rust
+use opi_telemetry::{Attributes, InstrumentDefinition, MetricKind, TelemetryContext};
 
-`context.metrics()` provides synchronous counter, up/down counter and histogram
-factories. Supply an `InstrumentDefinition` with name, description, unit and
-optional histogram boundaries. The selected factory determines its kind.
-Counter increments are nonnegative; measurements are finite; histogram boundaries
-are finite and strictly increasing. These are trusted-input preconditions, not
-an additional runtime validation policy. Histograms can carry an explicit context.
+fn record_hit(context: &TelemetryContext) -> opi_telemetry::Result<()> {
+    let hits = context.metrics().counter(
+        InstrumentDefinition::new("search.cache_hits", MetricKind::Counter),
+    )?;
+    hits.add(1.0, &Attributes::new())
+}
+```
 
-`schema` contains serializable descriptions for span parents, start/end
-attributes, required event attributes, status and metric metadata. Attribute
-metadata retains values, examples, sensitivity and cardinality. A
-`MetricDefinition::instrument(name)` forwards metadata to a factory. Generic
-recording does not enforce schema names or attributes. Domain crates own typed
-instrumentation and their schema; no AI names or token/cost rules live here.
+`Recorder::find_traces` returns finished spans. Filter with `TraceQuery` or look up a known trace ID with `get_trace`. Pass the page's cursor with the same filters to read the next page. Use `find_metrics` to query recorded measurements. The recorder keeps its data in memory for its lifetime, which makes it suitable for tests and bounded diagnostic runs.
 
-The recorder returns detached spans in start order and measurements in recording
-order. `end_sequence` records completion order. It retains records until dropped;
-use it for tests and bounded diagnostic sessions, not as an unbounded production
-exporter. It has no Store/query/render or wire propagation interface.
+## Observe model requests
 
-## Optional tracing adapter
+Set `request.telemetry_context = Some(recorder.context())` before sending an `opi-ai` request. To make the model request a child of a larger operation, supply the parent's `context()` instead.
 
-Enable `features = ["tracing"]`, then call
-`TelemetryContext::from_span(host_span)`. It freezes the span's own dispatcher,
-including across threads, future polls and Drop; it does not capture a different
-ambient dispatcher. Disabled spans become neutral no-op contexts.
+Look for a `pi.ai.request` span for a `Models` chat call and a `pi.ai.poll` span when fetching a deferred result. If you drive a raw `ChatStream` or a prepared raw attempt yourself, add your own span. For the fields recorded on a model request and how to interpret token counts and costs, see the [model SDK](../opi-ai/README.md) and [usage and pricing](../opi-ai/docs/cost-pricing.md).
 
-Neutral child spans use `opi.telemetry.span` with a `telemetry.name` field.
-Events and measurements carry metadata in `telemetry.*` debug fields. A
-`telemetry.operation = "finish"` event marks logical completion; native tracing
-close can wait for an already-entered synchronous scope. This is a tracing
-adapter, not a complete exporter. The host owns initialization, filtering,
-sampling, redaction, flushing and shutdown.
+## Use an application backend
 
-`opi-ai::telemetry` re-exports these carrier paths. When a caller passes an
-explicit context, ordinary `Models` chat installs an AI-owned `pi.ai.request`
-observer and deferred fetch installs `pi.ai.poll`; a memory recorder therefore
-captures the AI span, events, and usage/cost settlement emitted through this
-neutral carrier. Raw `ChatStream` and prepared raw attempts remain manual
-boundaries, while image, classifier, and deferred-cancel operations deliberately
-carry context without installing an AI span. No context captures no ambient
-subscriber. AI schema, token, and cost rules remain in `opi-ai`; this crate owns
-the neutral context, backend, and adapter contracts only.
+Enable `features = ["tracing"]` on the dependency and call `TelemetryContext::from_span(host_span)` to attach work to an existing `tracing` span. The application configures the subscriber, filtering and export, and flushes the exporter before shutdown. Choose event names and attributes that can be safely exported. Keep credentials and raw prompts out of attributes.
 
-Custom backends implement the contracts in `backend`. Shared public scenarios in
-`tests/support` exercise no-op, recording and tracing; backend-specific tests
-cover routing. No production test probes are exposed.
+To implement your own backend, start with the [backend traits](src/backend.rs). Use the [adapter conformance cases](src/testing.rs) to exercise span completion, events and any propagation or metrics your adapter supports. For the API reference matching this checkout, run `cargo doc -p opi-telemetry --no-deps --open`.
+
+[MIT license](LICENSE)

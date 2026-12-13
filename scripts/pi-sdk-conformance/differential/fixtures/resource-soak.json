@@ -1,0 +1,12 @@
+{
+  "reference_sha256": "290e741ffe302f683d1456c042f67db2092aae0638a0a033eba49f0f76b02699",
+  "scenarios": ["normal", "error", "cancel", "stop", "unread"],
+  "concurrencies": [1, 8, 32],
+  "requests_per_cell": 10000,
+  "requests_per_checkpoint": 1000,
+  "preflight_rounds": 3,
+  "text_chunks": 72,
+  "max_tokens": 128,
+  "synthetic_key": "synthetic-pi-resource-soak",
+  "cleanup_deadline_seconds": 10
+}

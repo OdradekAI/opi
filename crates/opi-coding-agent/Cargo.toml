@@ -64,12 +64,13 @@ apple-native-keyring-store = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = { workspace = true }
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = ["Wdk_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["event", "net"] }
 zbus-secret-service-keyring-store = { workspace = true }
 
 [dev-dependencies]

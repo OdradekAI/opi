@@ -113,7 +113,7 @@ async fn missing_previous_response_allows_one_full_input_retry() {
             guard.frames[2].get("previous_response_id").is_none(),
             "the retry sends full input"
         );
-        assert_eq!(guard.frames[2]["input"].as_array().unwrap().len(), 2);
+        assert_eq!(guard.frames[2]["input"].as_array().unwrap().len(), 3);
     }
 }
 
@@ -459,19 +459,16 @@ fn reject_limit_on_socket(
     stream: &mut TcpStream,
     capture: &Arc<Mutex<super::ws_path::PeerCapture>>,
 ) -> Result<(), String> {
-    use std::io::Read;
-
     record_create(stream, capture)?;
     write_frame(
         stream,
         1,
         connection_limit_fixture()["error"].to_string().as_bytes(),
     );
-    assert_eq!(
-        stream.read(&mut [0; 1]).map_err(|e| e.to_string())?,
-        0,
-        "release the rejected socket before accepting the next send"
-    );
+    let (opcode, payload) = read_frame(stream)?;
+    assert_eq!(opcode, 8, "close the rejected socket before the next send");
+    assert_eq!(payload, b"\x03\xe8done");
+    write_frame(stream, 8, &payload);
     Ok(())
 }
 
@@ -557,6 +554,7 @@ async fn repeated_connection_limit_falls_back_once_in_each_websocket_mode() {
             let mut events = Vec::new();
             while let Some(item) = stream.next().await {
                 events.push(match item {
+                    Ok(AssistantStreamEvent::Start { .. }) => "start",
                     Ok(AssistantStreamEvent::TextStart { .. }) => "text_start",
                     Ok(AssistantStreamEvent::TextDelta { .. }) => "text_delta",
                     Ok(AssistantStreamEvent::TextEnd { .. }) => "text_end",
@@ -620,7 +618,10 @@ async fn repeated_connection_limit_falls_back_once_in_each_websocket_mode() {
             assert_eq!(capture.posts.len(), 1);
         }
         let first = first.expect("SSE finishes the same logical call");
-        assert_eq!(events, ["text_start", "text_delta", "text_end", "done"]);
+        assert_eq!(
+            events,
+            ["start", "text_start", "text_delta", "text_end", "done"]
+        );
         assert_eq!(first.stop_reason, StopReason::Stop);
         assert_eq!(first.response_id.as_deref(), Some("resp_sse"));
         assert!(matches!(first.content.as_slice(),
@@ -683,7 +684,7 @@ async fn repeated_connection_limit_falls_back_once_in_each_websocket_mode() {
                 let delta = &capture.frames[first_rejected];
                 assert_eq!(delta["previous_response_id"], "resp_warm");
                 assert_eq!(delta["input"].as_array().unwrap().len(), 1);
-                assert_eq!(capture.posts[0]["input"].as_array().unwrap().len(), 2);
+                assert_eq!(capture.posts[0]["input"].as_array().unwrap().len(), 3);
             }
             let first_full = first_rejected + usize::from(warm);
             for mut frame in capture.frames[first_full..].iter().cloned() {

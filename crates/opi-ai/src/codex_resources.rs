@@ -106,11 +106,12 @@ impl CleanupHandle {
 /// A provider-owned resource lease surface. Implementors register resource
 /// generations for their in-flight work and expose the session cleanup
 /// barrier. The default [`crate::provider::Provider::session_resources`]
-/// returns `None`, so only providers that actually hold connection
-/// resources participate in cleanup.
+/// returns `None`, so only providers that hold session resources
+/// participate in cleanup.
 pub trait SessionResourceOwner: Send + Sync {
-    /// Create an independent instance namespace sharing only external transport
-    /// configuration. Construction performs no I/O and acquires no resources.
+    /// Create a cleanup owner for this registration. Transport resources use an
+    /// independent instance namespace. An adapter explicitly shared across
+    /// collections can share its local cache. Construction performs no I/O.
     fn new_namespace(&self) -> Arc<dyn SessionResourceOwner>;
 
     /// Register a logical call before its first asynchronous preparation step.
@@ -118,6 +119,15 @@ pub trait SessionResourceOwner: Send + Sync {
     /// across advanced attempts, including attempts that have never been polled.
     fn register_call(&self, _request: &crate::provider::Request) -> Option<CallResourceLease> {
         None
+    }
+    /// Whether a detached namespace might still owe cleanup. Return `false`
+    /// only when it has no generations, retained resources or unobserved
+    /// releases. This is a synchronous snapshot, with no cleanup effects.
+    /// The default keeps the namespace until a whole-namespace cleanup
+    /// confirms release. Models checks separately for callers that still
+    /// hold the namespace.
+    fn has_cleanup_work(&self) -> bool {
+        true
     }
     /// Cancel the matching old generations and pooled connections, then
     /// await their local owned exits. `Some("")` must resolve to
@@ -335,6 +345,11 @@ impl Drop for GenerationRegistration {
 
 #[cfg(any(feature = "builtins", feature = "provider-protocol-common"))]
 impl ResourceRegistry {
+    #[cfg(feature = "provider-openai-codex-responses")]
+    pub(crate) fn has_cleanup_work(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        !inner.generations.is_empty() || !inner.release_errors.is_empty()
+    }
     /// Register one generation against an `Arc` registry. Returns the guard
     /// owning the entry and the generation's cancellation token.
     pub(crate) fn register_arc(

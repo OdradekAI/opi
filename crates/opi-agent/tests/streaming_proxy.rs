@@ -209,7 +209,10 @@ async fn events_are_forwarded_as_jsonl() {
         &AgentEvent::AgentStart,
     )));
     handler.emit_event(ProxyEvent::Agent(agent_event_to_value(
-        &AgentEvent::AgentEnd { messages: vec![] },
+        &AgentEvent::AgentEnd {
+            messages: vec![],
+            new_messages: vec![],
+        },
     )));
 
     let input = jsonl_input(&[r#"{"type":"prompt","message":"hello"}"#]);

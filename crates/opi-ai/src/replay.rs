@@ -54,8 +54,8 @@
 pub use crate::types::replay::*;
 
 use crate::message::{
-    AssistantContent, AssistantMessage, InputContent, Message, OutputContent, ToolCall,
-    ToolNotExecutedReason, ToolResultMessage, UserMessage,
+    AssistantContent, AssistantMessage, ImageSource, InputContent, MediaType, Message,
+    OutputContent, ToolCall, ToolNotExecutedReason, ToolResultMessage, UserMessage,
 };
 use crate::model_info::WireApi;
 use crate::stream::StopReason;
@@ -170,14 +170,42 @@ fn legalize_wire_id(id: &str, constraints: Option<(usize, bool)>) -> String {
     format!("{prefix}_{:016x}", fnv1a64(id.as_bytes()))
 }
 
+fn chat_replay_id(id: &str, provider: &str) -> Option<String> {
+    if let Some((call, item)) = id.split_once('|') {
+        let sanitize = |part: &str| {
+            part.encode_utf16()
+                .map(|unit| match u8::try_from(unit).ok() {
+                    Some(byte) if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') => {
+                        char::from(byte)
+                    }
+                    _ => '_',
+                })
+                .collect::<String>()
+        };
+        let call = sanitize(call);
+        let combined = if item.is_empty() {
+            call.clone()
+        } else {
+            format!("{call}_{}", sanitize(item))
+        };
+        if combined.len() <= 40 && !combined.is_empty() {
+            return Some(combined);
+        }
+        let hash = crate::identity::short_hash(id);
+        let suffix = &hash[..hash.len().min(8)];
+        let prefix = &call[..call.len().min(40 - suffix.len() - 1)];
+        return Some(format!("{prefix}_{suffix}"));
+    }
+    (provider == "openai" && id.encode_utf16().count() > 40)
+        .then(|| String::from_utf16_lossy(&id.encode_utf16().take(40).collect::<Vec<_>>()))
+}
+
 /// One registered call in the open batch: the canonical call plus its
 /// projection disposition.
 struct BatchCall {
     tool_call: ToolCall,
-    /// True when the proposal is malformed and the wire only accepts
-    /// objects: the call is not emitted and its result is consumed by the
-    /// failure context.
-    unrepresentable: bool,
+    /// The paired wire ID, absent when the proposal was omitted.
+    wire_id: Option<String>,
     not_executed: Option<ToolNotExecutedReason>,
 }
 
@@ -185,7 +213,7 @@ struct ReplayState<'a> {
     route: &'a ReplayRoute,
     projection: ReplayProjection,
     id_constraints: Option<(usize, bool)>,
-    wire_ids: std::collections::BTreeMap<String, String>,
+    wire_ids: std::collections::BTreeMap<(String, String), String>,
     used_wire_ids: std::collections::BTreeSet<String>,
     out: Vec<Message>,
     facts: ReplayFacts,
@@ -199,17 +227,30 @@ struct ReplayState<'a> {
 }
 
 impl<'a> ReplayState<'a> {
-    fn legalize(&mut self, id: &str) -> String {
-        if let Some(allocated) = self.wire_ids.get(id) {
+    fn legalize(&mut self, id: &str, same: bool) -> String {
+        let mut max_len = self.id_constraints.map(|(len, _)| len);
+        let mut preferred = legalize_wire_id(id, self.id_constraints);
+        if matches!(
+            self.route.wire,
+            WireApi::OpenAiCompletions | WireApi::AzureOpenAiCompletions
+        ) {
+            if self.route.provider == "openai" || preferred.contains('|') {
+                max_len = Some(40);
+            }
+            if !same && let Some(chat_id) = chat_replay_id(id, &self.route.provider) {
+                preferred = chat_id;
+            }
+        }
+        let key = (id.to_owned(), preferred.clone());
+        if let Some(allocated) = self.wire_ids.get(&key) {
             return allocated.clone();
         }
-        let preferred = legalize_wire_id(id, self.id_constraints);
         let mut legalized = preferred.clone();
         let mut collision = 0usize;
         while self.used_wire_ids.contains(&legalized) {
             collision += 1;
             let suffix = format!("_{collision}");
-            let budget = self.id_constraints.map_or(preferred.len(), |(max_len, _)| {
+            let budget = max_len.map_or(preferred.len(), |max_len| {
                 max_len.saturating_sub(suffix.len())
             });
             legalized = format!(
@@ -218,7 +259,7 @@ impl<'a> ReplayState<'a> {
             );
         }
         self.used_wire_ids.insert(legalized.clone());
-        self.wire_ids.insert(id.to_owned(), legalized.clone());
+        self.wire_ids.insert(key, legalized.clone());
         if legalized != id {
             self.facts.record(ReplayLoss::WireIdRemap {
                 from: id.to_owned(),
@@ -248,7 +289,7 @@ impl<'a> ReplayState<'a> {
                 // non-execution fact has passed the association checks.
                 continue;
             }
-            if self.failed_batch || call.unrepresentable {
+            let Some(wire_id) = &call.wire_id else {
                 if let Some(reason) = call.not_executed {
                     malformed_non_execution.push(serde_json::json!({
                         "batch_call": index,
@@ -268,7 +309,7 @@ impl<'a> ReplayState<'a> {
                     });
                 }
                 continue;
-            }
+            };
             if self.answered.contains(&call.tool_call.id) {
                 continue;
             }
@@ -278,9 +319,8 @@ impl<'a> ReplayState<'a> {
             self.facts.record(ReplayLoss::SynthesizedMissingResult {
                 tool_call_id: call.tool_call.id.clone(),
             });
-            let wire_id = self.legalize(&call.tool_call.id);
             self.out.push(Message::ToolResult(ToolResultMessage {
-                tool_call_id: wire_id,
+                tool_call_id: wire_id.clone(),
                 tool_name: call.tool_call.name.clone(),
                 content: vec![OutputContent::Text {
                     text: format!(
@@ -343,8 +383,10 @@ impl<'a> ReplayState<'a> {
                         dropped_thinking += 1;
                         continue;
                     }
-                    let signed = signature.is_some();
-                    let blank = thinking.trim().is_empty();
+                    let signed = signature
+                        .as_ref()
+                        .is_some_and(|signature| !signature.is_empty());
+                    let blank = crate::schema::ecma_number::js_trim(thinking).is_empty();
                     if signed || !blank {
                         content.push(block.clone());
                     }
@@ -359,7 +401,12 @@ impl<'a> ReplayState<'a> {
                         dropped_thinking += 1;
                     }
                 }
-                AssistantContent::Text { .. } => content.push(block.clone()),
+                AssistantContent::Text { text, signature } => {
+                    content.push(AssistantContent::Text {
+                        text: text.clone(),
+                        signature: if same { signature.clone() } else { None },
+                    })
+                }
                 AssistantContent::ToolCall { tool_call } => {
                     if calls.iter().any(|c| c.tool_call.id == tool_call.id) {
                         // Duplicate call IDs inside one batch are an
@@ -377,23 +424,29 @@ impl<'a> ReplayState<'a> {
                                 &tool_call.arguments,
                             )
                             .is_err());
-                    if unrepresentable {
+                    let wire_id = if unrepresentable {
                         self.strict(ReplayLoss::MalformedFailureContext {
                             tool_call_id: tool_call.id.clone(),
                         });
                         self.facts.record(ReplayLoss::MalformedFailureContext {
                             tool_call_id: tool_call.id.clone(),
                         });
+                        None
                     } else {
                         let mut projected = tool_call.clone();
-                        projected.id = self.legalize(&tool_call.id);
+                        let wire_id = self.legalize(&tool_call.id, same);
+                        projected.id = wire_id.clone();
+                        if !same {
+                            projected.signature = None;
+                        }
                         content.push(AssistantContent::ToolCall {
                             tool_call: projected,
                         });
-                    }
+                        Some(wire_id)
+                    };
                     calls.push(BatchCall {
                         tool_call: tool_call.clone(),
-                        unrepresentable,
+                        wire_id,
                         not_executed: None,
                     });
                 }
@@ -453,26 +506,70 @@ fn downgrade_user_images(content: &[InputContent], placeholder: &str) -> Vec<Inp
 }
 
 /// Replace image runs in tool-result content with explicit placeholders.
-fn downgrade_result_images(content: &[OutputContent], placeholder: &str) -> Vec<OutputContent> {
-    let mut result = Vec::new();
+fn result_text_with_image_notes<'a>(
+    content: &'a [OutputContent],
+    placeholder: &'a str,
+) -> impl Iterator<Item = &'a str> {
     let mut previous_was_placeholder = false;
-    for block in content {
-        match block {
-            OutputContent::Image { .. } => {
-                if !previous_was_placeholder {
-                    result.push(OutputContent::Text {
-                        text: placeholder.to_owned(),
-                    });
-                }
-                previous_was_placeholder = true;
-            }
-            OutputContent::Text { text } => {
-                previous_was_placeholder = text == placeholder;
-                result.push(block.clone());
-            }
+    content.iter().filter_map(move |block| match block {
+        OutputContent::Image { .. } => {
+            (!std::mem::replace(&mut previous_was_placeholder, true)).then_some(placeholder)
         }
+        OutputContent::Text { text } => {
+            previous_was_placeholder = text == placeholder;
+            Some(text.as_str())
+        }
+    })
+}
+
+fn downgrade_result_images(content: &[OutputContent], placeholder: &str) -> Vec<OutputContent> {
+    result_text_with_image_notes(content, placeholder)
+        .map(|text| OutputContent::Text {
+            text: text.to_owned(),
+        })
+        .collect()
+}
+
+/// Error-result text with in-place image notes and the images to attach after the batch.
+#[derive(Debug, PartialEq)]
+pub struct SplitErrorToolResult<'a> {
+    pub content: Vec<&'a str>,
+    pub caption: String,
+    pub images: Vec<(&'a ImageSource, MediaType)>,
+}
+
+/// Split an error result for transports that reject images inside error results.
+/// The original text blocks and one note per image run remain in their original
+/// order. Emit the caption and images after the turn's tool results.
+pub fn split_error_tool_result_images(
+    result: &ToolResultMessage,
+) -> Option<SplitErrorToolResult<'_>> {
+    if !result.is_error {
+        return None;
     }
-    result
+    let images: Vec<_> = result
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            OutputContent::Image { source, media_type } => Some((source, *media_type)),
+            OutputContent::Text { .. } => None,
+        })
+        .collect();
+    if images.is_empty() {
+        return None;
+    }
+    Some(SplitErrorToolResult {
+        content: result_text_with_image_notes(
+            &result.content,
+            "(image attached after the tool results)",
+        )
+        .collect(),
+        caption: format!(
+            "Images from the error result of tool call {} ({}):",
+            result.tool_call_id, result.tool_name
+        ),
+        images,
+    })
 }
 
 /// Project a canonical chronology into the request-local wire view.
@@ -522,7 +619,7 @@ pub fn project_replay(
                                 tool_call_ids.push(tool_call.id.clone());
                                 state.open_batch.push(BatchCall {
                                     tool_call: tool_call.clone(),
-                                    unrepresentable: false,
+                                    wire_id: None,
                                     not_executed: None,
                                 });
                             }
@@ -561,7 +658,7 @@ pub fn project_replay(
                     });
                 }
                 state.answered.push(result.tool_call_id.clone());
-                if state.failed_batch || call.unrepresentable {
+                let Some(wire_id) = &call.wire_id else {
                     if result.not_executed.is_none() || !result.is_error {
                         return Err(ReplayError::MissingNonExecutionFact {
                             tool_call_id: result.tool_call_id.clone(),
@@ -569,9 +666,9 @@ pub fn project_replay(
                     }
                     call.not_executed = result.not_executed;
                     continue;
-                }
+                };
                 let mut projected = result.clone();
-                projected.tool_call_id = state.legalize(&result.tool_call_id);
+                projected.tool_call_id = wire_id.clone();
                 if !state.route.supports_images {
                     let before = projected
                         .content
@@ -693,6 +790,7 @@ mod tests {
                 id: id.into(),
                 name: name.into(),
                 arguments: "{}".into(),
+                namespace: None,
                 arguments_error: None,
                 signature: None,
             },
@@ -1087,6 +1185,7 @@ mod tests {
                 id: "x".into(),
                 name: "a".into(),
                 arguments: "{\"broken".into(),
+                namespace: None,
                 arguments_error: Some("not a complete JSON object".into()),
                 signature: None,
             },

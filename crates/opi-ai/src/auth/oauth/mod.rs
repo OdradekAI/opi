@@ -11,10 +11,8 @@
 //! The loopback PKCE flow uses 32-byte random verifiers encoded as base64url
 //! with S256 challenges and a preferred callback port that falls
 //! back to a free loopback port and finally to paste-back only, JSON token
-//! requests with a 30-second per-request timeout, and real service expiry
-//! (the single five-minute near-expiry correction lives in
-//! [`OAuthCredential::needs_refresh`](crate::auth::OAuthCredential::needs_refresh),
-//! never in a pre-subtracted stored expiry).
+//! requests with a 30-second per-request timeout, and real service expiry.
+//! Store-owned resolvers apply the refresh window when choosing a token.
 
 pub mod anthropic;
 pub mod chatgpt;
@@ -23,12 +21,14 @@ pub mod copilot;
 pub mod kimi_coding;
 pub mod meta;
 pub mod openrouter;
+pub mod page;
 pub mod radius;
 pub mod xai;
 
 use std::borrow::Cow;
 use std::future::Future;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use secrecy::{ExposeSecret, SecretString};
@@ -36,13 +36,36 @@ use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::auth::{LoginPresenter, OAuthCredential};
+use crate::auth::{LoginPresenter, OAuthCredential, OAuthProvider};
 use crate::credential::BoxAuthFuture;
 use crate::provider::{ProviderError, ProviderErrorSummary};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
+
+use self::page::{oauth_error_html, oauth_success_html};
+
+/// Construct the default OAuth flow for a canonical built-in provider ID.
+///
+/// This uses production endpoints without registering models or reading
+/// credentials. The caller supplies the presenter and persists the result.
+/// For interactive `openai` login, construct
+/// [`chatgpt::OpenAiChatGptOAuthProvider`] with the host's installation ID.
+pub fn builtin_oauth_provider(id: &str) -> Option<Arc<dyn OAuthProvider>> {
+    Some(match id {
+        "anthropic" => Arc::new(anthropic::AnthropicOAuthProvider::production()),
+        "github-copilot" => Arc::new(copilot::GitHubCopilotOAuthProvider::production()),
+        "kimi-coding" => Arc::new(kimi_coding::KimiCodingOAuthProvider::production()),
+        "meta" => Arc::new(meta::MetaOAuthProvider::production()),
+        "openai" => Arc::new(chatgpt::OpenAiChatGptOAuthProvider::production(None, None)),
+        "openai-codex" => Arc::new(codex::CodexOAuthProvider::production()),
+        "openrouter" => Arc::new(openrouter::OpenRouterOAuthProvider::production()),
+        "radius" => Arc::new(radius::RadiusOAuthProvider::production()),
+        "xai" => Arc::new(xai::XaiOAuthProvider::production()),
+        _ => return None,
+    })
+}
 
 /// PKCE verifier length in bytes (pi `pkce.ts`: 32 random bytes,
 /// base64url-encoded without padding to a 43-character string).
@@ -169,7 +192,7 @@ pub enum TokenRequestEncoding {
 pub struct PkceLoginConfig {
     /// Stable provider id used in typed errors.
     pub provider_id: &'static str,
-    /// Authorization endpoint shown to the user.
+    /// Absolute authorization endpoint. The flow supplies its query parameters.
     pub authorize_url: String,
     /// Token endpoint exchanged against.
     pub token_url: String,
@@ -283,7 +306,7 @@ pub(crate) enum PkceInputKind {
 /// timeout). Distinct variants let `notify_failure` receive a fixed,
 /// non-secret reason.
 enum LoginOutcome {
-    CallbackCode(AuthzInput),
+    CallbackCode(AuthzInput, Option<TcpStream>),
     ManualCode(AuthzInput),
     Cancelled,
     Timeout,
@@ -376,6 +399,8 @@ struct TokenResponse {
     refresh_token: Option<String>,
     #[serde(default)]
     expires_in: Option<i64>,
+    #[serde(default)]
+    scope: Option<serde_json::Value>,
 }
 
 /// Bind the callback listener per the flow's fallback policy: the preferred
@@ -443,8 +468,8 @@ fn redirect_uri_for(config: &PkceLoginConfig, listener: Option<&TcpListener>) ->
 
 /// Run the PKCE authorization-code login: bind the callback ladder, build the
 /// authorize URL, race callback/manual-code/timeout, then exchange the code
-/// for tokens. `base_url` is `None` for PKCE flows (no per-credential base
-/// URL); the caller does not override it.
+/// for tokens. A ready cancellation returns before binding the callback or
+/// presenting a URL. `base_url` is `None` for these PKCE flows.
 pub async fn run_pkce_login<'a>(
     config: PkceLoginConfig,
     presenter: &'a dyn LoginPresenter,
@@ -512,6 +537,8 @@ pub(crate) async fn run_pkce_login_with<'a>(
     .await
 }
 
+/// Complete the token exchange before replying to the browser. Radius owns
+/// this callback-only flow; a failed exchange must show a failure page.
 pub(crate) async fn run_pkce_login_callback_only<'a>(
     config: PkceLoginConfig,
     presenter: &'a dyn LoginPresenter,
@@ -547,12 +574,20 @@ async fn run_pkce_login_with_mode<'a>(
         Some(budget) => budget,
         None => FlowBudget::new(config.timeout)?,
     };
-    let listener = budget
-        .wait(bind_callback_listener(
+    // Reuse the same cancellation waiter when control reaches user input.
+    let mut cancellation = cancellation.unwrap_or_else(|| presenter.await_login_cancelled());
+    let bound = tokio::select! {
+        biased;
+        cancelled = cancellation.as_mut() => {
+            cancelled?;
+            return Err(login_cancelled(presenter, config.provider_id));
+        }
+        bound = budget.wait(bind_callback_listener(
             config.preferred_callback_port,
             config.bind_fallback,
-        ))
-        .await
+        )) => bound,
+    };
+    let listener = bound
         .inspect_err(|error| {
             if matches!(error, ProviderError::Timeout) {
                 presenter.notify_failure("timeout");
@@ -581,31 +616,32 @@ async fn run_pkce_login_with_mode<'a>(
     let verifier = generate_code_verifier();
     let challenge = code_challenge_s256(&verifier);
     let state = generate_state();
-    let mut authorize_url = match config.authorize_style {
+    let mut authorize_query = match config.authorize_style {
         AuthorizeStyle::Standard => format!(
-            "{}?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}",
-            config.authorize_url,
+            "response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}",
             url_encode(&config.client_id),
             url_encode(&redirect_uri),
             challenge,
             state,
         ),
         AuthorizeStyle::CallbackUrlNoState => format!(
-            "{}?callback_url={}&code_challenge={}&code_challenge_method=S256",
-            config.authorize_url,
+            "callback_url={}&code_challenge={}&code_challenge_method=S256",
             url_encode(&redirect_uri),
             challenge,
         ),
     };
     for (name, value) in &config.authorize_params {
-        authorize_url.push('&');
-        authorize_url.push_str(name);
-        authorize_url.push('=');
-        authorize_url.push_str(&url_encode(value));
+        authorize_query.push('&');
+        authorize_query.push_str(name);
+        authorize_query.push('=');
+        authorize_query.push_str(&url_encode(value));
     }
+    let mut authorize_url = reqwest::Url::parse(&config.authorize_url)
+        .map_err(|_| provider_config_error("invalid OAuth authorization URL"))?;
+    authorize_url.set_query(Some(&authorize_query));
 
     budget
-        .wait(presenter.present_auth_url(&authorize_url))
+        .wait(presenter.present_auth_url(authorize_url.as_str()))
         .await
         .inspect_err(|error| {
             if matches!(error, ProviderError::Timeout) {
@@ -613,7 +649,6 @@ async fn run_pkce_login_with_mode<'a>(
             }
         })??;
 
-    let mut cancellation = cancellation.unwrap_or_else(|| presenter.await_login_cancelled());
     let manual_input = async {
         if allow_manual_input {
             presenter.await_manual_code().await
@@ -621,19 +656,30 @@ async fn run_pkce_login_with_mode<'a>(
             std::future::pending().await
         }
     };
+    // OpenRouter's browser callback reports the key exchange result. A user
+    // can cancel the in-flight exchange before a key is returned to the store.
+    let openrouter = matches!(config.authorize_style, AuthorizeStyle::CallbackUrlNoState);
     let outcome = tokio::select! {
         biased;
         cancelled = cancellation.as_mut() => {
             cancelled?;
             LoginOutcome::Cancelled
         },
-        res = accept_one_callback(
-            listener.as_ref(),
-            &state,
-            &config.callback_path,
-            parse_input,
-        ) => match res {
-            Ok(input) => LoginOutcome::CallbackCode(input),
+        res = async {
+            let (input, mut stream) = accept_one_callback(
+                listener.as_ref(), &state, &config.callback_path, parse_input,
+            ).await?;
+            if allow_manual_input && !openrouter {
+                // Acknowledge receipt before leaving the callback/manual race.
+                write_callback_page(
+                    &mut stream, "HTTP/1.1 200 OK", &oauth_success_html(CALLBACK_SUCCESS_MESSAGE),
+                ).await.map_err(CallbackFail::Io)?;
+                Ok((input, None))
+            } else {
+                Ok((input, Some(stream)))
+            }
+        } => match res {
+            Ok((input, stream)) => LoginOutcome::CallbackCode(input, stream),
             Err(CallbackFail::Parse(error)) => LoginOutcome::CallbackParse(error),
             Err(CallbackFail::Io(e)) => LoginOutcome::CallbackIo(e),
         },
@@ -659,8 +705,9 @@ async fn run_pkce_login_with_mode<'a>(
         return Err(error);
     }
 
-    let input = match outcome {
-        LoginOutcome::CallbackCode(input) | LoginOutcome::ManualCode(input) => input,
+    let (input, pending_callback) = match outcome {
+        LoginOutcome::CallbackCode(input, stream) => (input, stream),
+        LoginOutcome::ManualCode(input) => (input, None),
         LoginOutcome::Cancelled => {
             return Err(login_cancelled(presenter, config.provider_id));
         }
@@ -688,21 +735,48 @@ async fn run_pkce_login_with_mode<'a>(
         }
     };
 
-    // Token exchange runs OUTSIDE the select so a timeout firing mid-POST
-    // cannot drop the POST future and consume the auth code irrecoverably.
-    match exchange(&config, &input, &state, &redirect_uri, &verifier, budget)
-        .await
-        .and_then(finalize_credential)
-    {
+    let exchange = exchange(&config, &input, &state, &redirect_uri, &verifier, budget);
+    let result = tokio::select! {
+        biased;
+        cancelled = cancellation.as_mut() => {
+            cancelled?;
+            if openrouter {
+                return Err(login_cancelled(presenter, config.provider_id));
+            }
+            Err(ProviderError::LoginCancelled { provider_id: config.provider_id.to_owned() })
+        }
+        result = exchange => result,
+        _ = budget.elapsed() => Err(ProviderError::Timeout),
+    }
+    .and_then(finalize_credential);
+    if let Some(mut stream) = pending_callback {
+        let (status, page) = if result.is_ok() {
+            (
+                "HTTP/1.1 200 OK",
+                oauth_success_html(CALLBACK_SUCCESS_MESSAGE),
+            )
+        } else {
+            (
+                "HTTP/1.1 502 Bad Gateway",
+                oauth_error_html(CALLBACK_FAILURE_MESSAGE, None),
+            )
+        };
+        // The exchange outcome is authoritative even if the browser disconnects.
+        let _ = budget
+            .wait(write_callback_page(&mut stream, status, &page))
+            .await;
+    }
+
+    match result {
         Ok(cred) => {
             presenter.notify_success();
             Ok(cred)
         }
         Err(e) => {
-            presenter.notify_failure(if matches!(e, ProviderError::Timeout) {
-                "timeout"
-            } else {
-                "token exchange failed"
+            presenter.notify_failure(match e {
+                ProviderError::LoginCancelled { .. } => "login cancelled",
+                ProviderError::Timeout => "timeout",
+                _ => "token exchange failed",
             });
             Err(e)
         }
@@ -710,8 +784,7 @@ async fn run_pkce_login_with_mode<'a>(
 }
 
 /// Accept loopback callbacks until one matches the configured route, parse
-/// `code`+`state` from its query, validate `state` against the expected CSRF
-/// token, and write a minimal HTTP 200 response (no secret) before resolving.
+/// `code`+`state` from its query and return the validated input with its socket.
 /// pi `callback-server.ts` answers any request whose method is not GET or
 /// whose pathname differs from the flow's (random, for OpenRouter) callback
 /// path with a 404 page and keeps waiting - the route check is OpenRouter's
@@ -722,7 +795,7 @@ async fn accept_one_callback(
     expected_state: &str,
     expected_path: &str,
     parse_input: InputParser,
-) -> Result<AuthzInput, CallbackFail> {
+) -> Result<(AuthzInput, TcpStream), CallbackFail> {
     let Some(listener) = listener else {
         // No callback server could be bound: this arm never wins.
         return std::future::pending().await;
@@ -746,12 +819,6 @@ async fn accept_one_callback(
                 )));
             }
         }
-        // Parse and validate the request before telling the browser the login
-        // succeeded. A valid callback gets 200 + "Login complete"; an invalid
-        // or state-mismatched callback gets a fixed secret-free 400. A response
-        // is written and flushed before resolving on this path so a racing
-        // manual-code-wins cancellation leaves a clean response. (An earlier read
-        // error or an oversize request aborts without a response.)
         let req = std::str::from_utf8(&buf)
             .map_err(|_| CallbackFail::Parse(callback_input_error(PkceInputError::InvalidUtf8)))?;
         let mut parts = req.split(' ');
@@ -766,39 +833,40 @@ async fn accept_one_callback(
             write_callback_page(
                 &mut stream,
                 "HTTP/1.1 404 Not Found",
-                "Callback route not found.",
+                &oauth_error_html("Callback route not found.", None),
             )
             .await
             .map_err(CallbackFail::Io)?;
             continue;
         }
         let target = target.expect("route_matches checked a target");
-        let code_result = parse_input(target, expected_state, PkceInputKind::Callback);
-        let (status_line, body) = match &code_result {
-            Ok(_) => (
-                "HTTP/1.1 200 OK",
-                "Login complete, you may close this window.",
-            ),
-            Err(_) => (
-                "HTTP/1.1 400 Bad Request",
-                "Login failed, return to the terminal.",
-            ),
+        return match parse_input(target, expected_state, PkceInputKind::Callback) {
+            Ok(input) => Ok((input, stream)),
+            Err(error) => {
+                write_callback_page(
+                    &mut stream,
+                    "HTTP/1.1 400 Bad Request",
+                    &oauth_error_html(CALLBACK_FAILURE_MESSAGE, None),
+                )
+                .await
+                .map_err(CallbackFail::Io)?;
+                Err(CallbackFail::Parse(error))
+            }
         };
-        write_callback_page(&mut stream, status_line, body)
-            .await
-            .map_err(CallbackFail::Io)?;
-        return code_result.map_err(CallbackFail::Parse);
     }
 }
 
-/// Write and flush one minimal plaintext callback response page.
+const CALLBACK_SUCCESS_MESSAGE: &str = "Login complete, you may close this window.";
+const CALLBACK_FAILURE_MESSAGE: &str = "Login failed, return to the terminal.";
+
+/// Write and flush one self-contained callback page with caching disabled.
 async fn write_callback_page(
     stream: &mut TcpStream,
     status_line: &str,
     body: &str,
 ) -> io::Result<()> {
     let resp = format!(
-        "{status_line}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "{status_line}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     );
@@ -852,7 +920,13 @@ pub async fn exchange_authorization_code(
                 ("client_id", config.client_id.as_str()),
                 ("code_verifier", verifier),
             ];
-            let send = config.client.post(&config.token_url).form(&params).send();
+            let request = config.client.post(&config.token_url).form(&params);
+            let request = if config.provider_id == radius::PROVIDER_ID {
+                request.header(reqwest::header::ACCEPT, "application/json")
+            } else {
+                request
+            };
+            let send = request.send();
             unwrap_response(budget.wait(send).await, "token exchange failed").await?
         }
     };
@@ -887,8 +961,13 @@ pub async fn exchange_authorization_code(
         account_id: None,
         enterprise_domain: None,
         available_model_ids: None,
+        available_classifier_model_ids: None,
         client_id: None,
-        scopes: None,
+        scopes: if config.provider_id == radius::PROVIDER_ID {
+            token.scope.as_ref().and_then(radius::granted_scopes)
+        } else {
+            None
+        },
     })
 }
 
@@ -910,9 +989,7 @@ pub enum RefreshFieldPolicy {
 /// auto-relogin). Under `Lenient`, a missing `refresh_token` in the response
 /// reuses the old one (RFC 6749 §6) and a missing `expires_in` yields
 /// `expires_at = None` (documented always-refresh); `Strict` fails typed on
-/// any missing field. The stored expiry is always the real service
-/// expiry: the single five-minute near-expiry correction is
-/// [`OAuthCredential::needs_refresh`](crate::auth::OAuthCredential::needs_refresh).
+/// any missing field. The stored expiry is the real service expiry.
 #[allow(clippy::too_many_arguments)] // flat scalar refresh inputs; a params struct would not deepen the seam
 pub async fn refresh_oauth_token(
     client: &reqwest::Client,
@@ -1009,6 +1086,7 @@ pub async fn refresh_oauth_token(
         scopes: cred.scopes.clone(),
         enterprise_domain: cred.enterprise_domain.clone(),
         available_model_ids: cred.available_model_ids.clone(),
+        available_classifier_model_ids: cred.available_classifier_model_ids.clone(),
     })
 }
 

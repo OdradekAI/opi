@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures_util::Stream;
 use opi_agent::hooks::{AgentHooks, InitialTurnContext, PreparationEvidence};
 use opi_agent::loop_types::NextTurnState;
-use opi_agent::{Agent, AgentError, AgentLoopConfig, AgentMessage, AgentRunResult};
+use opi_agent::{Agent, AgentError, AgentEvent, AgentLoopConfig, AgentMessage, AgentRunResult};
 use opi_ai::message::Message;
 use opi_ai::provider::{EventStream, Provider, ProviderError, Request};
 use opi_ai::stream::{AssistantStreamEvent, StopReason};
@@ -315,6 +315,19 @@ async fn cancelling_agent_or_summary_joins_the_uncooperative_source() {
             mut released,
             dispatched,
         } = fixture(mode);
+        let turns = Arc::new(Mutex::new(Vec::new()));
+        let _subscription = agent.subscribe(Box::new({
+            let turns = turns.clone();
+            move |event| {
+                if let AgentEvent::TurnEnd {
+                    message: AgentMessage::Llm(Message::Assistant(message)),
+                    ..
+                } = event
+                {
+                    turns.lock().unwrap().push(message.clone());
+                }
+            }
+        }));
         let (mut operation, cancel) = operation(&mut agent, mode);
         bounded(async {
             tokio::select! {
@@ -335,6 +348,16 @@ async fn cancelling_agent_or_summary_joins_the_uncooperative_source() {
             "{mode:?}: cancellation returns after source release"
         );
         assert!(events.is_closed());
+        if mode == Mode::Turn {
+            let turns = turns.lock().unwrap();
+            let [message] = turns.as_slice() else {
+                panic!("one terminal assistant is required");
+            };
+            assert_eq!(message.stop_reason, StopReason::Aborted);
+            assert_eq!(message.provider, "controlled");
+            assert_eq!(message.model, "model");
+            assert_eq!(message.wire, Some(opi_ai::WireApi::OpenAiCompletions));
+        }
         assert_eq!(
             result
                 .messages()

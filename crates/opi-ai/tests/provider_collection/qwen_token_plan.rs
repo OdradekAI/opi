@@ -1,4 +1,4 @@
-//! Qwen Token Plan's fixed Pi 1.5 catalog and OpenAI Completions behavior.
+//! Qwen Token Plan's fixed Pi 1.6.1 catalog and OpenAI Completions behavior.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,
@@ -16,8 +16,6 @@ const PROVIDER: &str = "qwen-token-plan";
 const FIXTURE_KEY: &str = "fixture-qwen-token-plan-key";
 const PUBLISHED_IDS: [&str; 21] = [
     "MiniMax-M2.5",
-    "deepseek-v3.2",
-    "deepseek-v4-flash",
     "deepseek-v4-flash-0731",
     "deepseek-v4-pro",
     "deepseek-v4-pro-0813",
@@ -36,6 +34,8 @@ const PUBLISHED_IDS: [&str; 21] = [
     "qwen3.7-plus",
     "qwen3.8-flash",
     "qwen3.8-max",
+    "qwen4-max",
+    "qwen4-max-preview",
 ];
 
 fn builtin_models(overrides: &BuiltinOverrides) -> Models {

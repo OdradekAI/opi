@@ -129,6 +129,11 @@ impl ClassifierApi<CloudflareSystemOneOptions> for CloudflareWorkersAiSystemOneA
             // pi `resolveCloudflareModel`: the account placeholder
             // materializes from the resolved provider env; a missing value
             // keeps the literal placeholder.
+            let account = auth
+                .env
+                .get("CLOUDFLARE_ACCOUNT_ID")
+                .map(secrecy::ExposeSecret::expose_secret)
+                .or(auth.account_id.as_deref());
             let base = crate::auth::builtin::effective_base_url(
                 &record.provider_id,
                 &record.base_url,
@@ -136,7 +141,7 @@ impl ClassifierApi<CloudflareSystemOneOptions> for CloudflareWorkersAiSystemOneA
             )
             .replace(
                 CLOUDFLARE_ACCOUNT_ID,
-                auth.account_id.as_deref().unwrap_or(CLOUDFLARE_ACCOUNT_ID),
+                account.unwrap_or(CLOUDFLARE_ACCOUNT_ID),
             );
             let transport = SystemOneTransport {
                 api_id: CLOUDFLARE_WORKERS_AI_SYSTEM_ONE_API_ID,
@@ -164,8 +169,20 @@ impl ClassifierApi<CloudflareSystemOneOptions> for CloudflareWorkersAiSystemOneA
     }
 }
 
-fn image_input(record: &ClassifierModelRecord) -> Option<crate::classifier::ClassifierImageInput> {
-    record.compat.as_ref().and_then(|compat| compat.image_input)
+fn image_input(record: &ClassifierModelRecord) -> crate::classifier::ClassifierImageInput {
+    use crate::classifier::ClassifierImageInput;
+
+    record
+        .compat
+        .as_ref()
+        .and_then(|compat| compat.image_input)
+        .unwrap_or_else(|| {
+            if record.id.starts_with("@cf/cloudflare/clef") {
+                ClassifierImageInput::Images
+            } else {
+                ClassifierImageInput::Assets
+            }
+        })
 }
 
 /// Wrap the System One wire request in Cloudflare's `{model, input}`
@@ -185,7 +202,7 @@ fn cloudflare_payload(body: serde_json::Value) -> serde_json::Value {
 }
 
 /// Unwrap Cloudflare's response envelope into the System One output record
-/// (`{answers, usage}`), redacting upstream failure details.
+/// (`{id, answers, usage}`), redacting upstream failure details.
 fn cloudflare_output(body: &serde_json::Value, label: &str) -> Result<serde_json::Value, String> {
     let unexpected = || format!("{label} returned an unexpected response");
     let record = || -> Option<&serde_json::Value> { body.is_object().then_some(body) };

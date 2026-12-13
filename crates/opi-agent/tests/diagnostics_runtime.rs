@@ -224,7 +224,10 @@ fn diagnostic_details_round_trip_through_redaction() {
         "prompt": "hidden system prompt",
         "api_key": "sk-ant-1234567890abcdefghijklmnopqrstuv"
     }));
-    let redacted = diag.redacted_details(RedactionMode::Summary).unwrap();
+    let redacted = diag
+        .redacted_payload(RedactionMode::Summary)
+        .details
+        .unwrap();
     assert_eq!(redacted["retry_after_ms"], 2000);
     assert_eq!(redacted["prompt"], "[REDACTED]");
     assert_eq!(redacted["api_key"], "[REDACTED]");

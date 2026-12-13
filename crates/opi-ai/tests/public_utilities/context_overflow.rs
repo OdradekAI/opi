@@ -1,7 +1,9 @@
 //! Overflow and recoverable-length classification on canonical assistant messages.
 
 use opi_ai::ApiKind;
-use opi_ai::message::{AssistantMessage, is_context_overflow, is_recoverable_length};
+use opi_ai::message::{
+    AssistantMessage, get_overflow_patterns, is_context_overflow, is_recoverable_length,
+};
 use opi_ai::stream::{StopReason, Usage};
 
 fn diagnostic_message(
@@ -128,6 +130,39 @@ fn context_overflow_uses_the_leading_http_413_status() {
     for stop in [StopReason::Aborted, StopReason::Stop] {
         let message = diagnostic_message("openai", stop, Some("413"), Usage::unknown());
         assert!(!is_context_overflow(&message, None), "stop={stop:?}");
+    }
+}
+
+#[test]
+fn overflow_patterns_use_pi_character_classes_and_identifier_boundaries() {
+    let patterns = get_overflow_patterns();
+    assert_eq!(patterns.len(), 27);
+    for (index, diagnostic, expected) in [
+        (2, "not_request_too_large", false),
+        (2, "request_too_large_extra", false),
+        (2, "éReQuEsT_ToO_LaRgEſ", true),
+        (4, "exceedſ the context window", false),
+        (7, "input token count\rexceeds the maximum", false),
+        (7, "input token count\u{2028}exceeds the maximum", false),
+        (7, "input token count\u{0085}exceeds the maximum", true),
+        (8, "maximum prompt length is ١٢", false),
+    ] {
+        assert_eq!(
+            patterns[index].is_match(diagnostic),
+            expected,
+            "{diagnostic:?}"
+        );
+        let message = diagnostic_message(
+            "openai",
+            StopReason::Error,
+            Some(diagnostic),
+            Usage::unknown(),
+        );
+        assert_eq!(
+            is_context_overflow(&message, None),
+            expected,
+            "{diagnostic:?}"
+        );
     }
 }
 

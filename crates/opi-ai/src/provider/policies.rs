@@ -49,6 +49,8 @@ pub struct ResponsesConfig {
     pub source: OpenAiResponsesSourceCompat,
     pub store: Option<bool>,
     pub reasoning_effort: Option<String>,
+    /// Include `session-id` for the OpenAI format. `CustomOptIn` also uses
+    /// this flag to decide whether to generate any session affinity.
     pub send_session_id_header: bool,
 }
 
@@ -68,8 +70,11 @@ impl Default for ResponsesConfig {
 #[cfg(feature = "provider-openai-responses")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResponsesAffinityPolicy {
+    /// Generate affinity while request caching is allowed.
     Direct,
+    /// Omit generated affinity for the route.
     CustomDisabled,
+    /// Generate affinity while request caching and the route's flag allow it.
     CustomOptIn,
 }
 
@@ -81,5 +86,6 @@ pub struct OpenAiResponsesRoutePolicy {
     pub(crate) auth_invalid_policy: AuthInvalidPolicy,
     pub(crate) affinity_policy: ResponsesAffinityPolicy,
     pub(crate) copilot_headers: bool,
+    pub(crate) opencode_session_header: bool,
     pub(crate) chatgpt_signin: Option<bool>,
 }

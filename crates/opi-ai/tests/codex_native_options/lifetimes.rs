@@ -192,11 +192,11 @@ async fn idle_pool_expires_on_next_acquire_at_five_minutes() {
 }
 
 #[tokio::test]
-async fn releases_reset_idle_but_not_fifty_five_minute_connection_age() {
-    for (last_millis, expired) in [(179_999, false), (180_000, true), (180_001, true)] {
+async fn releases_reset_idle_but_not_forty_five_minute_connection_age() {
+    for (last_millis, expired) in [(59_999, false), (60_000, true), (60_001, true)] {
         let peer = PoolPeer::new(false).await;
         drain(peer.call()).await;
-        for _ in 0..13 {
+        for _ in 0..11 {
             advance(Duration::from_secs(4 * 60)).await;
             drain(peer.call()).await;
         }
@@ -209,7 +209,7 @@ async fn releases_reset_idle_but_not_fifty_five_minute_connection_age() {
         {
             let frames = peer.creates.lock().unwrap();
             let (id, body) = frames.last().unwrap();
-            assert_eq!(*id != 1, expired, "age 52 minutes + {last_millis}ms");
+            assert_eq!(*id != 1, expired, "age 44 minutes + {last_millis}ms");
             assert_eq!(body.get("previous_response_id").is_none(), expired);
             assert_eq!(
                 body["input"].as_array().unwrap().len(),

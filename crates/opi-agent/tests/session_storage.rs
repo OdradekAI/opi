@@ -668,6 +668,42 @@ fn writer_truncates_incomplete_tail_preserving_trailing_newline() {
 }
 
 #[test]
+fn interrupted_utf8_tail_recovers_but_invalid_committed_text_fails_closed() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("interrupted.jsonl");
+    let mut writer = SessionWriter::create(&path, make_header("split-utf8")).unwrap();
+    writer
+        .append_batch(|batch| {
+            batch.append(&test_message_entry("one", "first"))?;
+            batch.append(&test_message_entry("two", "second"))
+        })
+        .unwrap();
+    drop(writer);
+    let prefix = std::fs::read(&path).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    file.write_all(&vec![b'x'; 96 * 1024]).unwrap();
+    file.write_all(&[0xf0, 0x9f]).unwrap();
+    drop(file);
+    let (_, rows, recovery) = SessionReader::read_with_recovery(&path).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(recovery.truncated_line);
+    drop(SessionWriter::open(&path).unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), prefix);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(&[0xf0, b'\n'])
+        .unwrap();
+    assert!(SessionReader::read_with_recovery(&path).is_err());
+    assert!(SessionWriter::open(&path).is_err());
+}
+
+#[test]
 fn writer_truncates_all_when_no_newline_in_file() {
     // Edge case: a file whose only content is an incomplete line (no newline
     // at all). SessionWriter::open should truncate to empty, leaving only the

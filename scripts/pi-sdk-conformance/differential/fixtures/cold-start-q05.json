@@ -1,0 +1,17 @@
+{
+  "configurations": {
+    "minimum": {"provider": "faux", "api": "faux", "model": "faux-1", "providers": 1},
+    "single": {"provider": "anthropic", "api": "anthropic-messages", "model": "claude-haiku-4-5", "providers": 1},
+    "full": {"provider": "anthropic", "api": "anthropic-messages", "model": "claude-haiku-4-5", "providers": 43}
+  },
+  "preflight_pairs": 3,
+  "warmup_pairs": 5,
+  "scored_pairs": 32,
+  "bootstrap_seed": 16108,
+  "bootstrap_resamples": 20000,
+  "confidence": 0.95,
+  "minimum_clock_units": 100,
+  "max_rust_pi": 1.10,
+  "startup_aggregate": "median",
+  "peak_rss_aggregate": "max"
+}

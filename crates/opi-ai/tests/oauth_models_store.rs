@@ -72,6 +72,7 @@ mod default_memory_store {
                     client_id: None,
                     enterprise_domain: None,
                     available_model_ids: None,
+                    available_classifier_model_ids: None,
                     scopes: None,
                 })
             })

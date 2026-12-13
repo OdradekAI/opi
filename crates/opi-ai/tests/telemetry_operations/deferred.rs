@@ -1,8 +1,8 @@
 //! Frozen telemetry across Deferred submit, fetch, cancel and handle serialization.
 
 use std::sync::Arc;
-use std::task::Context as TaskContext;
 
+use futures_util::StreamExt;
 use opi_ai::api::contract::{DeferredApi, DeferredCancelCall, DeferredFetchCall, SimpleOptions};
 use opi_ai::auth::{AuthProvenanceSource, ResolvedAuth};
 use opi_ai::models::Models;
@@ -155,8 +155,7 @@ async fn deferred_submit_fetch_and_cancel_freeze_the_context_and_the_handle_stay
         .await
         .expect("deferred cancel succeeds");
 
-    // Abandonment: a fetched stream polled once then dropped runs one
-    // scoped drop section in the backend.
+    // Joining the fetch also observes the deferred backend's scoped Drop.
     let mut stream = models.stream_deferred(
         &handle,
         DeferredFetchCall {
@@ -164,13 +163,14 @@ async fn deferred_submit_fetch_and_cancel_freeze_the_context_and_the_handle_stay
             ..Default::default()
         },
     );
-    let waker = futures_util::task::noop_waker();
-    let mut cx = TaskContext::from_waker(&waker);
-    let first = dispatcher::with_default(&b_dispatch, || {
-        futures_util::StreamExt::poll_next_unpin(&mut stream, &mut cx)
-    });
-    assert!(first.is_ready());
-    drop(stream);
+    assert!(
+        await_under_ambient(&b_dispatch, stream.next())
+            .await
+            .is_some()
+    );
+    await_under_ambient(&b_dispatch, stream.result_after_cleanup())
+        .await
+        .expect("deferred stream is released");
 
     let spans = probe_spans(&a_recording);
     assert_all_parented(&spans, parent_id);

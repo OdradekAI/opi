@@ -6,9 +6,9 @@
   },
   "source": "opi",
   "artifact": {
-    "sha256": "3b2481f38cf5e0532d12962b25617aee9458ea7463c83aaf8a34af99c5af277e"
+    "sha256": "1e81abbaaac56844c184bb943f2fe6168d550a23b66e1653656ca57aa32b76e5"
   },
-  "structure_sha256": "4a18066209dbb48dee5fc8d9ca253ea98d5e085ba8dd5e8fef4207bce0ffaa54",
+  "structure_sha256": "ee2e407f473c6a099b57c497232a3704df59621b3bf4458309f3318177f88157",
   "providers": [
     "amazon-bedrock",
     "ant-ling",
@@ -41,6 +41,7 @@
     "qwen-token-plan",
     "qwen-token-plan-cn",
     "qwen-token-plan-individual",
+    "qwen-token-plan-individual-cn",
     "radius",
     "together",
     "typesafe",

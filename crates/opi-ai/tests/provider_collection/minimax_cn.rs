@@ -1,4 +1,4 @@
-//! MiniMax CN's fixed Pi 1.5 catalog and Anthropic Messages behavior.
+//! MiniMax CN's fixed Pi 1.6.1 catalog and Anthropic Messages behavior.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,

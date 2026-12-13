@@ -8,7 +8,7 @@ use http::header::{HeaderName, HeaderValue};
 use tokio_util::sync::CancellationToken;
 
 use crate::credential::BoxAuthFuture;
-use crate::message::{InputContent, Message, OutputContent};
+use crate::message::Message;
 use crate::model_info::ThinkingLevel;
 use crate::stream::AssistantStreamEvent;
 
@@ -23,15 +23,16 @@ use operation::{DeferredApi, SimpleOptions};
 /// Per-attempt dispatch context for providers that stamp retry-observability
 /// wire headers (task 20.20, `amz-sdk-invocation-id`/`amz-sdk-request`).
 ///
-/// One invocation id is generated per logical call; the 1-based attempt
-/// index and the frozen total budget advance per send of the frozen payload.
+/// Bedrock keeps the invocation ID across retries of one command and
+/// generates a fresh ID for a rebuilt strict-tool command. The 1-based
+/// index advances per dispatch of the frozen payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptContext {
-    /// The logical call's stable invocation identifier.
+    /// The episode's stable invocation identifier.
     pub invocation_id: String,
     /// 1-based attempt index within the episode.
     pub attempt: u32,
-    /// The frozen total attempt budget.
+    /// The frozen attempt limit per episode.
     pub max_attempts: u32,
     /// The payload variant this attempt dispatches (task 20.11): the
     /// ordinary frozen payload, or the single rebuilt strict-downgrade
@@ -88,13 +89,7 @@ pub trait Provider: Send + Sync {
     /// unsupported thinking level for wire-native validation instead of
     /// clamping it to the nearest catalog level.
     fn prepare_simple_request(&self, model: &ModelInfo, request: &mut Request) {
-        if request.thinking.enabled
-            && let Some(level) = model
-                .thinking_level_map
-                .nearest_supported(request.thinking.level)
-        {
-            request.thinking.level = level;
-        }
+        crate::request_options::prepare_simple_thinking(model, request);
     }
 
     /// Decide whether an authenticated route may expose one catalog model.
@@ -122,25 +117,22 @@ pub trait Provider: Send + Sync {
         if !request.thinking.enabled {
             return;
         }
-        let numeric_anthropic = matches!(
-            &model.compat,
-            crate::WireCompat::AnthropicMessages(compat) if !compat.force_adaptive_thinking
-        );
+        use crate::request_options::{
+            MIN_ANSWER_TOKENS, adjust_max_tokens_for_thinking,
+            clamp_thinking_budget_to_answer_room, is_anthropic_token_budget,
+            thinking_budget_for_level,
+        };
+        let numeric_anthropic = is_anthropic_token_budget(model);
         let numeric_bedrock = model.wire_api == crate::WireApi::BedrockConverseStream
             && !crate::model_info::supports_bedrock_adaptive_thinking(
                 &model.id,
                 &model.display_name,
             );
         if (numeric_anthropic || numeric_bedrock) && request.thinking.budget_tokens.is_none() {
-            request.thinking.budget_tokens = Some(match request.thinking.level {
-                crate::ThinkingLevel::Minimal => 1_024,
-                crate::ThinkingLevel::Low => 2_048,
-                crate::ThinkingLevel::Medium => 8_192,
-                crate::ThinkingLevel::High
-                | crate::ThinkingLevel::XHigh
-                | crate::ThinkingLevel::Max => 16_384,
-                crate::ThinkingLevel::None => 1_024,
-            });
+            request.thinking.budget_tokens = Some(
+                thinking_budget_for_level(request.thinking.level, None)
+                    .unwrap_or(MIN_ANSWER_TOKENS),
+            );
         }
         let numeric_claude = numeric_anthropic
             || (numeric_bedrock
@@ -151,14 +143,20 @@ pub trait Provider: Send + Sync {
             && let (Some(budget), Some(limit)) =
                 (request.thinking.budget_tokens, request.max_tokens)
         {
-            let combined = limit
-                .saturating_add(budget)
-                .min(model.capabilities.max_output_tokens);
+            let (combined, budget) = adjust_max_tokens_for_thinking(
+                Some(limit),
+                model.capabilities.max_output_tokens,
+                budget,
+            );
             request.max_tokens =
                 Some(context_available.map_or(combined, |available| combined.min(available)));
+            request.thinking.budget_tokens = Some(budget);
         }
-        if let (Some(budget), Some(limit)) = (request.thinking.budget_tokens, request.max_tokens) {
-            request.thinking.budget_tokens = Some(budget.min(limit.saturating_sub(1_024)));
+        if let (Some(budget), Some(limit)) = (request.thinking.budget_tokens, request.max_tokens)
+            && (limit > 0 || model.wire_api != crate::WireApi::OpenAiCompletions)
+        {
+            request.thinking.budget_tokens =
+                Some(clamp_thinking_budget_to_answer_room(budget, limit));
         }
     }
 
@@ -253,13 +251,28 @@ pub trait Provider: Send + Sync {
         self.stream_resource_attempt(request, auth, attempt, resources)
     }
 
-    /// The provider's protocol-default acquisition policy for ordinary
-    /// [`prepare_call`](crate::Models::prepare_call) entries (AIR-007).
-    /// Helper/Codex wires default to zero extra sends; a provider that owns a
-    /// retry protocol (Bedrock's frozen Smithy configuration) returns it
-    /// here. An explicit per-call policy still overrides this default.
+    /// The provider's static protocol-default acquisition policy. Helper and
+    /// Codex wires default to zero extra sends. Providers can resolve a
+    /// call-specific default via [`Self::resolve_acquisition_policy_for_call`].
     fn acquisition_policy_default(&self) -> crate::retry::AcquisitionPolicy {
         crate::retry::AcquisitionPolicy::default()
+    }
+
+    /// Resolve the default acquisition policy without a call's authentication
+    /// snapshot. The default call-aware resolver uses this policy.
+    fn resolve_acquisition_policy(&self) -> Result<crate::retry::AcquisitionPolicy, ProviderError> {
+        Ok(self.acquisition_policy_default())
+    }
+
+    /// Resolve the default acquisition policy once after authentication, before
+    /// the first model attempt. Providers can use the supplied auth snapshot
+    /// for scoped settings and read additional client configuration. An
+    /// explicit per-call policy bypasses this lookup.
+    fn resolve_acquisition_policy_for_call<'a>(
+        &'a self,
+        _auth: &'a crate::auth::ResolvedAuth,
+    ) -> BoxAuthFuture<'a, Result<crate::retry::AcquisitionPolicy, ProviderError>> {
+        Box::pin(async move { self.resolve_acquisition_policy() })
     }
 
     /// The provider's session-scoped connection resource owner, if any
@@ -321,7 +334,8 @@ pub enum CacheRetention {
     /// Preserve provider defaults — no explicit cache/affinity signal.
     #[default]
     None,
-    /// Suppress all cache-control and session-affinity fields on the wire.
+    /// Suppress generated cache-control and session-affinity fields and
+    /// Anthropic Messages continuation.
     Disabled,
     /// Ordinary ephemeral cache markers.
     Short,
@@ -386,13 +400,16 @@ pub struct Request {
     /// Additional HTTP headers appended to the outbound request. Headers with
     /// names that appear in the provider-managed auth set (e.g. `authorization`,
     /// `x-api-key`) are rejected with [`ProviderError::RequestFailed`] before
-    /// any network call. Default empty.
+    /// any network call. Ordinary OpenAI Responses accepts explicit affinity
+    /// values for `session-id`, `x-client-request-id`, and `x-session-id`.
+    /// Default empty.
     pub extra_headers: Vec<(String, String)>,
     /// Cache-control and session-affinity hint for this request.
     pub cache_retention: CacheRetention,
-    /// Opaque session identifier carried through the agent loop so providers
-    /// can map it to session-affinity or prompt-cache-key headers. `None` means
-    /// no session is active.
+    /// Opaque session identifier for provider affinity and prompt caching.
+    /// Anthropic Messages uses a nonempty ID for server-side message threads.
+    /// Anthropic and Bedrock also use the ID to remember strict-tool limits
+    /// across calls. `None` leaves the call outside that session memory.
     pub session_id: Option<String>,
     /// Functional callbacks (task 20.51): header transform, payload,
     /// response, and raw-event observers applied by the real direct adapters
@@ -408,29 +425,43 @@ pub struct Request {
 }
 
 impl Request {
+    /// Supply environment values to the authentication resolver for this
+    /// logical Models call. They remain local and are never serialized.
+    pub fn with_auth_env(mut self, env: crate::auth::AuthEnv) -> Self {
+        self.callbacks.set_auth_env(env);
+        self
+    }
+
+    /// Supply a candidate API key to the selected Models chat credential method.
+    ///
+    /// The route's resolver decides whether to accept the key. Its resolved
+    /// scheme, endpoint and header rules still govern dispatch. Direct calls
+    /// with injected [`crate::ResolvedAuth`] use that explicit binding.
+    pub fn with_auth_api_key(mut self, key: secrecy::SecretString) -> Self {
+        self.callbacks.set_auth_api_key(key);
+        self
+    }
+
+    /// Set the call's client identity for OpenAI Chat Completions, ordinary
+    /// Responses, Anthropic Messages, Gemini GenerateContent and native Mistral. The call's
+    /// fields override [collection defaults](crate::Models::set_chat_identity).
+    /// Provider, model and request headers have priority over identity defaults.
+    pub fn with_client_identity(mut self, identity: crate::identity::ClientIdentity) -> Self {
+        self.callbacks.client_identity = Some(std::sync::Arc::new(identity));
+        self
+    }
+
     /// Returns true when any user or tool-result message contains image content.
     pub fn contains_image_content(&self) -> bool {
-        self.context.messages().iter().any(|message| match message {
-            Message::User(user) => user
-                .content
-                .iter()
-                .any(|content| matches!(content, InputContent::Image { .. })),
-            Message::ToolResult(tool_result) => tool_result
-                .content
-                .iter()
-                .any(|content| matches!(content, OutputContent::Image { .. })),
-            _ => false,
-        })
+        self.context.messages().iter().any(Message::has_input_image)
     }
 }
 
 /// Validate extra headers supplied on a [`Request`].
 ///
-/// Rejects header names that are empty, contain control characters, or match
-/// the provider-managed auth header set. Reserved-name rejection reuses the
-/// single canonical `RESERVED_PROVIDER_HEADERS` list in
-/// `types::headers` shared with `ProviderHeaders`, so every wire enforces
-/// the same gate.
+/// The shared admission rejects empty and malformed names and the reserved
+/// names listed in `types::headers`. Ordinary OpenAI Responses resolves its
+/// three affinity fields through its own wire rules.
 ///
 /// Returns `Err(ProviderError::RequestFailed(...))` on the first invalid header.
 pub fn validate_extra_headers(headers: &[(String, String)]) -> Result<(), ProviderError> {

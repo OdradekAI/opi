@@ -1,6 +1,9 @@
 use opi_ai::model_info::{ThinkingLevel, WireApi, WireCompat};
 use opi_coding_agent::config::{ConfigError, ConfigSource, load_config_file, resolve_config};
 
+#[path = "custom_provider_map/configured_auth.rs"]
+mod configured_auth;
+
 static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn lock_env() -> std::sync::MutexGuard<'static, ()> {
@@ -167,6 +170,7 @@ thinking_level_map = { off = true, minimal = "low", xhigh = false, max = false }
 [providers.custom.acme.models.compat]
 api = "anthropic-messages"
 supports_eager_tool_input_streaming = false
+supports_message_threads = true
 
 [providers.custom.acme.models.pricing]
 input = 3.0
@@ -243,6 +247,7 @@ send_session_id_header = false
         claude.compat,
         WireCompat::AnthropicMessages(ref compat)
             if !compat.supports_eager_tool_input_streaming
+                && compat.supports_message_threads == Some(true)
     ));
     assert!(matches!(
         provider.models[1].compat,
@@ -391,6 +396,64 @@ max_output_tokens = 1
 "#,
         ),
         (
+            "Responses affinity header in a mixed-wire profile",
+            r#"[providers.custom.bad]
+base_url = "https://fixture.invalid"
+api = "openai-responses"
+headers = { "session-id" = "secret" }
+[[providers.custom.bad.models]]
+id = "responses"
+context_window = 8192
+max_output_tokens = 512
+[[providers.custom.bad.models]]
+id = "chat"
+api = "openai-completions"
+context_window = 8192
+max_output_tokens = 512
+"#,
+        ),
+        (
+            "reserved authentication header in a Responses-only profile",
+            r#"[providers.custom.bad]
+base_url = "https://fixture.invalid"
+api = "openai-responses"
+headers = { Authorization = "secret" }
+[[providers.custom.bad.models]]
+id = "responses"
+context_window = 8192
+max_output_tokens = 512
+"#,
+        ),
+        (
+            "Anthropic beta in a mixed-wire profile",
+            r#"[providers.custom.bad]
+base_url = "https://fixture.invalid"
+api = "anthropic-messages"
+headers = { "Anthropic-Beta" = "fixture-beta" }
+[[providers.custom.bad.models]]
+id = "messages"
+context_window = 8192
+max_output_tokens = 512
+[[providers.custom.bad.models]]
+id = "chat"
+api = "openai-completions"
+context_window = 8192
+max_output_tokens = 512
+"#,
+        ),
+        (
+            "reserved authentication header in an Anthropic-only profile",
+            r#"[providers.custom.bad]
+base_url = "https://fixture.invalid"
+api = "anthropic-messages"
+headers = { "X-API-Key" = "secret" }
+[[providers.custom.bad.models]]
+id = "messages"
+context_window = 8192
+max_output_tokens = 512
+"#,
+        ),
+        (
             "invalid auth combination",
             r#"[providers.custom.bad]
 api_key_env = "KEY"
@@ -436,6 +499,24 @@ fn wrong_wire_custom_compat_fields_fail_at_load() {
             "openai-completions",
             "supports_temperature = false",
             "compat.supports_temperature",
+        ),
+        (
+            "Anthropic rejects the Responses cache key mode",
+            "anthropic-messages",
+            "prompt_cache_key_mode = \"disabled\"",
+            "compat.prompt_cache_key_mode",
+        ),
+        (
+            "Chat rejects the Responses cache key mode",
+            "openai-completions",
+            "prompt_cache_key_mode = \"disabled\"",
+            "compat.prompt_cache_key_mode",
+        ),
+        (
+            "Responses rejects the Anthropic threads flag",
+            "openai-responses",
+            "supports_message_threads = true",
+            "compat.supports_message_threads",
         ),
     ];
 
@@ -1000,7 +1081,7 @@ max_output_tokens = 8192
 
 #[tokio::test]
 #[allow(clippy::await_holding_lock)] // Serializes process-env mutation; awaited local HTTP work never re-acquires this lock.
-async fn custom_responses_affinity_requires_explicit_true_compat() {
+async fn custom_responses_affinity_defaults_and_opt_out_reach_the_wire() {
     use futures_util::StreamExt;
     use opi_ai::provider::{CacheRetention, Request, ThinkingConfig};
     use opi_ai::{AuthProvenanceSource, CompatMetadata, Models};
@@ -1011,6 +1092,14 @@ async fn custom_responses_affinity_requires_explicit_true_compat() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let _env_lock = lock_env();
+    let scenarios = [
+        ("omitted", CacheRetention::None, true, true),
+        ("auto", CacheRetention::None, true, true),
+        ("enabled", CacheRetention::None, true, true),
+        ("mode-disabled", CacheRetention::None, false, true),
+        ("enabled", CacheRetention::Disabled, false, false),
+        ("legacy-disabled", CacheRetention::None, false, false),
+    ];
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
@@ -1022,7 +1111,7 @@ async fn custom_responses_affinity_requires_explicit_true_compat() {
                      event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"model\":\"responses\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
                 ),
         )
-        .expect(2)
+        .expect(scenarios.len() as u64)
         .mount(&server)
         .await;
 
@@ -1055,7 +1144,34 @@ context_window = 128000
 max_output_tokens = 8192
 
 [providers.custom.acme.models.compat]
-send_session_id_header = true
+prompt_cache_key_mode = "enabled"
+
+[[providers.custom.acme.models]]
+id = "auto"
+api = "openai-responses"
+context_window = 128000
+max_output_tokens = 8192
+
+[providers.custom.acme.models.compat]
+prompt_cache_key_mode = "auto"
+
+[[providers.custom.acme.models]]
+id = "mode-disabled"
+api = "openai-responses"
+context_window = 128000
+max_output_tokens = 8192
+
+[providers.custom.acme.models.compat]
+prompt_cache_key_mode = "disabled"
+
+[[providers.custom.acme.models]]
+id = "legacy-disabled"
+api = "openai-responses"
+context_window = 128000
+max_output_tokens = 8192
+
+[providers.custom.acme.models.compat]
+send_session_id_header = false
 "#,
             base = server.uri()
         ),
@@ -1081,10 +1197,7 @@ send_session_id_header = true
         )
         .expect("register acme route");
 
-    for (model, session_id) in [
-        ("omitted", "session-custom-omitted"),
-        ("enabled", "session-custom-enabled"),
-    ] {
+    for (model, cache_retention, _, _) in scenarios {
         let request = Request {
             projection: Default::default(),
             transport: Default::default(),
@@ -1104,8 +1217,8 @@ send_session_id_header = true
             cancel: CancellationToken::new(),
             timeout: None,
             extra_headers: vec![],
-            cache_retention: CacheRetention::None,
-            session_id: Some(session_id.into()),
+            cache_retention,
+            session_id: Some(format!("session-custom-{model}")),
             telemetry_context: None,
             callbacks: Default::default(),
         };
@@ -1121,34 +1234,260 @@ send_session_id_header = true
     }
 
     let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 2);
-    let omitted_body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
-    assert!(omitted_body.get("prompt_cache_key").is_none());
-    for name in ["session_id", "x-client-request-id"] {
-        assert!(
-            requests[0].headers.get(name).is_none(),
-            "omitted compat must not emit {name}"
+    assert_eq!(requests.len(), scenarios.len());
+    for (request, (model, retention, has_key, has_headers)) in requests.iter().zip(scenarios) {
+        let session_id = format!("session-custom-{model}");
+        let body = request.body_json::<serde_json::Value>().unwrap();
+        assert_eq!(body["model"], model);
+        assert_eq!(
+            body.get("prompt_cache_key")
+                .and_then(serde_json::Value::as_str),
+            has_key.then_some(session_id.as_str()),
+            "{model} {retention:?} cache key"
+        );
+        for name in ["session-id", "x-client-request-id"] {
+            assert_eq!(
+                request
+                    .headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok()),
+                has_headers.then_some(session_id.as_str()),
+                "{model} {retention:?} {name}"
+            );
+        }
+        assert!(request.headers.get("session_id").is_none());
+    }
+    server.verify().await;
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // The fixture route reads its isolated environment key during preparation.
+async fn custom_anthropic_configured_beta_reaches_the_wire() {
+    use opi_ai::callbacks::RequestCallbacks;
+    use opi_ai::provider::{CacheRetention, Request};
+    use opi_ai::{AuthProvenanceSource, ChatStream, Models};
+    use opi_coding_agent::credential_store::FakeKeyringBackend;
+    use opi_coding_agent::provider_factory::build_provider_bundle;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _lock = lock_env();
+    let env_name = "OPI_TEST_CUSTOM_ANTHROPIC_BETA";
+    let _env = EnvVarGuard::set(env_name, "fixture-route-key");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(
+                    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"a\",\"model\":\"claude\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n\
+                     event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n\
+                     event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+                ),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    let file = write_config(
+        root.path(),
+        "config.toml",
+        &format!(
+            r#"[defaults]
+model = "acme:claude"
+[providers.custom.acme]
+base_url = "{}"
+api_key_env = "{env_name}"
+auth_scheme = "api-key"
+api = "anthropic-messages"
+headers = {{ "Anthropic-Beta" = " route-beta, route-beta, tail " }}
+[[providers.custom.acme.models]]
+id = "claude"
+context_window = 8192
+max_output_tokens = 512
+"#,
+            server.uri(),
+        ),
+    );
+    let config = load_config_file(&file).unwrap();
+    let bundle = build_provider_bundle(
+        &config,
+        root.path().to_path_buf(),
+        Box::new(|| Box::new(FakeKeyringBackend::new())),
+    )
+    .await
+    .unwrap();
+    let mut models = Models::new();
+    models
+        .register_route(
+            bundle.provider,
+            bundle.auth_resolver,
+            AuthProvenanceSource::Environment {
+                name: env_name.into(),
+            },
+            Default::default(),
+        )
+        .unwrap();
+    for callbacks in [
+        RequestCallbacks::new(),
+        RequestCallbacks::new().with_chat_headers(vec![("anthropic-beta".into(), None)]),
+    ] {
+        let request = Request {
+            projection: Default::default(),
+            transport: Default::default(),
+            model: "acme:claude".into(),
+            context: opi_ai::transcript::normalize_context(Default::default()).unwrap(),
+            max_tokens: None,
+            temperature: None,
+            sampling_params: None,
+            thinking: Default::default(),
+            stop_sequences: vec![],
+            metadata: None,
+            cancel: Default::default(),
+            timeout: None,
+            extra_headers: vec![],
+            cache_retention: CacheRetention::Disabled,
+            session_id: Some("fixture-session".into()),
+            telemetry_context: None,
+            callbacks,
+        };
+        let prepared = models.prepare_call("acme:claude", request).await.unwrap();
+        assert_eq!(
+            ChatStream::new(prepared.start_attempt().unwrap())
+                .result()
+                .await
+                .unwrap()
+                .response_id
+                .as_deref(),
+            Some("a")
         );
     }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].headers["anthropic-beta"], "route-beta,tail");
+    assert!(requests[1].headers.get("anthropic-beta").is_none());
+    for request in requests {
+        assert_eq!(request.headers["x-api-key"], "fixture-route-key");
+        let body = request.body_json::<serde_json::Value>().unwrap();
+        assert!(body.get("betas").is_none());
+        assert!(!body.to_string().contains("cache_control"));
+    }
+    server.verify().await;
+}
 
-    let enabled_body: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // Fixture auth owns the environment lock until the HTTP call completes.
+async fn custom_responses_configured_and_call_affinity_reach_the_wire() {
+    use opi_ai::provider::{CacheRetention, Request};
+    use opi_ai::{AuthProvenanceSource, ChatStream, Models};
+    use opi_coding_agent::credential_store::FakeKeyringBackend;
+    use opi_coding_agent::provider_factory::build_provider_bundle;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _lock = lock_env();
+    let env_name = "OPI_TEST_CUSTOM_RESPONSES_HEADER_OVERRIDES";
+    let _env = EnvVarGuard::set(env_name, "fixture-route-token");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\",\"model\":\"responses\"}}\n\n\
+                     data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
+                ),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    let file = write_config(
+        root.path(),
+        "config.toml",
+        &format!(
+            r#"[defaults]
+model = "acme:responses"
+[providers.custom.acme]
+base_url = "{}"
+api_key_env = "{env_name}"
+api = "openai-responses"
+headers = {{ "Session-Id" = "route-session", "X-Client-Request-Id" = "route-request" }}
+[[providers.custom.acme.models]]
+id = "responses"
+context_window = 8192
+max_output_tokens = 512
+"#,
+            server.uri(),
+        ),
+    );
+    let config = load_config_file(&file).unwrap();
+    let bundle = build_provider_bundle(
+        &config,
+        root.path().to_path_buf(),
+        Box::new(|| Box::new(FakeKeyringBackend::new())),
+    )
+    .await
+    .unwrap();
+    let mut models = Models::new();
+    models
+        .register_route(
+            bundle.provider,
+            bundle.auth_resolver,
+            AuthProvenanceSource::Environment {
+                name: env_name.into(),
+            },
+            Default::default(),
+        )
+        .unwrap();
+    let request = Request {
+        projection: Default::default(),
+        transport: Default::default(),
+        model: "acme:responses".into(),
+        context: opi_ai::transcript::normalize_context(opi_ai::transcript::Context {
+            system_prompt: None,
+            messages: vec![],
+            tools: vec![],
+        })
+        .unwrap(),
+        max_tokens: None,
+        temperature: None,
+        sampling_params: None,
+        thinking: Default::default(),
+        stop_sequences: vec![],
+        metadata: None,
+        cancel: Default::default(),
+        timeout: None,
+        extra_headers: vec![("x-client-request-id".into(), "call-request".into())],
+        cache_retention: CacheRetention::Short,
+        session_id: Some("derived-session".into()),
+        telemetry_context: None,
+        callbacks: Default::default(),
+    };
+    let call = models
+        .prepare_call("acme:responses", request)
+        .await
+        .unwrap();
+    ChatStream::new(call.start_attempt().unwrap())
+        .result()
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.headers["session-id"], "route-session");
+    assert_eq!(request.headers["x-client-request-id"], "call-request");
     assert_eq!(
-        enabled_body["prompt_cache_key"],
-        serde_json::Value::String("session-custom-enabled".into())
+        request.headers["authorization"],
+        "Bearer fixture-route-token"
     );
     assert_eq!(
-        requests[1]
-            .headers
-            .get("session_id")
-            .and_then(|value| value.to_str().ok()),
-        Some("session-custom-enabled")
+        request.body_json::<serde_json::Value>().unwrap()["prompt_cache_key"],
+        "derived-session"
     );
-    let request_id = requests[1]
-        .headers
-        .get("x-client-request-id")
-        .and_then(|value| value.to_str().ok())
-        .expect("explicit opt-in request id");
-    assert_eq!(request_id, "session-custom-enabled");
+    server.verify().await;
 }
 
 #[tokio::test]
@@ -1181,6 +1520,8 @@ context_window = 1000
 max_output_tokens = 100
 [providers.custom.acme.models.compat]
 strict_tools = false
+send_session_id_header = false
+prompt_cache_key_mode = "disabled"
 [[providers.custom.acme.models]]
 id = "true"
 api = "openai-responses"
@@ -1232,6 +1573,11 @@ strict_tools = true
         );
         let frozen = &document["providers"]["acme"]["models"][index]["x-opi"]["compat"];
         assert_eq!(frozen["strictTools"], strict);
+        assert_eq!(frozen["sendSessionIdHeader"], model.id != "false");
+        assert_eq!(
+            frozen["promptCacheKeyMode"].as_str(),
+            (model.id == "false").then_some("disabled")
+        );
         assert_eq!(frozen["supportsOpenAIGrammarTools"], false);
         assert_eq!(frozen["supportsMidConvoEffort"], false);
         assert!(frozen["supportsMidConvoSystemMessages"].is_null());

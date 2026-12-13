@@ -7,7 +7,7 @@
 //! success text.
 //!
 //! Locked per-provider wire shape (design-stress panel, 5 reviewers):
-//! - Anthropic: native `is_error: true` on the `tool_result` content block.
+//! - Anthropic: native `is_error` on successful and failed `tool_result` blocks.
 //! - Bedrock: native `toolResult.status` = "error" / "success" (already correct;
 //!   pinned here).
 //! - OpenAI Chat (incl. Azure / OpenRouter / Mistral via the shared adapter): a
@@ -76,6 +76,7 @@ fn request_with_tool_result(is_error: bool, payload: &str) -> Request {
                             id: "tc-1".into(),
                             name: "tool".into(),
                             arguments: "{}".into(),
+                            namespace: None,
                             arguments_error: None,
                             signature: None,
                         },
@@ -156,18 +157,7 @@ fn anthropic_asserts(is_error: bool, payload: &str) {
         Some(payload),
         "anthropic content is the joined payload (no marker for this provider)"
     );
-    if is_error {
-        assert_eq!(
-            block["is_error"].as_bool(),
-            Some(true),
-            "anthropic MUST set native is_error:true on the tool_result block"
-        );
-    } else {
-        assert!(
-            block.get("is_error").is_none(),
-            "anthropic is_error:false body must be byte-identical to pre-fix (no is_error key): {block}"
-        );
-    }
+    assert_eq!(block["is_error"].as_bool(), Some(is_error));
 }
 
 fn bedrock_asserts(is_error: bool, payload: &str) {
@@ -533,6 +523,8 @@ fn provider_tool_result_error_no_phase12_breadth_guard() {
         "providers",
         "registry",
         "replay",
+        // Pi 1.6.1 request helpers are an admitted SDK utility surface.
+        "request_options",
         "retry",
         "schema",
         "stream",

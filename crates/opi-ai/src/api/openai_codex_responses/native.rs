@@ -378,8 +378,13 @@ pub(super) fn apply_native_options(
         Some(options) if !options.simple => {
             options.reasoning_effort.map(CodexReasoningEffort::level)
         }
-        _ => (request.thinking.enabled && request.thinking.level != ThinkingLevel::None)
-            .then_some(request.thinking.level),
+        _ if request.thinking.enabled && request.thinking.level != ThinkingLevel::None => {
+            Some(request.thinking.level)
+        }
+        Some(_) if model.is_some_and(|model| model.capabilities.supports_thinking) => {
+            Some(ThinkingLevel::None)
+        }
+        _ => None,
     };
     if let Some(level) = effort {
         // The source treats off/null differently from null at a non-off

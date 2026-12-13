@@ -1,4 +1,4 @@
-//! xAI's fixed Pi 1.5 catalog and OpenAI Responses dispatch.
+//! xAI's fixed Pi 1.6.1 catalog and OpenAI Responses dispatch.
 
 use super::{
     Arc, BuiltinOverrides, Catalog, CatalogOperation, Models, WireApi, map_context,

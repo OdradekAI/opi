@@ -7,9 +7,11 @@ use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 
 use crate::auth::ResolvedAuth;
+use crate::credential::BoxAuthFuture;
 use crate::provider::operation::{
     EventStream, ModelInfo, ProviderError, Request, validate_request_for_model,
 };
+use crate::retry::AcquisitionPolicy;
 use crate::types::ApiId;
 
 pub use crate::provider::operation::{
@@ -41,13 +43,7 @@ pub trait ChatApi<O: Send + 'static>: Send + Sync {
     /// Adapter routes that preserve the requested thinking level override this
     /// default, while ordinary routes clamp to their catalog's nearest level.
     fn prepare_simple_request(&self, model: &ModelInfo, request: &mut Request) {
-        if request.thinking.enabled
-            && let Some(level) = model
-                .thinking_level_map
-                .nearest_supported(request.thinking.level)
-        {
-            request.thinking.level = level;
-        }
+        crate::request_options::prepare_simple_thinking(model, request);
     }
 
     /// Whether this registered adapter owns neutral request preparation.
@@ -85,7 +81,18 @@ pub trait ChatApi<O: Send + 'static>: Send + Sync {
         self.simple_options()
     }
 
-    /// Instance-owned connection resources, when this API has a transport pool.
+    /// Resolve the acquisition policy for the registered
+    /// [`Models::stream_simple`](crate::Models::stream_simple) route after auth.
+    /// `Models` drives retries and dispatches each attempt to the adapter.
+    /// The default permits the initial send only.
+    fn resolve_acquisition_policy_for_call<'a>(
+        &'a self,
+        _auth: &'a ResolvedAuth,
+    ) -> BoxAuthFuture<'a, Result<AcquisitionPolicy, ProviderError>> {
+        Box::pin(async { Ok(AcquisitionPolicy::default()) })
+    }
+
+    /// Session resources held by this API, such as a transport pool or local cache.
     fn session_resources(&self) -> Option<&dyn crate::codex_resources::SessionResourceOwner> {
         None
     }
@@ -107,8 +114,9 @@ pub trait ChatApi<O: Send + 'static>: Send + Sync {
     /// The provider route this adapter owns.
     fn provider_id(&self) -> &str;
 
-    /// The adapter's complete record. Serves documentation and callers that
-    /// need a starting record; it never enters catalog reads.
+    /// The adapter's complete record. Explicit-record registration leaves it
+    /// invisible to the catalog. [`crate::Models::register_chat_api_route`]
+    /// publishes it for named-route consumers.
     fn complete_record(&self) -> ModelInfo;
 
     /// The adapter's neutral options mapping used by [`Models::stream_simple`](crate::Models::stream_simple).

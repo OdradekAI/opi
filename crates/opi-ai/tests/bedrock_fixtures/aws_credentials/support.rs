@@ -232,7 +232,7 @@ pub(crate) fn web_identity_success_xml(token_subject: &str) -> String {
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
 <AssumeRoleWithWebIdentityResult>
-<Subject>{token_subject}</Subject>
+<SubjectFromWebIdentityToken>{token_subject}</SubjectFromWebIdentityToken>
 <Audience>fixture-audience</Audience>
 <Provider>fixture-provider</Provider>
 <Credentials>

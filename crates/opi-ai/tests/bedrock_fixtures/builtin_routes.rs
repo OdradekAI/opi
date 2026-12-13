@@ -66,7 +66,7 @@ impl opi_ai::credential::CredentialStore for UnavailableStore {
 }
 
 #[tokio::test]
-async fn node5_builtin_explicit_aws_selection_never_consults_store_or_env() {
+async fn node5_builtin_explicit_aws_selection_never_consults_store_or_credential_env() {
     let server = MockServer::start().await;
     let fallback = MockServer::start().await;
     Mock::given(method("POST"))
@@ -77,7 +77,15 @@ async fn node5_builtin_explicit_aws_selection_never_consults_store_or_env() {
         .expect(1)
         .mount(&server)
         .await;
-    let context = Arc::new(Sources::default());
+    // Both model retry settings are present, so shared file discovery is
+    // unnecessary for this credential selection check.
+    let context = Arc::new(Sources {
+        values: BTreeMap::from([
+            ("AWS_MAX_ATTEMPTS".into(), "3".into()),
+            ("AWS_RETRY_MODE".into(), "standard".into()),
+        ]),
+        ..Default::default()
+    });
     let store = Arc::new(UnavailableStore(AtomicUsize::new(0)));
     let mut models = Models::new();
     models.set_credential_store(store.clone());
@@ -109,6 +117,12 @@ async fn node5_builtin_explicit_aws_selection_never_consults_store_or_env() {
     model.base_url = None;
     let mut request = text_stream_request();
     request.model = format!("amazon-bedrock:{id}");
+    let request = request
+        .with_auth_api_key("call-candidate".into())
+        .with_auth_env(BTreeMap::from([(
+            "AWS_BEARER_TOKEN_BEDROCK".into(),
+            "call-bearer".into(),
+        )]));
     models
         .complete_simple(
             opi_ai::ChatModelRecord::new("amazon-bedrock", model),
@@ -119,7 +133,11 @@ async fn node5_builtin_explicit_aws_selection_never_consults_store_or_env() {
         .unwrap();
     assert_eq!(store.0.load(Ordering::SeqCst), 0);
     assert!(fallback.received_requests().await.unwrap().is_empty());
-    assert!(context.reads.lock().unwrap().is_empty());
+    assert!(context.reads.lock().unwrap().iter().all(|name| matches!(
+        name.as_str(),
+        "AWS_MAX_ATTEMPTS" | "AWS_RETRY_MODE"
+    )
+        || name.to_ascii_lowercase().ends_with("_proxy")));
     assert!(
         server.received_requests().await.unwrap()[0].headers["authorization"]
             .to_str()
@@ -159,6 +177,564 @@ fn signed_thinking_stream() -> Vec<u8> {
             r#"{"usage":{"inputTokens":3,"outputTokens":4}}"#,
         ),
     ])
+}
+
+async fn complete_builtin_bedrock(
+    context: Arc<dyn AuthContext>,
+    overrides: &BuiltinOverrides,
+) -> Result<AssistantMessage, opi_ai::CallFailure> {
+    let mut models = Models::new();
+    register_builtin(&mut models, context, Arc::new(HttpClient::new()), overrides).unwrap();
+    let id = "us.anthropic.claude-sonnet-4-20250514-v1:0";
+    let model = models.get_model("amazon-bedrock", id).unwrap();
+    let mut request = text_stream_request();
+    request.model = format!("amazon-bedrock:{id}");
+    models
+        .complete_simple(
+            opi_ai::ChatModelRecord::new("amazon-bedrock", model),
+            request,
+            Default::default(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn builtin_bedrock_freezes_host_attempt_budget_for_retryable_responses() {
+    for (configured, max) in [("1", 1), ("2", 2), ("unparsable", 3)] {
+        let peer = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(504))
+            .mount(&peer)
+            .await;
+        let context = Arc::new(Sources {
+            values: BTreeMap::from([("AWS_MAX_ATTEMPTS".into(), configured.into())]),
+            ..Default::default()
+        });
+        let mut overrides = BuiltinOverrides::default();
+        overrides.aws_auth.selection = Some(opi_ai::auth::aws::local::AwsAuthSelection::SigV4(
+            test_credentials(),
+        ));
+        overrides
+            .base_urls
+            .insert("amazon-bedrock".into(), peer.uri());
+        let mut models = Models::new();
+        register_builtin(
+            &mut models,
+            context.clone(),
+            Arc::new(HttpClient::new()),
+            &overrides,
+        )
+        .unwrap();
+        assert!(context.reads.lock().unwrap().is_empty());
+        let id = "us.anthropic.claude-sonnet-4-20250514-v1:0";
+        let model = models.get_model("amazon-bedrock", id).unwrap();
+        let mut request = text_stream_request();
+        request.model = format!("amazon-bedrock:{id}");
+        let error = models
+            .complete_simple(
+                opi_ai::ChatModelRecord::new("amazon-bedrock", model),
+                request.clone(),
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error.cause(),
+            ProviderError::ServiceFault { status: 504, .. }
+        ));
+        let sent = peer.received_requests().await.unwrap();
+        assert_eq!(sent.len(), max, "configured attempt budget {configured}");
+        for (index, attempt) in sent.iter().enumerate() {
+            assert_eq!(
+                attempt.headers["amz-sdk-request"],
+                format!("attempt={}; max={max}", index + 1)
+            );
+        }
+        assert_eq!(
+            context
+                .reads
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|name| *name == "AWS_MAX_ATTEMPTS")
+                .count(),
+            1,
+            "the logical call reads its host budget once"
+        );
+
+        if max == 1 {
+            let prepared = models
+                .prepare_call(&request.model, request.clone())
+                .await
+                .unwrap();
+            opi_ai::models::drain_to_completion(prepared.start_attempt().unwrap())
+                .await
+                .unwrap_err();
+            assert!(prepared.retry_admission().is_none());
+
+            let policy = opi_ai::retry::smithy::SmithyRetryConfig {
+                max_attempts: 2,
+                ..Default::default()
+            }
+            .acquisition_policy();
+            let spec = request.model.clone();
+            let prepared = models
+                .prepare_call_with_policy(&spec, request, policy)
+                .await
+                .unwrap();
+            opi_ai::models::drain_to_completion(prepared.start_attempt().unwrap())
+                .await
+                .unwrap_err();
+            assert!(prepared.retry_admission().is_some());
+            let sent = peer.received_requests().await.unwrap();
+            assert_eq!(sent[1].headers["amz-sdk-request"], "attempt=1; max=1");
+            assert_eq!(sent[2].headers["amz-sdk-request"], "attempt=1; max=2");
+            assert_eq!(
+                context
+                    .reads
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|name| *name == "AWS_MAX_ATTEMPTS")
+                    .count(),
+                2,
+                "the explicit policy does not consult the host budget"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn builtin_bedrock_prepares_one_shared_attempt_budget_per_call() {
+    let peer = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(504))
+        .mount(&peer)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::write(&config, "[default]\nmax_attempts=1\nretry_mode=standard\n").unwrap();
+    let context = Arc::new(Sources {
+        values: BTreeMap::from([
+            ("AWS_CONFIG_FILE".into(), config.to_str().unwrap().into()),
+            ("AWS_MAX_ATTEMPTS".into(), "invalid".into()),
+        ]),
+        ..Default::default()
+    });
+    let mut overrides = BuiltinOverrides::default();
+    overrides.aws_auth.selection = Some(opi_ai::auth::aws::local::AwsAuthSelection::SigV4(
+        test_credentials(),
+    ));
+    overrides
+        .base_urls
+        .insert("amazon-bedrock".into(), peer.uri());
+    let mut models = Models::new();
+    register_builtin(
+        &mut models,
+        context.clone(),
+        Arc::new(HttpClient::new()),
+        &overrides,
+    )
+    .unwrap();
+    let spec = "amazon-bedrock:us.anthropic.claude-sonnet-4-20250514-v1:0";
+    let mut request = text_stream_request();
+    request.model = spec.into();
+    let first = models.prepare_call(spec, request.clone()).await.unwrap();
+    std::fs::write(&config, "[default]\nmax_attempts=2\nretry_mode=adaptive\n").unwrap();
+    let second = models.prepare_call(spec, request.clone()).await.unwrap();
+    let explicit = models
+        .prepare_call_with_policy(
+            spec,
+            request,
+            opi_ai::retry::smithy::SmithyRetryConfig::default().acquisition_policy(),
+        )
+        .await
+        .unwrap();
+    for prepared in [&first, &second, &explicit] {
+        opi_ai::models::drain_to_completion(prepared.start_attempt().unwrap())
+            .await
+            .unwrap_err();
+    }
+    assert!(first.retry_admission().is_none());
+    assert!(second.retry_admission().is_some());
+    assert!(explicit.retry_admission().is_some());
+    let sent = peer.received_requests().await.unwrap();
+    assert_eq!(sent.len(), 3);
+    for (attempt, max) in sent.iter().zip(1..=3) {
+        assert_eq!(
+            attempt.headers["amz-sdk-request"],
+            format!("attempt=1; max={max}")
+        );
+    }
+    let reads = context.reads.lock().unwrap();
+    for name in ["AWS_MAX_ATTEMPTS", "AWS_RETRY_MODE", "AWS_CONFIG_FILE"] {
+        assert_eq!(
+            reads.iter().filter(|key| *key == name).count(),
+            2,
+            "{name}: {reads:?}"
+        );
+    }
+    assert!(!reads.iter().any(|key| key == "AWS_SHARED_CREDENTIALS_FILE"));
+}
+
+#[tokio::test]
+async fn builtin_bedrock_uses_published_2026_retry_with_any_host_switch() {
+    use opi_ai::retry::RetrySourcePolicy;
+
+    let peer = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(3)
+        .mount(&peer)
+        .await;
+    let spec = "amazon-bedrock:us.anthropic.claude-sonnet-4-20250514-v1:0";
+    for flag in [None, Some("false"), Some("true")] {
+        let mut values = BTreeMap::from([
+            ("AWS_MAX_ATTEMPTS".into(), "2".into()),
+            ("AWS_RETRY_MODE".into(), "standard".into()),
+        ]);
+        if let Some(value) = flag {
+            values.insert("SMITHY_NEW_RETRIES_2026".into(), value.into());
+        }
+        let context = Arc::new(Sources {
+            values,
+            ..Default::default()
+        });
+        let mut overrides = BuiltinOverrides::default();
+        overrides.aws_auth.selection = Some(opi_ai::auth::aws::local::AwsAuthSelection::SigV4(
+            test_credentials(),
+        ));
+        overrides.aws_auth.base_url = Some(peer.uri());
+        let mut models = Models::new();
+        register_builtin(
+            &mut models,
+            context.clone(),
+            Arc::new(HttpClient::new()),
+            &overrides,
+        )
+        .unwrap();
+        let auth = models
+            .get_auth("amazon-bedrock", Default::default())
+            .await
+            .unwrap()
+            .unwrap();
+        let policy = models
+            .registry()
+            .get_provider("amazon-bedrock")
+            .unwrap()
+            .resolve_acquisition_policy_for_call(&auth)
+            .await
+            .unwrap();
+        let RetrySourcePolicy::Smithy(config) = policy.source else {
+            panic!("expected a Smithy retry policy for {flag:?}");
+        };
+        assert!(
+            config.smithy_2026,
+            "published Smithy constants for {flag:?}"
+        );
+
+        let mut request = text_stream_request();
+        request.model = spec.into();
+        let call = models.prepare_call(spec, request).await.unwrap();
+        let error = opi_ai::models::drain_to_completion(call.start_attempt().unwrap())
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error.cause(),
+            ProviderError::ServiceFault { status: 503, .. }
+        ));
+        assert!(call.retry_admission().unwrap().delay_ms < 50, "{flag:?}");
+        let reads = context.reads.lock().unwrap();
+        assert!(!reads.iter().any(|name| matches!(
+            name.as_str(),
+            "SMITHY_NEW_RETRIES_2026" | "AWS_CONFIG_FILE" | "AWS_SHARED_CREDENTIALS_FILE"
+        )));
+    }
+}
+
+#[tokio::test]
+async fn builtin_bedrock_ends_on_untrusted_model_certificate_with_default_budget() {
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(fixture_tls_server()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!(
+        "https://localhost:{}",
+        listener.local_addr().unwrap().port()
+    );
+    let handshakes = Arc::new(AtomicUsize::new(0));
+    let observed = handshakes.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            observed.fetch_add(1, Ordering::SeqCst);
+            assert!(
+                acceptor.accept(tcp).await.is_err(),
+                "the model CA is untrusted"
+            );
+        }
+    });
+    let mut overrides = BuiltinOverrides::default();
+    overrides.aws_auth.selection = Some(opi_ai::auth::aws::local::AwsAuthSelection::SigV4(
+        test_credentials(),
+    ));
+    overrides
+        .base_urls
+        .insert("amazon-bedrock".into(), endpoint);
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        complete_builtin_bedrock(Arc::new(Sources::default()), &overrides),
+    )
+    .await;
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    let error = result.unwrap().unwrap_err();
+    assert!(matches!(error.cause(), ProviderError::Network(_)));
+    assert_eq!(handshakes.load(Ordering::SeqCst), 1);
+}
+
+struct SsoPeer {
+    base_url: String,
+    transport: opi_ai::auth::aws::source_http::ReqwestSourceTransport,
+}
+
+impl opi_ai::auth::aws::source_http::AwsSourceTransport for SsoPeer {
+    fn send(
+        &self,
+        mut request: opi_ai::auth::aws::source_http::SourceHttpRequest,
+    ) -> BoxAuthFuture<
+        '_,
+        Result<
+            opi_ai::auth::aws::source_http::SourceHttpResponse,
+            opi_ai::auth::aws::source_http::SourceHttpError,
+        >,
+    > {
+        let service = url::Url::parse(&request.url).unwrap();
+        assert_eq!(
+            service.host_str(),
+            Some("portal.sso.us-east-1.amazonaws.com")
+        );
+        request.url = format!(
+            "{}{}?{}",
+            self.base_url,
+            service.path(),
+            service.query().unwrap()
+        );
+        self.transport.send(request)
+    }
+}
+
+#[tokio::test]
+async fn builtin_bedrock_discovers_standard_sso_token_cache() {
+    let home = tempfile::tempdir().unwrap();
+    let aws = home.path().join(".aws");
+    let cache = aws.join("sso").join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        aws.join("config"),
+        "[profile fixture]\nsso_session = fixture\nsso_account_id = 123456789012\nsso_role_name = TestRole\n\n[sso-session fixture]\nsso_start_url = https://fixture.awsapps.com/start\nsso_region = us-east-1\n",
+    )
+    .unwrap();
+    // SHA-1 of the session name `fixture`, as used by the released Smithy SDK.
+    std::fs::write(
+        cache.join("51cff3c1f0bc59f6187e7040cc12a4e9b1eca7aa.json"),
+        r#"{"accessToken":"fixture-sso-token","expiresAt":"2099-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/federation/credentials"))
+        .and(wiremock::matchers::header("x-amz-sso_bearer_token", "fixture-sso-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"roleCredentials":{"accessKeyId":"FIXTURE_SSO_ACCESS","secretAccessKey":"fixture-secret","sessionToken":"fixture-session","expiration":4070908800000}}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            signed_thinking_stream(),
+            "application/vnd.amazon.eventstream",
+        ))
+        .mount(&server)
+        .await;
+    let context = Arc::new(Sources {
+        values: BTreeMap::from([
+            ("HOME".into(), home.path().to_str().unwrap().into()),
+            ("AWS_PROFILE".into(), "fixture".into()),
+            ("AWS_EC2_METADATA_DISABLED".into(), "true".into()),
+        ]),
+        ..Default::default()
+    });
+    let mut overrides = BuiltinOverrides::default();
+    overrides.aws_auth.base_url = Some(server.uri());
+    overrides.aws_auth.transport = Some(Arc::new(SsoPeer {
+        base_url: server.uri(),
+        transport: opi_ai::auth::aws::source_http::ReqwestSourceTransport::new(),
+    }));
+    complete_builtin_bedrock(context, &overrides).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].url.path(), "/federation/credentials");
+    assert!(
+        requests[1].headers["authorization"]
+            .to_str()
+            .unwrap()
+            .contains("FIXTURE_SSO_ACCESS")
+    );
+    assert_eq!(
+        requests[1].headers["x-amz-security-token"],
+        "fixture-session"
+    );
+}
+
+#[tokio::test]
+async fn builtin_bedrock_uses_standard_imds_endpoint_before_legacy_alias() {
+    let server = MockServer::start().await;
+    let legacy = MockServer::start().await;
+    for (verb, route, body) in [
+        ("PUT", "/latest/api/token", "fixture-imds-token"),
+        (
+            "GET",
+            "/latest/meta-data/iam/security-credentials/",
+            "fixture-role",
+        ),
+        (
+            "GET",
+            "/latest/meta-data/iam/security-credentials/fixture-role",
+            r#"{"Code":"Success","AccessKeyId":"FIXTURE_IMDS_ACCESS","SecretAccessKey":"fixture-secret","Token":"fixture-session","Expiration":"2099-01-01T00:00:00Z"}"#,
+        ),
+    ] {
+        Mock::given(method(verb))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            signed_thinking_stream(),
+            "application/vnd.amazon.eventstream",
+        ))
+        .mount(&server)
+        .await;
+    let context = Arc::new(Sources {
+        values: BTreeMap::from([
+            ("AWS_EC2_METADATA_SERVICE_ENDPOINT".into(), server.uri()),
+            ("AWS_METADATA_SERVICE_ENDPOINT".into(), legacy.uri()),
+        ]),
+        ..Default::default()
+    });
+    let mut overrides = BuiltinOverrides::default();
+    overrides.aws_auth.base_url = Some(server.uri());
+    complete_builtin_bedrock(context, &overrides).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[0].url.path(), "/latest/api/token");
+    assert_eq!(
+        requests[1].headers["x-aws-ec2-metadata-token"],
+        "fixture-imds-token"
+    );
+    assert_eq!(
+        requests[2].headers["x-aws-ec2-metadata-token"],
+        "fixture-imds-token"
+    );
+    assert!(
+        requests[3].headers["authorization"]
+            .to_str()
+            .unwrap()
+            .contains("FIXTURE_IMDS_ACCESS")
+    );
+    assert!(legacy.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn builtin_bedrock_uses_model_proxy_for_sts_and_bypasses_by_model_port() {
+    let sts = MockServer::start().await;
+    let model = MockServer::start().await;
+    let proxy = MockServer::start().await;
+    let identity = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(identity.path(), "synthetic-web-identity").unwrap();
+    for peer in [&sts, &proxy] {
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .and(wiremock::matchers::body_string_contains("WebIdentityToken=synthetic-web-identity"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+  <AssumeRoleWithWebIdentityResult>
+    <SubjectFromWebIdentityToken>fixture-subject</SubjectFromWebIdentityToken>
+    <Credentials>
+      <AccessKeyId>FIXTURE_STS_ACCESS</AccessKeyId>
+      <SecretAccessKey>fixture-secret</SecretAccessKey>
+      <SessionToken>fixture-sts-session</SessionToken>
+      <Expiration>2099-01-01T00:00:00Z</Expiration>
+    </Credentials>
+  </AssumeRoleWithWebIdentityResult>
+</AssumeRoleWithWebIdentityResponse>"#,
+                "text/xml",
+            ))
+            .mount(peer)
+            .await;
+    }
+    for peer in [&model, &proxy] {
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path_regex("^/model/"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                signed_thinking_stream(),
+                "application/vnd.amazon.eventstream",
+            ))
+            .mount(peer)
+            .await;
+    }
+    let model_url = model.uri();
+    let mut overrides = BuiltinOverrides::default();
+    overrides
+        .base_urls
+        .insert("amazon-bedrock".into(), model_url.clone());
+    for (no_proxy, proxied) in [
+        (format!("127.0.0.1:{}", sts.address().port()), true),
+        (format!("127.0.0.1:{}", model.address().port()), false),
+    ] {
+        let context = Arc::new(Sources {
+            values: BTreeMap::from([
+                (
+                    "AWS_WEB_IDENTITY_TOKEN_FILE".into(),
+                    identity.path().to_str().unwrap().into(),
+                ),
+                (
+                    "AWS_ROLE_ARN".into(),
+                    "arn:aws:iam::123456789012:role/fixture".into(),
+                ),
+                ("AWS_ENDPOINT_URL_STS".into(), sts.uri()),
+                (
+                    "AWS_ENDPOINT_URL_SSO".into(),
+                    "https://invalid-unused.example/?secret=canary".into(),
+                ),
+                ("HTTP_PROXY".into(), proxy.uri()),
+                ("NO_PROXY".into(), no_proxy),
+            ]),
+            ..Default::default()
+        });
+        complete_builtin_bedrock(context, &overrides).await.unwrap();
+        if proxied {
+            let requests = proxy.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[0].url.path(), "/");
+            assert_eq!(
+                requests[1].headers["x-amz-security-token"],
+                "fixture-sts-session"
+            );
+            assert!(sts.received_requests().await.unwrap().is_empty());
+            assert!(model.received_requests().await.unwrap().is_empty());
+        } else {
+            assert_eq!(proxy.received_requests().await.unwrap().len(), 2);
+            assert_eq!(sts.received_requests().await.unwrap().len(), 1);
+            let requests = model.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                requests[0].headers["x-amz-security-token"],
+                "fixture-sts-session"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -216,7 +792,13 @@ async fn node5_builtin_bedrock_stored_bearer_suppresses_native_sources() {
         .expect(1)
         .mount(&server)
         .await;
-    let context = Arc::new(Sources::default());
+    let context = Arc::new(Sources {
+        values: BTreeMap::from([
+            ("AWS_MAX_ATTEMPTS".into(), "3".into()),
+            ("AWS_RETRY_MODE".into(), "standard".into()),
+        ]),
+        ..Default::default()
+    });
     let store = Arc::new(opi_ai::mutation::InMemoryCredentialStore::new());
     store
         .write(
@@ -258,7 +840,12 @@ async fn node5_builtin_bedrock_stored_bearer_suppresses_native_sources() {
         .await
         .unwrap();
     assert!(
-        context.reads.lock().unwrap().is_empty(),
+        context.reads.lock().unwrap().iter().all(|name| matches!(
+            name.as_str(),
+            "AWS_MAX_ATTEMPTS" | "AWS_RETRY_MODE"
+        ) || name
+            .to_ascii_lowercase()
+            .ends_with("_proxy")),
         "stored bearer and explicit region require no native source discovery"
     );
     let sent = server.received_requests().await.unwrap();
@@ -484,7 +1071,7 @@ fn bedrock_direct_catalog_uses_all_reviewed_models() {
             model
         })
         .collect::<Vec<_>>();
-    assert_eq!(expected.len(), 197);
+    assert_eq!(expected.len(), 208);
     let direct = BedrockProvider::new(None, Arc::new(HttpClient::new()));
     assert_eq!(direct.models().len(), expected.len());
     assert_eq!(direct.models(), expected);
@@ -515,26 +1102,27 @@ fn builtin_bedrock_catalog_ids_are_admitted_to_their_wire() {
     );
 }
 
+fn fixture_tls_server() -> rustls::ServerConfig {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![
+                CertificateDer::from_pem_slice(builtin_tls_fixtures::CERT_SERVER_RSA.as_bytes())
+                    .unwrap(),
+            ],
+            PrivateKeyDer::from_pem_slice(builtin_tls_fixtures::KEY_SERVER_RSA.as_bytes()).unwrap(),
+        )
+        .unwrap()
+}
+
 #[tokio::test]
 async fn node5_builtin_bedrock_h2_h1_signed_capture_reload_replay() {
     for h2 in [true, false] {
         let fallback = MockServer::start().await;
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![
-                    CertificateDer::from_pem_slice(
-                        builtin_tls_fixtures::CERT_SERVER_RSA.as_bytes(),
-                    )
-                    .unwrap(),
-                ],
-                PrivateKeyDer::from_pem_slice(builtin_tls_fixtures::KEY_SERVER_RSA.as_bytes())
-                    .unwrap(),
-            )
-            .unwrap();
+        let mut config = fixture_tls_server();
         config.alpn_protocols = vec![if h2 {
             b"h2".to_vec()
         } else {
@@ -585,6 +1173,8 @@ async fn node5_builtin_bedrock_h2_h1_signed_capture_reload_replay() {
                 ("AWS_SECRET_ACCESS_KEY".into(), "isolated-secret".into()),
                 ("AWS_SESSION_TOKEN".into(), "isolated-session".into()),
                 ("AWS_REGION".into(), "eu-west-1".into()),
+                ("AWS_MAX_ATTEMPTS".into(), "3".into()),
+                ("AWS_RETRY_MODE".into(), "standard".into()),
             ]),
             ..Default::default()
         });
@@ -724,7 +1314,7 @@ async fn node5_builtin_bedrock_h2_h1_signed_capture_reload_replay() {
             };
             let expected = opi_ai::auth::aws::sigv4::sign_request(
                 "POST",
-                parts.uri.path(),
+                &parts.uri.path().replace('%', "%25"),
                 "",
                 &headers,
                 body,
@@ -753,10 +1343,11 @@ async fn node5_builtin_bedrock_h2_h1_signed_capture_reload_replay() {
         );
         let reads = context.reads.lock().unwrap();
         assert!(
-            !reads.iter().any(|name| name == "HOME"
-                || name.contains("CONTAINER")
-                || name.contains("METADATA")
-                || name == "AWS_PROFILE"),
+            !reads.iter().any(|name| matches!(
+                name.as_str(),
+                "HOME" | "AWS_PROFILE" | "AWS_CONFIG_FILE" | "AWS_SHARED_CREDENTIALS_FILE"
+            ) || name.contains("CONTAINER")
+                || name.contains("METADATA")),
             "selected pair must not probe lower sources: {reads:?}"
         );
     }

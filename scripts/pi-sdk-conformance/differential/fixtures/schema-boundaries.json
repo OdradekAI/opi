@@ -1,0 +1,75 @@
+[
+  {
+    "id": "type-array-with-a-non-string",
+    "draft": "2020-12",
+    "schema": {"type": [0, "integer"]},
+    "input": "no"
+  },
+  {
+    "id": "draft7-inactive-invalid-pattern",
+    "draft": "7",
+    "schema": {
+      "$ref": "#/definitions/shape",
+      "type": "object",
+      "definitions": {"shape": {"type": "object"}},
+      "patternProperties": {"[": {"type": "integer"}}
+    },
+    "input": {"n": "7"}
+  },
+  {
+    "id": "malformed-property-declaration",
+    "draft": "2020-12",
+    "schema": {"type": "object", "properties": {"invalid": 1}},
+    "input": {"invalid": 0}
+  },
+  {
+    "id": "mixed-type-coerces-via-known-member",
+    "draft": "2020-12",
+    "schema": {"type": [0, "integer"]},
+    "input": "42"
+  },
+  {
+    "id": "mixed-type-diagnostic-order",
+    "draft": "2020-12",
+    "schema": {"properties": {"n": {"type": [0, "integer"]}, "tag": {"const": "ok"}}},
+    "input": {"n": "no", "tag": "bad"}
+  },
+  {
+    "id": "draft7-invalid-pattern-empty-object",
+    "draft": "7",
+    "schema": {
+      "$ref": "#/definitions/shape",
+      "definitions": {"shape": {"type": "object"}},
+      "patternProperties": {"[": true}
+    },
+    "input": {}
+  },
+  {
+    "id": "draft7-invalid-pattern-scalar",
+    "draft": "7",
+    "schema": {
+      "$ref": "#/definitions/shape",
+      "definitions": {"shape": {"type": "object"}},
+      "patternProperties": {"[": true}
+    },
+    "input": "no"
+  },
+  {
+    "id": "draft7-ignore-string-pattern-during-property-coercion",
+    "draft": "7",
+    "schema": {
+      "$ref": "#/definitions/shape",
+      "type": "object",
+      "definitions": {"shape": {"type": "object"}},
+      "pattern": "[",
+      "patternProperties": {"^n$": {"type": "integer"}}
+    },
+    "input": {"n": "7"}
+  },
+  {
+    "id": "native-integer-identity",
+    "draft": "2020-12",
+    "schema": {"const": 18446744073709551615},
+    "input": 18446744073709551600
+  }
+]

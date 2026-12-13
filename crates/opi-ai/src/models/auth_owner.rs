@@ -1,12 +1,19 @@
 //! Authentication and source-resolution ownership for the [`Models`](crate::models::Models) facade.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
+use super::contracts::BuiltinAuthStatus;
 use super::*;
 use super::{AuthDescriptor, BuiltinAuthCheck, BuiltinAuthFactory};
-use crate::auth::{AuthProvenanceSource, AuthResolver};
+use crate::auth::{AuthEnv, AuthProvenanceSource, AuthResolver, ChatAuthOptions, ResolvedChatAuth};
 use crate::credential::{CredentialSource, CredentialStore};
+use crate::types::headers::fold_header;
+use secrecy::ExposeSecret;
+use tokio_util::sync::CancellationToken;
+
+pub(super) type BuiltinAuthCache = HashMap<String, Option<BuiltinAuthStatus>>;
 
 /// Authentication and source-resolution owner behind [`Models`].
 ///
@@ -31,6 +38,23 @@ pub(crate) struct AuthOwner {
 }
 
 impl AuthOwner {
+    pub(super) async fn check_builtin_cached<'a>(
+        cache: &'a mut BuiltinAuthCache,
+        provider: &str,
+        check: &BuiltinAuthCheck,
+    ) -> Result<Option<&'a BuiltinAuthStatus>, ModelsError> {
+        let status = match cache.entry(provider.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                entry.insert(check().await.map_err(|error| ModelsError::AuthResolution {
+                    provider: provider.to_owned(),
+                    error: Box::new(error),
+                })?)
+            }
+        };
+        Ok(status.as_ref())
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             auth: HashMap::new(),
@@ -49,6 +73,165 @@ impl AuthOwner {
             credential_store_explicit: false,
         }
     }
+
+    pub(super) async fn resolve_configured(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<ResolvedAuth>, ModelsError> {
+        if let Some(resolver) = self.resolvers.get(provider_id) {
+            return match resolver.resolve().await {
+                Ok(resolved) => Ok(Some(resolved)),
+                Err(ProviderError::CredentialNeeded { .. }) => Ok(None),
+                Err(error) => Err(ModelsError::AuthResolution {
+                    provider: provider_id.to_owned(),
+                    error: Box::new(error),
+                }),
+            };
+        }
+        let Some(descriptor) = self.auth.get(provider_id) else {
+            return Ok(None);
+        };
+        match descriptor {
+            AuthDescriptor::StaticApiKey { value } => {
+                Ok(value.is_present().then(|| ResolvedAuth {
+                    env: Default::default(),
+                    scheme: AuthScheme::ApiKey,
+                    secret: secrecy::SecretString::from(value.as_str().to_owned()),
+                    base_url: None,
+                    account_id: None,
+                    provenance: AuthProvenance::default(),
+                }))
+            }
+            AuthDescriptor::EnvApiKey { env_var } => Ok(self
+                .auth_context
+                .env(env_var)?
+                .map(|value| env_api_key(env_var, secrecy::SecretString::from(value)))),
+            // Label-only descriptor: the secret is owned by a route/flow that
+            // is not part of this collection.
+            AuthDescriptor::Resolved { .. } => Ok(None),
+            AuthDescriptor::StoreCredential { key, .. } => {
+                self.resolve_from_store(provider_id, key.as_str()).await
+            }
+        }
+    }
+
+    async fn resolve_from_store(
+        &self,
+        provider_id: &str,
+        key: &str,
+    ) -> Result<Option<ResolvedAuth>, ModelsError> {
+        let Some(store) = self.credential_store.as_ref() else {
+            return Ok(None);
+        };
+        match store.read(key).await? {
+            Some(Credential::ApiKey(value)) => Ok(Some(ResolvedAuth {
+                env: value.env().clone(),
+                scheme: AuthScheme::ApiKey,
+                secret: value
+                    .key()
+                    .cloned()
+                    .ok_or_else(|| ProviderError::CredentialNeeded {
+                        provider_id: provider_id.to_owned(),
+                    })?,
+                base_url: None,
+                account_id: None,
+                provenance: AuthProvenance {
+                    source: AuthProvenanceSource::CredentialStore {
+                        kind: "credential store".to_owned(),
+                    },
+                    fallback: AuthFallback::NotAttempted,
+                },
+            })),
+            Some(Credential::OAuthToken {
+                access,
+                base_url,
+                account_id,
+                ..
+            }) => Ok(Some(ResolvedAuth {
+                env: Default::default(),
+                scheme: AuthScheme::Bearer,
+                secret: access,
+                base_url,
+                account_id,
+                provenance: AuthProvenance {
+                    source: AuthProvenanceSource::CredentialStore {
+                        kind: "credential store".to_owned(),
+                    },
+                    fallback: AuthFallback::NotAttempted,
+                },
+            })),
+            None => Ok(None),
+        }
+    }
+}
+
+/// Resolve the frozen route's authentication for one chat call. The selected
+/// wire determines which options the resolver can supply. Cancellation takes
+/// priority, and a resolver without a provenance decision inherits the route's
+/// registered source.
+pub(super) async fn resolve_route_auth(
+    resolver: &Arc<dyn AuthResolver>,
+    source: AuthProvenanceSource,
+    model: &ModelInfo,
+    request: &mut Request,
+) -> Result<ResolvedAuth, ModelsError> {
+    let api_key = request.callbacks.take_auth_api_key();
+    let env = request.callbacks.auth_env();
+    let resolved = resolve_scoped_route_auth(source, &request.cancel, async {
+        match api_key.as_deref() {
+            Some(key) => {
+                resolver
+                    .resolve_chat_lookup(
+                        Some(model),
+                        ChatAuthOptions {
+                            env,
+                            api_key: Some(key),
+                            min_oauth_validity: None,
+                        },
+                    )
+                    .await
+            }
+            None => resolver.resolve_scoped_chat(Some(model), env).await,
+        }
+    })
+    .await?;
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-openai-chat",
+        feature = "provider-openai-responses"
+    ))]
+    if matches!(
+        model.wire_api,
+        crate::WireApi::AnthropicMessages
+            | crate::WireApi::OpenAiCompletions
+            | crate::WireApi::OpenAiResponses
+    ) {
+        request
+            .callbacks
+            .freeze_chat_resolver_headers(resolved.headers, resolved.configured_model_headers);
+    }
+    Ok(resolved.auth)
+}
+
+async fn resolve_scoped_route_auth(
+    source: AuthProvenanceSource,
+    cancel: &CancellationToken,
+    resolution: impl Future<Output = Result<ResolvedChatAuth, ProviderError>>,
+) -> Result<ResolvedChatAuth, ModelsError> {
+    let mut resolved = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(ModelsError::CallCancelled),
+        resolved = resolution => resolved?,
+    };
+    // Preserve a resolver's actual selection and fallback. Static and legacy
+    // resolvers that return the default get the route's source classification.
+    if resolved.auth.provenance == AuthProvenance::default() {
+        resolved.auth.provenance = AuthProvenance {
+            source,
+            fallback: AuthFallback::NotAttempted,
+        };
+    }
+    Ok(resolved)
 }
 
 impl Models {
@@ -199,6 +382,9 @@ impl Models {
             self.auth_owner
                 .sources
                 .insert(provider.to_owned(), AuthProvenanceSource::Static);
+            if let Some(catalog) = self.catalog_owner.authenticated_catalogs.get_mut(provider) {
+                catalog.auth = bindings.catalog;
+            }
         }
         for registration in self
             .operation_owner
@@ -413,6 +599,15 @@ impl Models {
         &self,
         provider_id: Option<&str>,
     ) -> Result<Vec<(String, ModelInfo)>, ModelsError> {
+        self.available_chat(provider_id, &mut BuiltinAuthCache::new())
+            .await
+    }
+
+    pub(super) async fn available_chat(
+        &self,
+        provider_id: Option<&str>,
+        cache: &mut BuiltinAuthCache,
+    ) -> Result<Vec<(String, ModelInfo)>, ModelsError> {
         let ids: Vec<String> = self
             .registry
             .registry
@@ -428,14 +623,9 @@ impl Models {
             if self.auth_owner.builtin_default_auth.contains(&id)
                 && let Some(check) = self.auth_owner.builtin_auth_checks.get(&id)
             {
-                if let Some(status) =
-                    check().await.map_err(|error| ModelsError::AuthResolution {
-                        provider: id.clone(),
-                        error: Box::new(error),
-                    })?
-                {
-                    if let Some(models) = status.available_model_ids {
-                        account_models.insert(id.clone(), models);
+                if let Some(status) = AuthOwner::check_builtin_cached(cache, &id, check).await? {
+                    if let Some(models) = &status.available_model_ids {
+                        account_models.insert(id.clone(), models.clone());
                     }
                     if status.responses_only {
                         responses_only.insert(id.clone());
@@ -570,55 +760,105 @@ impl Models {
                 },
             )));
         }
-        if let Some(resolver) = self.auth_owner.resolvers.get(provider_id) {
-            return match resolver.resolve().await {
-                Ok(resolved) => Ok(Some(resolved)),
-                Err(ProviderError::CredentialNeeded { .. }) => Ok(None),
-                Err(error) => Err(ModelsError::AuthResolution {
-                    provider: provider_id.to_owned(),
-                    error: Box::new(error),
-                }),
-            };
-        }
-        let Some(descriptor) = self.auth_owner.auth.get(provider_id) else {
-            return Ok(None);
-        };
-        match descriptor {
-            AuthDescriptor::StaticApiKey { value } => {
-                Ok(value.is_present().then(|| ResolvedAuth {
-                    env: Default::default(),
-                    scheme: AuthScheme::ApiKey,
-                    secret: secrecy::SecretString::from(value.as_str().to_owned()),
-                    base_url: None,
-                    account_id: None,
-                    provenance: AuthProvenance::default(),
-                }))
-            }
-            AuthDescriptor::EnvApiKey { env_var } => {
-                match self.auth_owner.auth_context.env(env_var)? {
-                    Some(value) => Ok(Some(ResolvedAuth {
-                        env: Default::default(),
-                        scheme: AuthScheme::ApiKey,
-                        secret: secrecy::SecretString::from(value),
-                        base_url: None,
-                        account_id: None,
-                        provenance: AuthProvenance {
-                            source: AuthProvenanceSource::Environment {
-                                name: env_var.clone(),
-                            },
-                            fallback: AuthFallback::NotAttempted,
-                        },
-                    })),
-                    None => Ok(None),
+        self.auth_owner.resolve_configured(provider_id).await
+    }
+
+    /// Inspect the resolved chat credential and editable header options.
+    ///
+    /// `None` for `model` queries just the named provider. Passing a record's
+    /// metadata also merges its headers and any per-model resolver settings,
+    /// case-insensitively. An `env` entry applies to this lookup only. This
+    /// uses the live route's call-scoped resolver where registered. A provider
+    /// with just an auth descriptor uses the same source as [`Self::get_auth`].
+    ///
+    /// Unknown or unconfigured providers return `Ok(None)`. Cancellation
+    /// stops waiting for the selected source. No chat request or request
+    /// callbacks run. Header values can contain secrets supplied by the host.
+    pub async fn get_chat_auth(
+        &self,
+        provider_id: &str,
+        model: Option<&ModelInfo>,
+        env: &AuthEnv,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ResolvedChatAuth>, ModelsError> {
+        self.get_chat_auth_with_options(
+            provider_id,
+            model,
+            ChatAuthOptions {
+                env,
+                ..Default::default()
+            },
+            cancel,
+        )
+        .await
+    }
+
+    /// Inspect chat auth with input for the provider's selected credential
+    /// method. A key bypasses stored credential selection when the provider
+    /// implements an API-key method. A store-owned OAuth lookup takes the
+    /// larger of five minutes and `options.min_oauth_validity`, plus the
+    /// flow's refresh margin.
+    ///
+    /// An explicit OAuth minimum must still hold after a refresh is committed.
+    /// Cancelling a query stops waiting, while an already-started store-owned
+    /// refresh can finish and persist the rotated credential.
+    pub async fn get_chat_auth_with_options(
+        &self,
+        provider_id: &str,
+        model: Option<&ModelInfo>,
+        options: ChatAuthOptions<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ResolvedChatAuth>, ModelsError> {
+        let (resolver, source) = self.route_auth_parts(provider_id);
+        let mut resolved = if let Some(resolver) = resolver {
+            match resolve_scoped_route_auth(source, cancel, async {
+                resolver.resolve_chat_lookup(model, options).await
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(ModelsError::Provider(ProviderError::CredentialNeeded { .. })) => {
+                    return Ok(None);
                 }
+                Err(ModelsError::Provider(error)) => {
+                    return Err(ModelsError::AuthResolution {
+                        provider: provider_id.to_owned(),
+                        error: Box::new(error),
+                    });
+                }
+                Err(error) => return Err(error),
             }
-            // Label-only descriptor: the secret is owned by a route/flow that
-            // is not part of this collection.
-            AuthDescriptor::Resolved { .. } => Ok(None),
-            AuthDescriptor::StoreCredential { key, .. } => {
-                self.resolve_from_store(provider_id, key.as_str()).await
+        } else {
+            let auth = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(ModelsError::CallCancelled),
+                auth = async {
+                    if let Some(AuthDescriptor::EnvApiKey { env_var }) = self.auth_descriptor(provider_id)
+                        && let Some(value) = options.env.get(env_var).filter(|value| !value.expose_secret().is_empty())
+                    {
+                        return Ok(Some(env_api_key(env_var, value.clone())));
+                    }
+                    self.get_auth(provider_id, AuthResolutionOverrides::default()).await
+                } => auth?,
+            };
+            let Some(auth) = auth else {
+                return Ok(None);
+            };
+            ResolvedChatAuth::new(auth, Vec::new())
+        };
+        if let Some(model) = model {
+            let mut headers = Vec::new();
+            for (name, value) in resolved
+                .headers
+                .into_iter()
+                .chain(model.headers.iter().cloned())
+                .chain(std::mem::take(&mut resolved.configured_model_headers))
+            {
+                fold_header(&mut headers, name, value);
             }
+            resolved.headers = headers;
         }
+        Ok(Some(resolved))
     }
 
     /// Delete the stored credential for one provider, acknowledging only that
@@ -800,55 +1040,6 @@ impl Models {
 
     /// Store-backed resolution for descriptor-sourced providers: returns the
     /// stored credential without refresh (refresh is route/flow-owned).
-    async fn resolve_from_store(
-        &self,
-        _provider_id: &str,
-        key: &str,
-    ) -> Result<Option<ResolvedAuth>, ModelsError> {
-        let Some(store) = self.auth_owner.credential_store.as_ref() else {
-            return Ok(None);
-        };
-        match store.read(key).await? {
-            Some(Credential::ApiKey(value)) => Ok(Some(ResolvedAuth {
-                env: value.env().clone(),
-                scheme: AuthScheme::ApiKey,
-                secret: value
-                    .key()
-                    .cloned()
-                    .ok_or_else(|| ProviderError::CredentialNeeded {
-                        provider_id: _provider_id.to_owned(),
-                    })?,
-                base_url: None,
-                account_id: None,
-                provenance: AuthProvenance {
-                    source: AuthProvenanceSource::CredentialStore {
-                        kind: "credential store".to_owned(),
-                    },
-                    fallback: AuthFallback::NotAttempted,
-                },
-            })),
-            Some(Credential::OAuthToken {
-                access,
-                base_url,
-                account_id,
-                ..
-            }) => Ok(Some(ResolvedAuth {
-                env: Default::default(),
-                scheme: AuthScheme::Bearer,
-                secret: access,
-                base_url,
-                account_id,
-                provenance: AuthProvenance {
-                    source: AuthProvenanceSource::CredentialStore {
-                        kind: "credential store".to_owned(),
-                    },
-                    fallback: AuthFallback::NotAttempted,
-                },
-            })),
-            None => Ok(None),
-        }
-    }
-
     /// Inject the redacted probe state for a [`AuthDescriptor::StoreCredential`]
     /// provider. The async outer command path (doctor / `--list-models`) probes
     /// the store and passes the resulting [`CredentialSource`] here so the
@@ -863,5 +1054,21 @@ impl Models {
     /// provider, if any.
     pub fn probe(&self, provider_id: &str) -> Option<&CredentialSource> {
         self.auth_owner.probed.get(provider_id)
+    }
+}
+
+fn env_api_key(name: &str, secret: secrecy::SecretString) -> ResolvedAuth {
+    ResolvedAuth {
+        env: Default::default(),
+        scheme: AuthScheme::ApiKey,
+        secret,
+        base_url: None,
+        account_id: None,
+        provenance: AuthProvenance {
+            source: AuthProvenanceSource::Environment {
+                name: name.to_owned(),
+            },
+            fallback: AuthFallback::NotAttempted,
+        },
     }
 }

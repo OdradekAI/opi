@@ -2,6 +2,20 @@
 //!
 //! Provides the foundation for building specialized agents with pluggable
 //! tool systems, hooks, queues, and session persistence.
+//!
+//! Create an in-memory Agent over a route registered in `opi_ai::Models`.
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//! use opi_agent::{Agent, AgentError};
+//! use opi_ai::Models;
+//!
+//! async fn run(models: Arc<Models>, model: &str) -> Result<(), AgentError> {
+//!     let mut agent = Agent::for_model(models, model)?;
+//!     agent.prompt("Hello").await.into_execution_result()?;
+//!     Ok(())
+//! }
+//! ```
 
 pub mod agent;
 pub mod authority;
@@ -30,12 +44,13 @@ pub use agent::{Agent, AgentRunLifecyclePhase, AgentRunResult, PendingCompaction
 pub use agent_loop::{AgentLoopResult, agent_loop};
 pub use diagnostic::{Diagnostic, DiagnosticPayload, RedactionMode, Severity, redact, redact_text};
 pub use diagnostic_sink::{DiagnosticSink, NullSink, RecordingSink};
-pub use event::{AgentEvent, AgentEventSink};
+pub use event::{AgentEvent, AgentEventSink, AgentSubscription};
 pub use extension::{
     Extension, ExtensionCommand, ExtensionError, ExtensionHookResult, ExtensionRegistry,
+    SessionShutdownEvent, SessionShutdownReason,
 };
 pub use hooks::AgentHooks;
-pub use loop_types::{AgentError, AgentLoopConfig, AgentLoopContext};
+pub use loop_types::{AgentError, AgentLoopConfig, AgentLoopContext, AgentRequestOptions};
 pub use message::AgentMessage;
 pub use sdk::{SDK_SCHEMA_VERSION, SdkCommand, SdkResponse};
 pub use session_event::AgentSessionEvent;

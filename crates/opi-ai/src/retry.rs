@@ -15,8 +15,11 @@
 pub mod smithy;
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tokio::time::Instant;
+
+use crate::model_info::WireApi;
 use crate::provider::ProviderError;
 
 /// Configuration for automatic retry of retryable provider errors.
@@ -194,11 +197,201 @@ fn date_to_unix(year: u32, month: u32, day: u32, hour: u32, minute: u32, second:
 // Acquisition owner (task 20.4, AIR-007 / P20-ACQUISITION)
 // ---------------------------------------------------------------------------
 
+/// Transport advice for the next acquisition attempt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HttpRetryAdvice {
+    retryable: bool,
+    delay_ms: Option<u64>,
+}
+
+impl HttpRetryAdvice {
+    #[cfg(feature = "provider-anthropic")]
+    pub(crate) fn retryable(self) -> bool {
+        self.retryable
+    }
+
+    #[cfg(any(
+        feature = "provider-bedrock",
+        feature = "provider-openai-codex-responses"
+    ))]
+    pub(crate) const NO_RETRY: Self = Self {
+        retryable: false,
+        delay_ms: None,
+    };
+
+    /// OpenAI and Anthropic honor retry headers. Google exposes only status.
+    #[cfg(any(
+        feature = "provider-anthropic",
+        feature = "provider-gemini",
+        feature = "provider-openai-chat",
+        feature = "provider-openai-responses"
+    ))]
+    pub(crate) fn for_chat(status: u16, headers: Option<&http::HeaderMap>) -> Self {
+        let header = |name| {
+            headers
+                .and_then(|h| h.get(name))
+                .and_then(|v| v.to_str().ok())
+        };
+        let retryable = match header("x-should-retry") {
+            Some("true") => true,
+            Some("false") => false,
+            _ => matches!(status, 408 | 409 | 429 | 500..=599),
+        };
+        let delay_ms = header("retry-after-ms")
+            .and_then(finite_retry_delay)
+            .map(|ms| ms.ceil() as u64)
+            .or_else(|| {
+                let value = header("retry-after")?;
+                finite_retry_delay(value)
+                    .map(|seconds| (seconds * 1000.0).ceil() as u64)
+                    .or_else(|| {
+                        let date = parse_imf_fixdate(value)?;
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()?
+                            .as_millis();
+                        Some(date.saturating_mul(1000).saturating_sub(now as u64))
+                    })
+            });
+        Self {
+            retryable,
+            delay_ms,
+        }
+    }
+
+    /// The subscription Codex SSE route owns its own transient status list
+    /// and gives the millisecond header priority over the HTTP header.
+    #[cfg(feature = "provider-openai-codex-responses")]
+    pub(crate) fn for_codex(status: u16, headers: &http::HeaderMap) -> Self {
+        let header = |name| headers.get(name)?.to_str().ok();
+        let delay_ms = header("retry-after-ms")
+            .and_then(codex_retry_number)
+            .map(|ms| ms.ceil() as u64)
+            .or_else(|| {
+                let value = header("retry-after")?;
+                if value.is_empty() {
+                    return None;
+                }
+                codex_retry_number(value)
+                    .map(|seconds| (seconds * 1_000.0).ceil() as u64)
+                    .or_else(|| {
+                        let date = parse_imf_fixdate(value)?;
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()?
+                            .as_millis() as u64;
+                        Some(date.saturating_mul(1_000).saturating_sub(now))
+                    })
+            });
+        Self {
+            retryable: matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
+            delay_ms,
+        }
+    }
+
+    #[cfg(feature = "provider-openai-codex-responses")]
+    pub(crate) fn codex_retry_after_ms(self) -> Option<u64> {
+        self.delay_ms
+    }
+}
+
+#[cfg(feature = "provider-openai-codex-responses")]
+fn codex_retry_number(value: &str) -> Option<f64> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Some(0.0);
+    }
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
+        .map(|n| n.max(0.0))
+}
+
+/// The same frozen helper limits used by the generic acquisition owner.
+/// The Codex adapter uses them for SSE once the WS route owns the call.
+#[cfg(feature = "provider-openai-codex-responses")]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CodexSseRetryLimits {
+    max_retries: u32,
+    max_retry_delay_ms: u64,
+}
+
+#[cfg(feature = "provider-openai-codex-responses")]
+impl CodexSseRetryLimits {
+    pub(crate) fn has_retries(self) -> bool {
+        self.max_retries != 0
+    }
+
+    pub(crate) fn delay(self, attempt: u32, cause: &ProviderError) -> Option<Duration> {
+        let advice = cause.acquisition_retry();
+        if attempt >= self.max_retries
+            || !advice.map_or_else(|| cause.is_retryable(), |advice| advice.retryable)
+        {
+            return None;
+        }
+        let hint = advice.map_or_else(|| cause.retry_after_ms(), |advice| advice.delay_ms);
+        if self.max_retry_delay_ms != 0 && hint.is_some_and(|ms| ms > self.max_retry_delay_ms) {
+            return None;
+        }
+        Some(Duration::from_millis(
+            hint.unwrap_or_else(|| codex_backoff_ms(attempt)),
+        ))
+    }
+}
+
+#[cfg(feature = "provider-openai-codex-responses")]
+fn codex_backoff_ms(zero_based_retry_index: u32) -> u64 {
+    calculate_backoff_delay(zero_based_retry_index, 1_000, u64::MAX)
+}
+
+#[cfg(all(test, feature = "provider-openai-codex-responses"))]
+mod codex_tests {
+    use super::*;
+
+    #[test]
+    fn codex_sse_respects_an_outer_acquisition_admission() {
+        let acquisition = AcquisitionCore::new(
+            AcquisitionPolicy::with_max_retries(2),
+            WireApi::OpenAiCodexResponses,
+        );
+        acquisition.note_dispatch();
+        acquisition.note_failure(&ProviderError::Timeout);
+        assert_eq!(acquisition.admission().unwrap().delay_ms, 1_000);
+        let fallback = acquisition.codex_sse_retry_limits();
+        assert_eq!(
+            fallback.delay(0, &ProviderError::Timeout),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(fallback.delay(1, &ProviderError::Timeout), None);
+    }
+}
+
+#[cfg(any(
+    feature = "provider-anthropic",
+    feature = "provider-gemini",
+    feature = "provider-openai-chat",
+    feature = "provider-openai-responses"
+))]
+fn finite_retry_delay(value: &str) -> Option<f64> {
+    static DECIMAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+            .expect("valid HTTP retry delay prefix")
+    });
+    DECIMAL
+        .find(value.trim_start())?
+        .as_str()
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
+}
+
 /// Which retry-family rules the acquisition owner applies (task 20.20).
 ///
 /// `Helper` keeps the AIR-007 helper-family behavior (408/409/429/>=500 &
 /// `x-should-retry`, `min(500ms * 2^i, 8s)` backoff with `[0.75, 1.0)`
-/// jitter, 60-second advisory-hint bound). `Smithy` applies the pinned AWS
+/// jitter, 60-second advisory-hint bound). Codex has its own transient
+/// status list and starts at one second without jitter. `Smithy` applies the pinned AWS
 /// Smithy V2 modes for Bedrock through
 /// [`SmithyRetryConfig`](crate::retry::smithy::SmithyRetryConfig):
 /// exact error-trait/network classification, the per-call quota, the
@@ -278,7 +471,8 @@ impl AcquisitionPolicy {
 /// 1-based (the first retry is `1`); `delay_ms` is the source-qualified wait
 /// the caller must observe before the next
 /// [`start_attempt`](crate::models::PreparedProviderCall::start_attempt)
-/// becomes ready.
+/// becomes ready. With Smithy adaptive retry, the transport obtains a send
+/// token after this backoff. Cancellation also interrupts that wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryAdmission {
     /// 1-based index of the admitted extra send.
@@ -341,6 +535,7 @@ pub(crate) enum RetryStartError {
 /// deadline that enforces the caller's wait, and the sticky sealed state.
 /// No method performs IO.
 pub(crate) struct AcquisitionCore {
+    wire_api: WireApi,
     inner: Mutex<AcquisitionInner>,
 }
 
@@ -373,10 +568,10 @@ impl SmithyAttemptState {
         }
     }
 
-    /// The limiter's current wall-clock seconds (used to schedule the
-    /// post-backoff send-token wait).
-    fn limiter_wall_secs(&self) -> f64 {
-        self.limiter.wall_secs()
+    fn update_adaptive_rate(&mut self, throttled: bool) {
+        if self.config.mode == smithy::SmithyRetryMode::Adaptive {
+            self.limiter.update_client_sending_rate(throttled);
+        }
     }
 }
 
@@ -387,22 +582,18 @@ struct AcquisitionInner {
     /// Index of the current payload variant: 0 ordinary, 1 the single
     /// rebuilt strict downgrade (task 20.11).
     variant_index: u32,
-    /// Total payload variants dispatched at least once (0 before the first
-    /// dispatch, 1 afterwards). Shared across variants; never reset.
-    variants_used: u32,
     /// A pending strict-downgrade variant admission: set by a
     /// source-qualified `StrictToolLimits` failure on the first variant,
     /// consumed by the next `start_attempt` (V-34: at most one rebuilt
     /// variant per logical call).
     pending_strict_variant: Option<&'static str>,
-    /// 1-based sends within the current variant's episode (the
-    /// `amz-sdk-request` attempt number); resets with the variant.
+    /// Sends within the current variant's episode, including retries.
     variant_dispatches: u32,
+    /// Stable within a Bedrock command, including its retries.
+    invocation_id: String,
     /// Extra sends admitted in the current variant. The shared counter is
     /// what callers cannot reset.
     retries_admitted: u32,
-    /// Attempts whose start was reserved (1-based wire attempt numbers).
-    dispatches: u32,
     /// Deadline before which `start_attempt` refuses dispatch.
     ready_at: Option<Instant>,
     /// The admission awaiting the caller's next start, if any.
@@ -415,7 +606,7 @@ struct AcquisitionInner {
 }
 
 impl AcquisitionCore {
-    pub(crate) fn new(policy: AcquisitionPolicy) -> Self {
+    pub(crate) fn new(policy: AcquisitionPolicy, wire_api: WireApi) -> Self {
         let jitter = match policy.jitter_seed {
             Some(seed) => JitterRng(seed),
             None => JitterRng::from_entropy(),
@@ -428,15 +619,15 @@ impl AcquisitionCore {
             )),
         };
         Self {
+            wire_api,
             inner: Mutex::new(AcquisitionInner {
                 policy,
                 active: false,
                 variant_index: 0,
-                variants_used: 0,
                 pending_strict_variant: None,
                 variant_dispatches: 0,
+                invocation_id: uuid::Uuid::new_v4().to_string(),
                 retries_admitted: 0,
-                dispatches: 0,
                 ready_at: None,
                 admission: None,
                 sealed: None,
@@ -458,18 +649,17 @@ impl AcquisitionCore {
             return Err(RetryStartError::AlreadyActive);
         }
         if inner.pending_strict_variant.is_some() {
-            // Consume the single strict-downgrade admission (V-34/V-36):
-            // the rebuilt variant dispatches immediately with its own fresh
-            // per-variant budget; the total bound stays 2x(1+N) because
-            // `variants_used` caps at 2 and each variant admits at most
-            // `max_retries` extra sends.
+            // Consume the one strict-downgrade admission. The rebuilt
+            // command gets its own episode under the same acquisition owner.
             inner.pending_strict_variant = None;
             inner.variant_index = 1;
-            inner.variants_used = inner.variants_used.max(2);
             inner.retries_admitted = 0;
             inner.ready_at = None;
             inner.admission = None;
             inner.variant_dispatches = 0;
+            if self.wire_api == WireApi::BedrockConverseStream {
+                inner.invocation_id = uuid::Uuid::new_v4().to_string();
+            }
             if let Some(state) = inner.smithy.as_mut() {
                 // A new payload starts a new Smithy episode with the same
                 // quota and adaptive limiter.
@@ -487,8 +677,6 @@ impl AcquisitionCore {
             }
             inner.ready_at = None;
         }
-        inner.dispatches += 1;
-        inner.variant_dispatches += 1;
         inner.active = true;
         Ok(())
     }
@@ -496,11 +684,7 @@ impl AcquisitionCore {
     /// The wire-visible attempt context for the reserved attempt: 1-based
     /// attempt number, the frozen total budget, and the episode's invocation
     /// id (task 20.20, `amz-sdk-request`/`amz-sdk-invocation-id`).
-    pub(crate) fn attempt_context(
-        &self,
-        invocation_id: &str,
-        wire_api: crate::model_info::WireApi,
-    ) -> crate::provider::AttemptContext {
+    pub(crate) fn attempt_context(&self) -> crate::provider::AttemptContext {
         use crate::provider::{AttemptContext, PayloadVariant};
 
         let inner = self.inner.lock().expect("acquisition core poisoned");
@@ -510,17 +694,49 @@ impl AcquisitionCore {
         };
         let payload_variant = match inner.variant_index {
             0 => PayloadVariant::Ordinary,
-            _ if wire_api == crate::model_info::WireApi::BedrockConverseStream => {
+            _ if self.wire_api == WireApi::BedrockConverseStream => {
                 PayloadVariant::BedrockStrictDowngrade
             }
             _ => PayloadVariant::AnthropicStrictDowngrade,
         };
         AttemptContext {
-            invocation_id: invocation_id.to_owned(),
-            attempt: inner.variant_dispatches.max(1),
+            invocation_id: inner.invocation_id.clone(),
+            attempt: inner.variant_dispatches.saturating_add(1),
             max_attempts,
             payload_variant,
         }
+    }
+
+    #[cfg(feature = "provider-openai-codex-responses")]
+    pub(crate) fn codex_sse_retry_limits(&self) -> CodexSseRetryLimits {
+        let inner = self.inner.lock().expect("acquisition core poisoned");
+        match inner.policy.source {
+            RetrySourcePolicy::Helper => CodexSseRetryLimits {
+                // A pre-upgrade failure can leave an outer retry admission.
+                // Upgrade recovery itself stays inside the transport budget.
+                max_retries: inner
+                    .policy
+                    .max_retries
+                    .saturating_sub(inner.retries_admitted),
+                max_retry_delay_ms: inner.policy.max_retry_delay_ms,
+            },
+            RetrySourcePolicy::Smithy(_) => CodexSseRetryLimits::default(),
+        }
+    }
+
+    /// Try to acquire a Bedrock send token at the actual dispatch boundary.
+    /// A nonzero delay leaves the token unspent. The transport rechecks the
+    /// bucket after waiting, outside the acquisition lock.
+    #[cfg(feature = "provider-bedrock")]
+    pub(crate) fn smithy_send_token_delay(&self) -> Duration {
+        let mut inner = self.inner.lock().expect("acquisition core poisoned");
+        let Some(state) = inner.smithy.as_mut() else {
+            return Duration::ZERO;
+        };
+        if state.config.mode != smithy::SmithyRetryMode::Adaptive {
+            return Duration::ZERO;
+        }
+        state.limiter.try_acquire_send_token()
     }
 
     /// Release an observed terminal or an unpolled lease. Terminal state is
@@ -529,13 +745,12 @@ impl AcquisitionCore {
         self.inner.lock().expect("acquisition core poisoned").active = false;
     }
 
-    /// Record that an attempt was dispatched (the first dispatch marks the
-    /// payload variant as used).
+    /// Consume the wire attempt number and any retry admission on first
+    /// provider poll. An unpolled lease keeps its send number and admission.
     pub(crate) fn note_dispatch(&self) {
         let mut inner = self.inner.lock().expect("acquisition core poisoned");
-        if inner.variants_used == inner.variant_index {
-            inner.variants_used += 1;
-        }
+        inner.variant_dispatches = inner.variant_dispatches.saturating_add(1);
+        inner.admission = None;
     }
 
     /// Record a successful streaming-response handoff: the first delivered
@@ -548,9 +763,7 @@ impl AcquisitionCore {
             && !state.refunded
         {
             state.refunded = true;
-            if state.config.mode == crate::retry::smithy::SmithyRetryMode::Adaptive {
-                state.limiter.update_client_sending_rate(false);
-            }
+            state.update_adaptive_rate(false);
             state.quota.refund(state.spent);
         }
         if inner.sealed.is_none() {
@@ -590,24 +803,36 @@ impl AcquisitionCore {
             inner.admission = None;
             return;
         }
+        let advice = cause.acquisition_retry();
+        let cause = match cause {
+            ProviderError::StreamFailure(failure) => failure.cause(),
+            cause => cause,
+        };
         if matches!(cause, ProviderError::StrictToolLimits { .. }) {
-            // The source-qualified strict-limit rejection: on the first
-            // variant it admits exactly one rebuilt downgrade variant
-            // (dispatched without a readiness wait); anywhere else it is a
-            // terminal failure.
+            // Smithy samples the rejected command before standard retry
+            // classification. The rebuilt command uses that same limiter.
+            if let Some(state) = inner.smithy.as_mut() {
+                state.update_adaptive_rate(false);
+            }
             inner.admission = None;
-            if inner.variant_index == 0 && inner.variants_used <= 1 {
+            if inner.variant_index == 0 {
                 inner.pending_strict_variant = Some("strict_tool_limits_exceeded");
             } else {
                 inner.sealed = Some(AcquisitionSeal::Finished);
             }
             return;
         }
-        if inner.smithy.is_some() {
+        if inner.smithy.is_some() && advice.is_none_or(|advice| advice.retryable) {
             Self::note_smithy_failure(&mut inner, cause);
             return;
         }
-        if !cause.is_retryable() {
+        let retryable = advice.map_or_else(|| cause.is_retryable(), |advice| advice.retryable);
+        if !retryable
+            || matches!(
+                cause,
+                ProviderError::CredentialNeeded { .. } | ProviderError::CredentialRevoked { .. }
+            )
+        {
             inner.admission = None;
             inner.sealed = Some(AcquisitionSeal::Finished);
             return;
@@ -617,7 +842,7 @@ impl AcquisitionCore {
             inner.sealed = Some(AcquisitionSeal::Exhausted);
             return;
         }
-        let hint = cause.retry_after_ms();
+        let hint = advice.map_or_else(|| cause.retry_after_ms(), |advice| advice.delay_ms);
         if inner.policy.max_retry_delay_ms != 0
             && hint.is_some_and(|hint| hint > inner.policy.max_retry_delay_ms)
         {
@@ -626,7 +851,11 @@ impl AcquisitionCore {
             return;
         }
         let policy = inner.policy.clone();
-        let delay_ms = retry_delay_ms(&policy, inner.retries_admitted + 1, hint, &mut inner.jitter);
+        let delay_ms = match (self.wire_api, hint) {
+            #[cfg(feature = "provider-openai-codex-responses")]
+            (WireApi::OpenAiCodexResponses, None) => codex_backoff_ms(inner.retries_admitted),
+            _ => retry_delay_ms(&policy, inner.retries_admitted + 1, hint, &mut inner.jitter),
+        };
         inner.retries_admitted += 1;
         inner.ready_at = Some(Instant::now() + Duration::from_millis(delay_ms));
         inner.admission = Some(RetryAdmission {
@@ -636,22 +865,24 @@ impl AcquisitionCore {
     }
 
     /// The Smithy branch of [`AcquisitionCore::note_failure`]: exact
-    /// classification, the source's attempt/quota admission pair, the
-    /// bounded hint rule, and (adaptive) the send-token wait folded into the
-    /// readiness deadline.
+    /// classification, the source's attempt/quota admission pair and the
+    /// bounded hint rule. The transport obtains its token after backoff.
     fn note_smithy_failure(inner: &mut AcquisitionInner, cause: &ProviderError) {
         use crate::retry::smithy::SmithyErrorClass;
 
         let class = crate::retry::smithy::classify_attempt_failure(cause);
+        let state = inner
+            .smithy
+            .as_mut()
+            .expect("smithy branch requires smithy state");
+        if !matches!(cause, ProviderError::Cancelled) {
+            state.update_adaptive_rate(class == SmithyErrorClass::Throttling);
+        }
         if !class.is_retryable() {
             inner.admission = None;
             inner.sealed = Some(AcquisitionSeal::Finished);
             return;
         }
-        let state = inner
-            .smithy
-            .as_mut()
-            .expect("smithy branch requires smithy state");
         let next = state.completed_retries + 1;
         if next >= state.config.max_attempts {
             inner.admission = None;
@@ -668,27 +899,15 @@ impl AcquisitionCore {
         }
         state.quota.acquire(cost);
         state.spent = Some(cost);
-        let adaptive = state.config.mode == crate::retry::smithy::SmithyRetryMode::Adaptive;
-        if adaptive {
-            state
-                .limiter
-                .update_client_sending_rate(class == SmithyErrorClass::Throttling);
-        }
         let hint = cause.retry_after_ms();
         let unit = inner.jitter.fraction_unit();
-        let mut delay_ms = crate::retry::smithy::smithy_backoff_delay_ms(
+        let delay_ms = crate::retry::smithy::smithy_backoff_delay_ms(
             state.completed_retries,
             class,
             state.config.smithy_2026,
             hint,
             unit,
         );
-        if adaptive {
-            // The source sleeps the backoff first, then waits for a send
-            // token with the bucket refilled at that later moment.
-            let at_secs = state.limiter_wall_secs() + delay_ms as f64 / 1000.0;
-            delay_ms += state.limiter.send_token_wait_ms(at_secs);
-        }
         state.completed_retries += 1;
         inner.retries_admitted = state.completed_retries;
         inner.ready_at = Some(Instant::now() + Duration::from_millis(delay_ms));
@@ -706,10 +925,18 @@ impl AcquisitionCore {
             .admission
     }
 
+    pub(crate) fn max_retries(&self) -> u32 {
+        let inner = self.inner.lock().expect("acquisition core poisoned");
+        match &inner.policy.source {
+            RetrySourcePolicy::Helper => inner.policy.max_retries,
+            RetrySourcePolicy::Smithy(config) => config.max_attempts.saturating_sub(1),
+        }
+    }
+
     /// The pending strict-downgrade variant admission, if the last observed
     /// failure was a source-qualified `StrictToolLimits` on the first
-    /// variant (task 20.11). The caller dispatches it immediately through
-    /// `start_attempt`; at most one exists per logical call.
+    /// variant (task 20.11). The caller can start it without retry backoff.
+    /// At most one exists per logical call.
     pub(crate) fn strict_variant_admission(&self) -> Option<&'static str> {
         let inner = self.inner.lock().expect("acquisition core poisoned");
         if inner.sealed.is_some() {
@@ -811,12 +1038,16 @@ impl JitterRng {
 #[cfg(test)]
 mod acquisition_tests {
     use super::{AcquisitionCore, AcquisitionPolicy, AcquisitionSeal, RetryStartError};
+    use crate::model_info::WireApi;
     use crate::provider::ProviderError;
     use std::sync::{Arc, Barrier};
 
     #[test]
     fn concurrent_start_checks_reserve_exactly_one_attempt() {
-        let core = Arc::new(AcquisitionCore::new(AcquisitionPolicy::default()));
+        let core = Arc::new(AcquisitionCore::new(
+            AcquisitionPolicy::default(),
+            WireApi::BedrockConverseStream,
+        ));
         let start = Arc::new(Barrier::new(3));
         let checked = Arc::new(Barrier::new(3));
         let workers = (0..2)
@@ -846,7 +1077,10 @@ mod acquisition_tests {
 
     #[test]
     fn released_attempt_cannot_bypass_the_recorded_failure_deadline_or_seal() {
-        let core = AcquisitionCore::new(AcquisitionPolicy::with_max_retries(1));
+        let core = AcquisitionCore::new(
+            AcquisitionPolicy::with_max_retries(1),
+            WireApi::BedrockConverseStream,
+        );
         core.check_start().unwrap();
         assert!(matches!(
             core.check_start(),
@@ -988,6 +1222,8 @@ fn retryable_transient_pattern() -> &'static regex::Regex {
                 "internal.?error",
                 // Transient upstream failures relayed by wrappers/gateways.
                 "provider.?returned.?(?:an.?)?error",
+                "provider finish_reason: error",
+                "returned an empty response",
                 "exceeded request buffer limit while retrying upstream",
                 "unable to forward upstream",
                 r"upstream[^\r\n\u{2028}\u{2029}]?request[^\r\n\u{2028}\u{2029}]?failed",

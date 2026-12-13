@@ -91,6 +91,16 @@ pub struct CodexOAuthProvider {
 }
 
 impl CodexOAuthProvider {
+    /// Configure the production flow with a model client's proxy and TLS trust
+    /// source. OAuth uses HTTP/1.1, disables redirects and omits model mTLS
+    /// identity. Returns a setup error if the selected credential transport
+    /// cannot be built.
+    pub fn with_model_transport(
+        transport: &crate::http::HttpClient,
+    ) -> Result<Self, crate::http::HttpClientBuildError> {
+        Ok(Self::with_http_client(transport.oauth_client()?))
+    }
+
     /// Construct with production endpoints, endpoints' default timeouts, and
     /// an injected HTTP client.
     pub fn with_http_client(client: reqwest::Client) -> Self {
@@ -549,11 +559,13 @@ impl OAuthProvider for CodexOAuthProvider {
                         Err(error) => return Err(error),
                     }
                 }
-                method = presenter.select_login_method(
-                    "openai-codex",
-                    &[OAuthLoginMethod::Browser, OAuthLoginMethod::DeviceCode],
-                    OAuthLoginMethod::Browser,
-                ) => method,
+                method = async {
+                    presenter.select_login_method(
+                        "openai-codex",
+                        &[OAuthLoginMethod::Browser, OAuthLoginMethod::DeviceCode],
+                        OAuthLoginMethod::Browser,
+                    ).await
+                } => method,
                 _ = selection_budget.elapsed() => {
                     if let Err(error) = presenter.cancel_manual_code().await {
                         presenter.notify_failure("manual code cleanup failed");

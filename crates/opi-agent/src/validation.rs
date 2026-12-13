@@ -1,9 +1,8 @@
-//! Tool-argument validation through the opi-ai private schema dialect.
+//! Tool-argument validation through opi-ai's Schema module.
 //!
-//! The agent consumes the SDK-owned normalizer/validator (task 20.10): a
-//! clone of the final parsed arguments is normalized (optional-null
-//! deletion, limited ECMAScript coercion per the pinned Pi corpus) and the
-//! normalized root is checked against the registration's original schema.
+//! The schema is compiled with standard formats and a reached missing
+//! reference rejects that argument. The SDK normalizes a copy of the final
+//! parsed arguments and checks it against the registration's schema.
 //! The exact validated value is the value authorized and executed; failures
 //! are redacted (instance pointer, keyword, schema-derived reason only).
 //!
@@ -11,7 +10,7 @@
 //! (`RegisteredTool::schema_validation`); this type only wraps the
 //! compile-once result.
 
-use opi_ai::schema::{ToolArgumentOutcome, validate_tool_arguments};
+use opi_ai::schema::{ToolArgumentOutcome, compile_tool_schema, validate_tool_arguments};
 
 /// Error produced when arguments fail schema validation, or the trusted
 /// schema itself cannot be admitted by the dialect engine (fail-closed).
@@ -32,7 +31,7 @@ impl ToolSchemaIr {
     /// fails every validation call closed instead of silently accepting.
     pub fn compile(schema: &serde_json::Value) -> Self {
         Self {
-            compiled: opi_ai::schema::compile(schema.clone()).map_err(|error| error.to_string()),
+            compiled: compile_tool_schema(schema.clone()).map_err(|error| error.to_string()),
         }
     }
 

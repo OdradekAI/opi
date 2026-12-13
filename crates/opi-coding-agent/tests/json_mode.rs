@@ -1709,6 +1709,7 @@ fn thinking_tool_text_stream(
         id: "stream-read".into(),
         name: "read".into(),
         arguments: String::new(),
+        namespace: None,
         arguments_error: None,
         signature: None,
     };
@@ -1730,7 +1731,7 @@ fn thinking_tool_text_stream(
         events.push(AssistantStreamEvent::ToolCallDelta {
             content_index: 3,
             delta: delta.into(),
-            partial: partial.clone(),
+            partial: partial.clone().into(),
         });
     }
     events.push(AssistantStreamEvent::ToolCallEnd {

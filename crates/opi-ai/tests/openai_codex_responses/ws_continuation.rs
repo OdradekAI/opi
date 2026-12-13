@@ -249,7 +249,7 @@ async fn cached_continuation_sends_delta_over_one_pooled_connection() {
             first.get("previous_response_id").is_none(),
             "first request is full input"
         );
-        assert_eq!(first["input"].as_array().unwrap().len(), 1);
+        assert_eq!(first["input"].as_array().unwrap().len(), 2);
         assert_eq!(
             second["previous_response_id"], "response-1",
             "second request continues from the published response id"
@@ -257,9 +257,134 @@ async fn cached_continuation_sends_delta_over_one_pooled_connection() {
         let delta = second["input"].as_array().unwrap();
         assert_eq!(delta.len(), 1, "delta input carries only the new turn");
         assert_eq!(
-            delta[0]["content"], "second turn",
+            delta[0]["content"][0]["text"], "second turn",
             "the delta item is exactly the new turn's input item"
         );
+    }
+}
+
+#[tokio::test]
+async fn interleaved_text_ends_in_wire_order_and_replays_in_message_order() {
+    use serde_json::{Value, json};
+
+    let peer = CodexPeer::spawn(|mut socket, lines, capture| {
+        socket.write_all(&response_101(&lines, &[])).unwrap();
+        let (opcode, _) = read_frame(&mut socket)?;
+        assert_eq!(opcode, 1);
+        let item = |index, event, parts| {
+            json!({"type":event,"output_index":index,"item":{
+                "type":"message","id":format!("msg_{index}"),"role":"assistant",
+                "phase": if index == 0 { "commentary" } else { "final_answer" },"content":parts,
+            }})
+        };
+        for frame in [
+            item(0, "response.output_item.added", json!([])),
+            json!({"type":"response.output_text.delta","output_index":0,"delta":"A"}),
+            item(1, "response.output_item.added", json!([])),
+            json!({"type":"response.output_text.delta","output_index":1,"delta":"B"}),
+            json!({"type":"response.output_text.delta","output_index":0,"delta":"1"}),
+            json!({"type":"response.refusal.delta","output_index":1,"delta":"2"}),
+            item(
+                1,
+                "response.output_item.done",
+                json!([{"type":"output_text","text":"B"},{"type":"refusal","refusal":"2"}]),
+            ),
+            item(
+                0,
+                "response.output_item.done",
+                json!([{"type":"output_text","text":"A1"}]),
+            ),
+        ] {
+            write_frame(&mut socket, 1, frame.to_string().as_bytes());
+        }
+        write_frame(&mut socket, 1, completed_event().as_bytes());
+        for _ in 0..2 {
+            let (opcode, payload) = read_frame(&mut socket)?;
+            assert_eq!(opcode, 1);
+            capture
+                .lock()
+                .unwrap()
+                .frames
+                .push(serde_json::from_slice(&payload).unwrap());
+            write_frame(&mut socket, 1, completed_event().as_bytes());
+        }
+        drain_to_eof(&mut socket)?;
+        Ok(())
+    });
+    let provider = ws_provider(peer.base_url());
+    let mut stream =
+        provider.stream_prepared(request(), auth("ws-secret", None, Some("acct-1".into())));
+    let mut observed = Vec::new();
+    let mut assistant = None;
+    while let Some(event) = stream.next().await {
+        assert!(assistant.is_none(), "terminal must precede EOF");
+        match event.unwrap() {
+            AssistantStreamEvent::TextStart { content_index, .. } => {
+                observed.push(("start", content_index, String::new()))
+            }
+            AssistantStreamEvent::TextDelta {
+                content_index,
+                delta,
+                ..
+            } => observed.push(("delta", content_index, delta)),
+            AssistantStreamEvent::TextEnd {
+                content_index,
+                content,
+                ..
+            } => observed.push(("end", content_index, content)),
+            AssistantStreamEvent::Done { message, .. } => assistant = Some(message),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        observed,
+        [
+            ("start", 0, ""),
+            ("delta", 0, "A"),
+            ("start", 1, ""),
+            ("delta", 1, "B"),
+            ("delta", 0, "1"),
+            ("delta", 1, "2"),
+            ("end", 1, "B2"),
+            ("end", 0, "A1"),
+        ]
+        .map(|(kind, index, text)| (kind, index, text.to_owned()))
+    );
+
+    let mut follow = second_turn_request();
+    let mut messages = follow.context.into_messages();
+    messages.insert(2, Message::Assistant(assistant.expect("Done")));
+    follow.context = opi_ai::transcript::normalize_context(opi_ai::transcript::Context {
+        messages,
+        ..Default::default()
+    })
+    .unwrap();
+    frame_call(&provider, follow.clone()).await;
+    follow.transport = TransportPreference::Websocket;
+    frame_call(&provider, follow).await;
+    drop(provider);
+    let capture = peer.finish().unwrap();
+    let capture = capture.lock().unwrap();
+    assert_eq!(capture.heads.len(), 1);
+    let delta = &capture.frames[0];
+    assert_eq!(delta["previous_response_id"], "response-1");
+    assert_eq!(delta["input"].as_array().unwrap().len(), 1);
+    let full = &capture.frames[1];
+    assert!(full.get("previous_response_id").is_none());
+    let assistant: Vec<&Value> = full["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["role"] == "assistant")
+        .collect();
+    assert_eq!(assistant.len(), 2);
+    for (item, id, phase, text) in [
+        (assistant[0], "msg_0", "commentary", "A1"),
+        (assistant[1], "msg_1", "final_answer", "B2"),
+    ] {
+        assert_eq!(item["id"], id);
+        assert_eq!(item["phase"], phase);
+        assert_eq!(item["content"][0]["text"], text);
     }
 }
 
@@ -302,8 +427,63 @@ async fn cached_continuation_falls_back_to_full_input_on_noninput_change() {
             second.get("previous_response_id").is_none(),
             "changed non-input fields force full input"
         );
-        assert_eq!(second["input"].as_array().unwrap().len(), 2);
+        assert_eq!(second["input"].as_array().unwrap().len(), 3);
     }
+}
+
+#[tokio::test]
+async fn plain_websocket_preserves_cached_prefix_but_updates_the_last_response_owner() {
+    use serde_json::json;
+
+    let peer = CodexPeer::spawn(|mut socket, lines, capture| {
+        socket.write_all(&response_101(&lines, &[])).unwrap();
+        let terminal = |id| {
+            json!({
+                "type":"response.completed", "response":{"id":id,"status":"completed","output":[],
+                    "usage":{"input_tokens":1,"output_tokens":1}},
+            })
+        };
+        for id in ["cached", "uncached", "current"] {
+            let (opcode, payload) = read_frame(&mut socket)?;
+            assert_eq!(opcode, 1);
+            capture
+                .lock()
+                .unwrap()
+                .frames
+                .push(serde_json::from_slice(&payload).unwrap());
+            if id == "current" {
+                let created = json!({"type":"response.created","response":{"id":id}});
+                write_frame(&mut socket, 1, created.to_string().as_bytes());
+                write_frame(&mut socket, 1, terminal("uncached").to_string().as_bytes());
+            }
+            write_frame(&mut socket, 1, terminal(id).to_string().as_bytes());
+        }
+        drain_to_eof(&mut socket)?;
+        Ok(())
+    });
+    let provider = ws_provider(peer.base_url());
+    frame_call(&provider, request()).await;
+    let mut uncached = second_turn_request();
+    uncached.transport = TransportPreference::Websocket;
+    frame_call(&provider, uncached).await;
+    let current = typed_terminal(
+        &provider,
+        second_turn_request(),
+        auth("ws-secret", None, Some("acct-1".into())),
+    )
+    .await;
+    assert_eq!(current.response_id.as_deref(), Some("current"));
+    drop(provider);
+    let capture = peer.finish().unwrap();
+    let capture = capture.lock().unwrap();
+    assert_eq!(capture.heads.len(), 1);
+    assert!(capture.frames[1].get("previous_response_id").is_none());
+    assert_eq!(capture.frames[2]["previous_response_id"], "cached");
+    assert_eq!(capture.frames[2]["input"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        capture.frames[2]["input"][0]["content"][0]["text"],
+        "second turn"
+    );
 }
 
 #[tokio::test]
@@ -353,7 +533,7 @@ async fn continuation_not_published_without_response_id() {
     {
         let guard = capture.lock().unwrap();
         assert!(guard.frames[1].get("previous_response_id").is_none());
-        assert_eq!(guard.frames[1]["input"].as_array().unwrap().len(), 2);
+        assert_eq!(guard.frames[1]["input"].as_array().unwrap().len(), 3);
     }
 }
 

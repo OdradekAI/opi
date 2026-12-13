@@ -253,9 +253,7 @@ fn make_strict_node(
     }
     let object = schema.as_object().expect("checked above");
     for key in UNSUPPORTED_STRICT_SCHEMA_KEYS {
-        if let Some(value) = object.get(*key)
-            && !value.is_null()
-        {
+        if object.contains_key(*key) {
             *error = format!("{key} schemas are unsupported");
             return;
         }
@@ -265,6 +263,15 @@ fn make_strict_node(
             *error = format!("{key} is unsupported by this wire's strict mode");
             return;
         }
+    }
+    // A bare enum is accepted by the strict subset. A bare const or
+    // empty schema cannot constrain a provider's strict decoder.
+    if !["type", "anyOf", "enum"]
+        .iter()
+        .any(|key| object.contains_key(*key))
+    {
+        *error = "schemas without a type are unsupported".into();
+        return;
     }
 
     if let Some(any_of) = schema.get_mut("anyOf") {
@@ -327,11 +334,9 @@ fn make_strict_node(
         };
         let names: Vec<String> = properties
             .map(|properties| {
-                properties
-                    .as_object()
-                    .expect("checked above")
-                    .keys()
-                    .cloned()
+                crate::schema::js::js_keys(properties.as_object().expect("checked above"))
+                    .into_iter()
+                    .map(str::to_owned)
                     .collect()
             })
             .unwrap_or_default();
@@ -398,7 +403,8 @@ fn finalize_object(schema: &mut Value, property_names: &[String]) {
 /// root must be a JSON object schema; structural keywords outside the strict
 /// subset, per-wire rejected keywords (via `admission`), boolean schemas,
 /// tuple `items`, structured unions and non-`false` `additionalProperties`
-/// are typed failures. Every property becomes required; optional properties
+/// are typed failures. Each node must declare a type, an enum or an anyOf.
+/// Every property becomes required in JavaScript key order. Optional properties
 /// that do not already admit null are wrapped `anyOf: [property, null]`.
 pub fn make_strict_json_schema(
     schema: &Value,
@@ -465,18 +471,6 @@ pub fn resolve_json_schema_strict_sampling(
             "strict tools are unsupported on this wire",
         )),
     }
-}
-
-/// Match the strict-tool limit markers shared by Anthropic and Bedrock.
-#[cfg(any(feature = "provider-anthropic", feature = "provider-bedrock"))]
-pub(crate) fn is_strict_tool_limit_message(message: &str) -> bool {
-    [
-        "The compiled grammar is too large",
-        "Too many strict tools (",
-        "Schemas contains too many parameters with union types (",
-    ]
-    .iter()
-    .any(|marker| message.contains(marker))
 }
 
 /// A resolved grammar-constrained tool definition.
@@ -585,6 +579,8 @@ pub struct GrammarInputBuffer {
     closed: bool,
 }
 
+pub(crate) const GRAMMAR_INPUT_END: &str = "\"}";
+
 impl GrammarInputBuffer {
     /// A fresh buffer for the tool's input property.
     pub fn new(input_property: String, initial_input: String) -> Self {
@@ -603,9 +599,60 @@ impl GrammarInputBuffer {
         &self.input
     }
 
+    #[cfg(feature = "provider-openai-responses-shared")]
+    pub(crate) fn input_property(&self) -> &str {
+        &self.input_property
+    }
+
     /// Whether the JSON wrapper already closed.
     pub fn is_closed(&self) -> bool {
         self.closed
+    }
+
+    #[cfg(feature = "provider-openai-responses-shared")]
+    pub(crate) fn is_started(&self) -> bool {
+        self.started
+    }
+
+    pub(crate) fn append_fragment(
+        &mut self,
+        fragment: &str,
+        close: bool,
+    ) -> Result<Option<String>, ConstrainedSamplingError> {
+        if self.closed {
+            return if close && fragment.is_empty() {
+                Ok(None)
+            } else {
+                Err(self.invalid_change("changed after it was closed"))
+            };
+        }
+        if !close && fragment.is_empty() && (self.started || self.input.is_empty()) {
+            return Ok(None);
+        }
+        let mut delta = String::new();
+        if !self.started {
+            delta.push_str(&format!(
+                "{{{}:\"",
+                serde_json::to_string(&self.input_property).expect("property name serializes")
+            ));
+        }
+        self.input.push_str(fragment);
+        let input_delta = if self.started { fragment } else { &self.input };
+        let escaped = serde_json::to_string(input_delta).expect("input delta serializes");
+        delta.push_str(&escaped[1..escaped.len() - 1]);
+        self.started = true;
+        if close {
+            delta.push_str(GRAMMAR_INPUT_END);
+            self.closed = true;
+        }
+        Ok(Some(delta))
+    }
+
+    fn invalid_change(&self, detail: &str) -> ConstrainedSamplingError {
+        ConstrainedSamplingError::new(format!(
+            "grammar tool input for property {:?} {detail}",
+            self.input_property
+        ))
     }
 }
 
@@ -622,45 +669,14 @@ pub fn append_grammar_tool_input_delta(
     next_input: &str,
     close: bool,
 ) -> Result<Option<String>, ConstrainedSamplingError> {
-    let fail = |detail: String| {
-        ConstrainedSamplingError::new(format!(
-            "grammar tool input for property {:?} {detail}",
-            buffer.input_property
-        ))
-    };
-    if buffer.closed {
-        if close && next_input == buffer.input {
-            return Ok(None);
-        }
-        return Err(fail("changed after it was closed".into()));
-    }
-    if !next_input.starts_with(buffer.input.as_str()) {
-        return Err(fail("changed non-monotonically".into()));
-    }
-    let input_delta = if buffer.started {
-        &next_input[buffer.input.len()..]
-    } else {
-        next_input
-    };
-    if !close && input_delta.is_empty() {
-        return Ok(None);
-    }
-    let mut delta = String::new();
-    if !buffer.started {
-        delta.push_str(&format!(
-            "{{{}:\"",
-            serde_json::to_string(&buffer.input_property).expect("property name serializes")
-        ));
-        buffer.started = true;
-    }
-    let escaped = serde_json::to_string(input_delta).expect("input delta serializes");
-    delta.push_str(&escaped[1..escaped.len() - 1]);
-    buffer.input = next_input.to_owned();
-    if close {
-        delta.push_str("\"}");
-        buffer.closed = true;
-    }
-    Ok(Some(delta))
+    let fragment = next_input.strip_prefix(buffer.input()).ok_or_else(|| {
+        buffer.invalid_change(if buffer.is_closed() {
+            "changed after it was closed"
+        } else {
+            "changed non-monotonically"
+        })
+    })?;
+    buffer.append_fragment(fragment, close)
 }
 
 /// Fail-closed constrained-sampling admission for wires that do not

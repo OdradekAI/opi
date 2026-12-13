@@ -514,8 +514,9 @@ async fn cache_1h_malformed_subset_stops_production_stream_with_non_retryable_er
         .stream_prepared(request, opi_ai::test_support::resolved_auth())
         .collect()
         .await;
-    assert_eq!(results.len(), 1, "invalid usage must stop the stream");
-    let error = results[0].as_ref().expect_err("expected StreamError");
+    assert_eq!(results.len(), 2, "invalid usage must stop after Start");
+    assert!(matches!(results[0], Ok(AssistantStreamEvent::Start { .. })));
+    let error = results[1].as_ref().expect_err("expected StreamError");
     assert!(error.category() == opi_ai::provider::ProviderErrorCategory::Stream);
     assert!(!error.is_retryable());
     assert!(
@@ -1835,7 +1836,7 @@ fn callbacks_sse() -> String {
 }
 
 #[tokio::test]
-async fn payload_callback_observes_final_wire_body_after_projection() {
+async fn payload_callback_observes_compiled_options_before_beta_header_projection() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
@@ -1861,13 +1862,51 @@ async fn payload_callback_observes_final_wire_body_after_projection() {
     let sent = server.received_requests().await.unwrap()[0].clone();
     let wire_body: serde_json::Value =
         serde_json::from_slice(&sent.body).expect("captured body is JSON");
+    let mut params = bodies[0].as_object().unwrap().clone();
     assert_eq!(
-        bodies[0], wire_body,
-        "payload callback observes the exact post-projection wire body"
+        params.shift_remove("betas"),
+        Some(serde_json::json!(["interleaved-thinking-2025-05-14"]))
     );
+    assert_eq!(
+        sent.headers["anthropic-beta"],
+        "interleaved-thinking-2025-05-14"
+    );
+    assert_eq!(serde_json::Value::Object(params), wire_body);
     assert!(
         bodies[0]["thinking"]["budget_tokens"] == serde_json::json!(1024),
         "thinking projection precedes the payload callback"
+    );
+}
+
+#[test]
+fn request_preview_applies_explicit_beta_options_without_callbacks() {
+    let mut catalog = opi_ai::providers::anthropic::model_catalog();
+    catalog[0].headers.push((
+        "Anthropic-Beta".into(),
+        Some(" first, second, first ".into()),
+    ));
+    let provider = AnthropicProvider::for_route(
+        "anthropic".into(),
+        catalog,
+        None,
+        Default::default(),
+        std::sync::Arc::new(opi_ai::http::HttpClient::new()),
+        false,
+    );
+    let mut request = callbacks_request();
+    assert_eq!(
+        provider.build_request_body(&request).unwrap()["betas"],
+        serde_json::json!(["first", "second"]),
+    );
+    request.callbacks = RequestCallbacks::new()
+        .with_chat_headers(vec![("anthropic-beta".into(), None)])
+        .with_async_on_payload(|_| async { panic!("request preview must not run callbacks") });
+    assert!(
+        provider
+            .build_request_body(&request)
+            .unwrap()
+            .get("betas")
+            .is_none()
     );
 }
 

@@ -245,7 +245,6 @@ struct CacheInner {
     pending_acks: Mutex<HashMap<CacheIdentity, usize>>,
     ack_changed: tokio::sync::Notify,
     queue: Option<Arc<MutationQueue>>,
-    passive: Option<Arc<PassiveRefreshDeps>>,
 }
 
 /// Shared, caller-owned AWS auth-source cache. Construct one per process (or
@@ -262,6 +261,7 @@ struct CacheInner {
 #[derive(Clone)]
 pub struct AwsSourceCache {
     inner: Arc<CacheInner>,
+    passive: Option<Arc<PassiveRefreshDeps>>,
 }
 
 impl Default for AwsSourceCache {
@@ -289,8 +289,8 @@ impl AwsSourceCache {
                 pending_acks: Mutex::new(HashMap::new()),
                 ack_changed: tokio::sync::Notify::new(),
                 queue: None,
-                passive: None,
             }),
+            passive: None,
         }
     }
 
@@ -306,8 +306,8 @@ impl AwsSourceCache {
                 pending_acks: Mutex::new(HashMap::new()),
                 ack_changed: tokio::sync::Notify::new(),
                 queue: Some(queue),
-                passive: None,
             }),
+            passive: None,
         }
     }
 
@@ -315,9 +315,7 @@ impl AwsSourceCache {
     /// a new cache handle sharing the same entries and mutation owner.
     #[must_use]
     pub fn with_passive_deps(mut self, deps: Arc<PassiveRefreshDeps>) -> Self {
-        let inner = Arc::get_mut(&mut self.inner)
-            .expect("passive deps are attached before the cache is shared");
-        inner.passive = Some(deps);
+        self.passive = Some(deps);
         self
     }
 
@@ -402,20 +400,17 @@ impl AwsSourceCache {
 
     /// Transport available to background refreshes, when attached.
     pub fn passive_transport(&self) -> Option<Arc<dyn AwsSourceTransport>> {
-        self.inner
-            .passive
-            .as_ref()
-            .map(|deps| deps.transport.clone())
+        self.passive.as_ref().map(|deps| deps.transport.clone())
     }
 
     /// Clock available to background refreshes, when attached.
     pub fn passive_clock(&self) -> Option<Arc<dyn SourceClock>> {
-        self.inner.passive.as_ref().map(|deps| deps.clock.clone())
+        self.passive.as_ref().map(|deps| deps.clock.clone())
     }
 
     /// DPoP `jti` source available to background refreshes, when attached.
     pub fn passive_jti(&self) -> Option<Arc<dyn DpopJtiSource>> {
-        self.inner.passive.as_ref().map(|deps| deps.jti.clone())
+        self.passive.as_ref().map(|deps| deps.jti.clone())
     }
 
     fn entry_state_mut<R>(

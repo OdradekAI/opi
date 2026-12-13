@@ -1,0 +1,26 @@
+{
+  "id": "parallel-chat",
+  "route": "chat",
+  "parallel": true,
+  "payloadReplace": true,
+  "tools": [
+    {
+      "name": "alpha",
+      "description": "Return the first fixture value",
+      "input_schema": {
+        "type": "object",
+        "properties": { "n": { "type": "number" } },
+        "required": ["n"]
+      }
+    },
+    {
+      "name": "beta",
+      "description": "Return the second fixture value",
+      "input_schema": {
+        "type": "object",
+        "properties": { "n": { "type": "number" } },
+        "required": ["n"]
+      }
+    }
+  ]
+}

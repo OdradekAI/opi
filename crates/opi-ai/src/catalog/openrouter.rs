@@ -16,6 +16,8 @@ use crate::provider::{ProviderError, ProviderErrorSummary};
 /// This helper has no cache, store, environment lookup or publication side effect.
 /// It preserves nonchat entries and the input on missing/empty keys or HTTP
 /// 401/403/404. Other failures return an error without publishing partial data.
+/// Known input and output prices can omit optional cache rates, which default
+/// to zero. Missing or placeholder input/output prices remain unknown.
 /// The source's 15-second deadline includes response body acquisition. Callers
 /// own refresh scheduling and must not share one key's returned records with
 /// another account. The authenticated bundled [`super::Catalog`] is unchanged.
@@ -153,11 +155,15 @@ fn rate(value: Option<&Value>) -> Option<f64> {
 }
 
 fn known_rates(value: &Value) -> Option<CatalogCost> {
+    let cache_rate = |key| match value.get(key) {
+        None | Some(Value::Null) => Some(0.0),
+        rate_value => rate(rate_value),
+    };
     Some(CatalogCost {
         input: rate(value.get("prompt"))?,
         output: rate(value.get("completion"))?,
-        cache_read: rate(value.get("input_cache_read"))?,
-        cache_write: rate(value.get("input_cache_write"))?,
+        cache_read: cache_rate("input_cache_read")?,
+        cache_write: cache_rate("input_cache_write")?,
     })
 }
 

@@ -4,10 +4,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use opi_ai::auth::{AuthContext, AuthContextError};
-use opi_ai::message::{AssistantContent, InputContent, Message, UserMessage};
-use opi_ai::provider::Request;
-use opi_ai::transcript::{Context as ShorthandContext, normalize_context};
 use wiremock::ResponseTemplate;
+
+pub(super) use super::chat_requests::{base_request, message_text, user_request};
+
+// Global Models cleanup also clears the process-wide Anthropic thread cache.
+pub(super) static ANTHROPIC_THREAD_CACHE: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
 
 /// Injected auth context that records every lookup for zero-I/O assertions.
 #[derive(Default)]
@@ -41,55 +44,6 @@ impl AuthContext for OwnedRecordingContext {
     fn file_exists(&self, _path: &str) -> Result<bool, AuthContextError> {
         Ok(false)
     }
-}
-
-pub(super) fn base_request(model: &str) -> Request {
-    Request {
-        projection: Default::default(),
-        transport: Default::default(),
-        model: model.to_owned(),
-        context: normalize_context(ShorthandContext::default()).unwrap(),
-        max_tokens: Some(256),
-        temperature: None,
-        sampling_params: Default::default(),
-        thinking: Default::default(),
-        stop_sequences: vec![],
-        metadata: None,
-        cancel: Default::default(),
-        timeout: None,
-        extra_headers: vec![],
-        cache_retention: Default::default(),
-        session_id: None,
-        telemetry_context: None,
-        callbacks: Default::default(),
-    }
-}
-
-pub(super) fn user_request(model: &str, text: &str) -> Request {
-    let mut request = base_request(model);
-    request.context = normalize_context(ShorthandContext {
-        system_prompt: None,
-        messages: vec![Message::User(UserMessage {
-            content: vec![InputContent::Text {
-                text: text.to_owned(),
-            }],
-            timestamp_ms: 0,
-        })],
-        tools: vec![],
-    })
-    .unwrap();
-    request
-}
-
-pub(super) fn message_text(message: &opi_ai::message::AssistantMessage) -> String {
-    message
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            AssistantContent::Text { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 pub(super) fn anthropic_text_sse() -> String {

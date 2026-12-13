@@ -622,6 +622,66 @@ fn chat_continuation_preserves_whitespace_after_a_tool_delta() {
 }
 
 #[test]
+fn non_null_assistant_content_does_not_insert_a_tool_result_bridge() {
+    use opi_ai::message::{InputContent, Message, OutputContent, ToolResultMessage, UserMessage};
+    use opi_ai::transcript::{Context, normalize_context};
+
+    let events = map_fixture(include_str!("../data/openai-chat-interleaved.sse"));
+    let Some(AssistantStreamEvent::Done { mut message, .. }) = events.into_iter().last() else {
+        panic!("expected Done event");
+    };
+    message
+        .content
+        .retain(|block| matches!(block, AssistantContent::ToolCall { .. }));
+    let mut request = make_test_request();
+    request.context = normalize_context(Context {
+        messages: vec![
+            Message::Assistant(message),
+            Message::ToolResult(ToolResultMessage {
+                tool_call_id: "call_interleaved".into(),
+                tool_name: "record".into(),
+                content: vec![OutputContent::Text { text: "ok".into() }],
+                details: None,
+                is_error: false,
+                not_executed: None,
+                truncated: false,
+                timestamp_ms: 0,
+            }),
+            Message::User(UserMessage {
+                content: vec![InputContent::Text {
+                    text: "next".into(),
+                }],
+                timestamp_ms: 0,
+            }),
+        ],
+        ..Default::default()
+    })
+    .unwrap();
+    for required in [false, true] {
+        let compat = CompatConfig {
+            requires_non_null_assistant_content: required,
+            ..Default::default()
+        };
+        let body = OpenAiChatProvider::new_with_compat(None, compat)
+            .build_request_body(&request)
+            .unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(
+            messages[0]["content"],
+            if required {
+                serde_json::json!("")
+            } else {
+                serde_json::Value::Null
+            }
+        );
+        assert_eq!(messages[0]["tool_calls"][0]["id"], "call_interleaved");
+        assert_eq!(messages[1]["role"], "tool");
+        assert_eq!(messages[2]["role"], "user");
+    }
+}
+
+#[test]
 fn malformed_sse_data_produces_malformed_event() {
     let input = "data: {invalid json here}\n\n";
     let parsed: Vec<_> = parse_sse_events(input).collect();
@@ -2462,14 +2522,20 @@ async fn chat_async_response_and_raw_callbacks_fire_in_source_order() {
     let mut stream =
         provider.stream_prepared(request, opi_ai::test_support::resolved_bearer_auth());
     while let Some(item) = stream.next().await {
-        if item.is_ok() {
-            norm_recorder.lock().unwrap().push("norm".into());
+        if let Ok(event) = item {
+            let mark = if matches!(event, AssistantStreamEvent::Start { .. }) {
+                "start"
+            } else {
+                "norm"
+            };
+            norm_recorder.lock().unwrap().push(mark.into());
         }
     }
 
     let order = order.lock().unwrap();
     let markers = order.iter().map(String::as_str).collect::<Vec<_>>();
     assert_eq!(markers.first(), Some(&"response:200"));
+    assert_eq!(markers.iter().filter(|m| **m == "start").count(), 1);
     // Three JSON chunks, each raw before its normalized emission.
     let raw_count = markers
         .iter()

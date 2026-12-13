@@ -1,9 +1,626 @@
 ## Unreleased
 
+### Breaking Changes
+
+- `ToolCallArgumentMapper::with_string_field_transform` callbacks now take
+  `(key, text, unchanged_bytes)`. Use `_` for the third argument to keep
+  inspecting the whole decoded field.
+
+- JSON and RPC stream redacted tool argument previews by default. Remove
+  `--event-version` and Rust `with_event_version` calls. JSON announces schema 3.
+  RPC announces event version 3 separately from its command schema. Place `--`
+  before prompts that start with `-`.
+- `CodingHarness::subscribe` returns an `AgentSubscription` that callers can
+  unsubscribe when they finish reading events.
+- Implement `AgentHooks::finish_turn` to return `TurnDecision::Stop` before
+  `TurnEnd`. Observe `TurnEnd` through an event subscription.
+  Use `SessionHeader::new` with the runtime-input binding and
+  `Diagnostic::redacted_payload(mode).details` for public diagnostic details.
+- Custom OpenAI Responses and Anthropic auth resolvers now use
+  `AuthResolver::resolve_scoped_chat` and `ResolvedChatAuth`. Session-scoped
+  requests and explicit lookups receive their model and per-call auth options.
+- Use `Models::fetch_deferred` for the first terminal outcome and
+  `schema::ValidationError` for tool argument failures. Catalog readers accept
+  opi bundles with schema 2 and data schema 1. Identify the catalog by its
+  verified content revision.
+
+- Native Mistral requires a model opt-in for strict tool schemas. Set
+  `supportsStrictMode: true` in the model catalog or use
+  `WireCompat::MistralConversationsConfigured` with the flag enabled.
+- Pi Messages gateways receive tool removals as `{"name":"tool"}` references
+  in `toolsRemoved`. Stream content indices must address an existing block
+  or the next consecutive block for a start event.
+- Exhaustive `OpenAiCompletionsCompat` literals now include
+  `requires_tools_with_tool_history`. Use `None` or `..Default::default()`
+  for the default wire policy.
+
+- Add `namespace: None` to existing `opi_ai::message::ToolCall` struct
+  literals. Saved calls without a namespace still deserialize.
+- `AssistantStreamEvent::ToolCallDelta::partial` is a `ToolCallDeltaPartial`.
+  Read the message with `partial.as_ref()`, take it with `into_message()`,
+  or use `partial: message.into()` when building an event. Serialized
+  events and finalized tool arguments keep their existing formats.
+- `AgentEvent::AgentEnd` now includes `new_messages` in delivery order.
+  Add `..` to matches that only read the existing history snapshot.
+- `Agent::new` seeds the history with the initial prompt and tool declarations
+  when supplied. Keep the leading system message across complete state
+  replacements when the original prompt should carry forward.
+- `ApiKind` is now cloneable and non-exhaustive. Borrow or clone it where
+  callers previously copied it and allow for custom API IDs in matches. Saved
+  messages with the four existing API families keep their JSON encoding.
+- Include `response_id: None` in custom `ClassifierResult` literals.
+  The existing result constructors initialize the field.
+- Ordinary `Models` chat calls deliver the terminal event and `result()`
+  before source cleanup can finish. Use `result_after_cleanup()` when the
+  caller needs to join cleanup and request telemetry.
+- Deferred fetches deliver their terminal, result and public EOF before
+  background cleanup can finish. `Models::stream_deferred` returns a
+  scheduled `ChatCall`. Migrate callers that join cleanup to
+  `stream_deferred(...).result_after_cleanup()`. Before dropping the call,
+  use `abort()` to stop and join it, or retain its token for local cancellation.
+- Standalone Schema compilation treats `format` as an annotation and fails
+  on missing `$ref` targets. Use `compile_with_formats(schema, true)` to assert
+  the standard formats or `compile_tool_schema` for tool registration.
+- Schema compilation indexes named resources and anchors along schema
+  keywords. For a schema stored in annotation data, use an explicit JSON
+  Pointer. Tool declarations using `$recursiveRef` must migrate to 2020-12
+  dynamic references before registration or session restore. Add `draft` to
+  exhaustive `CompileOptions` literals or use `..CompileOptions::default()`.
+- Migrate `AWS_METADATA_SERVICE_ENDPOINT` to the standard
+  `AWS_EC2_METADATA_SERVICE_ENDPOINT` for Bedrock metadata credentials.
+- For short model IDs, the SDK built-in Vertex route treats a custom base as
+  a publisher models collection base for both Express and ADC. Gateways that
+  require an ADC project and location should include
+  `/v1/projects/{project}/locations/{location}` in `BuiltinOverrides::vertex_auth.base_url`.
+- Azure Responses appends `/responses` to custom API bases. Remove the
+  operation suffix from a custom base if the gateway expects a single
+  `/responses` segment. Add `prompt_cache_key_mode` to exhaustive
+  `OpenAiResponsesSourceCompat` literals or use `..Default::default()`.
+- Ordinary OpenAI Responses uses `session-id` for the OpenAI affinity format.
+  Update gateways that read `session_id`. Custom routes generate session
+  affinity by default. Set `send_session_id_header = false` on a custom
+  model to opt out of its generated cache key and headers.
+- Add `disable_continuation: false` to exhaustive `ProjectionOptions`
+  literals and `supports_message_threads: None` to exhaustive
+  `AnthropicMessagesCompat` literals, or use `..Default::default()`.
+- Add `model_headers: Default::default()` to exhaustive `CustomProviderConfig`
+  literals. Use `$$` to keep a literal `$` prefix in editable custom provider
+  headers that previously used it verbatim.
+- Use `..OpiConfig::default()` for exhaustive configuration literals or
+  initialize the `pi_radius`, `pi_copilot`, and `startup_model_explicit` fields.
+- Standalone Radius OAuth resolves its paths from the gateway origin. Serve
+  discovery, device authorization, and token exchange under `/v1/oauth` at
+  the origin root.
+- Codex payload hooks that edit the initial system prompt now target its
+  instruction message in `input`. On routes with native tool changes, the
+  initial `additional_tools` item precedes that message. Single user text
+  uses an `input_text` block.
+- The bundled catalog follows Pi 1.6.1 model IDs. Saved selections that
+  reference retired built-in IDs need an ID from the current catalog.
+- Add `requires_non_null_assistant_content: false` to exhaustive
+  `OpenAiCompletionsCompat` literals or use `..Default::default()`.
+- System One payload hooks and compatible endpoints now read score labels
+  from the wire question's `criteria` field.
+- Add `available_classifier_model_ids: None` to existing
+  `OAuthCredential` and `Credential::OAuthToken` literals without Copilot
+  classifier metadata. Older keychain entries can still be read.
+
+### Added
+
+- Agent listeners that only need tool lifecycle events can register with
+  `subscribe_without_tool_deltas`.
+- `ToolCallArgumentMapper::with_string_field_transform` transforms decoded
+  Responses grammar input before delivering a tool argument preview.
+- Added `InMemoryModelsStore` for sharing acknowledged model catalogs across
+  SDK collections in one process.
+- Added `opi_ai::test_support::faux` for offline tests with scripted replies,
+  response factories, paced streaming, per-session usage and deferred handles.
+- Added the public `api::github_copilot_headers` functions for deriving the
+  chat initiator and vision fields from a message history.
+- Added `message::get_overflow_patterns` for SDK callers testing provider
+  diagnostics.
+- Added public helpers for estimating text and image blocks and calculating
+  context occupancy from provider usage.
+- Added `streaming_json::StreamingJsonParser` for incremental display updates
+  addressed by JSON member keys and array indices.
+- Added request option helpers for context limits, thinking budgets and
+  sampling at a requested reasoning level. `headers_to_record` projects
+  an HTTP header map with Fetch duplicate-field rules.
+- Added a public transcript tool-placement query and error-result image
+  splitter for SDK callers that inspect provider replay.
+- Added configurable SDK chat identity for OpenAI Chat, ordinary Responses,
+  Anthropic Messages and Gemini GenerateContent. Hosts can set collection and
+  request defaults for User-Agent and provider attribution.
+- Added an in-memory `Agent::for_model` constructor, idle tool registration
+  with host authorization, and packaged streaming and tool examples.
+- Added context-only continuation, ordered asynchronous run subscriptions,
+  and a `finish_turn` hook that can request one more context-only model call.
+- Added `Agent::set_request_options` for SDK replay, sampling, headers,
+  timeouts, caching, transport, retry hints, and request callbacks.
+- Added `Agent::prompt_messages` for submitting a batch with pending system
+  instructions. Agent records registered tool changes in system messages
+  before dispatch, so subscribers and replay see the same declarations.
+- Added `Models::register_chat_api_route` to expose a typed chat adapter to
+  named-route consumers. Pi model-stream proxies preserve custom API strings
+  in requests, assistant replies, public events and replay.
+- Added `ModelInfo::with_api_id` and `api_id` for exact typed chat selection
+  on caller-owned and published records.
+- Added JSON Schema builders, structural equality, offline document
+  registration, custom format checks and ordered validation diagnostics. Set
+  `CompileOptions::draft` to `Draft::Draft7` for Draft 7 `$ref` behavior.
+- Added the Pi 1.6.1 HTTP model-stream proxy route and a packaged Agent example.
+- Added Pi Decision classification and Radius gateway classifier discovery.
+  An invalid answer preserves the response ID and reported usage.
+- Added `Models::import_radius_catalog` for migrating an embedded chat
+  catalog from a legacy Pi Radius OAuth entry into a missing same-origin cache.
+- The coding agent adopts the canonical Pi Radius gateway, default model,
+  saved catalog, and account on first use. It stores account credentials in
+  the OS keychain, scoped to the gateway origin. SDK hosts can register Radius
+  alone and import its entry from Pi's `models-store.json`.
+- The coding agent brings saved Pi GitHub Copilot OAuth accounts into the OS
+  keychain on first startup or model listing. It carries forward chat and
+  classifier lists and keeps explicit logout across restarts.
+- The coding agent imports saved Pi OpenAI Codex OAuth accounts and their
+  selected model. Codex can use the existing Pi `httpProxy` setting for model
+  and token requests. Explicit logout prevents reimport.
+- The coding agent supports `/login openrouter` and imports saved Pi OpenRouter
+  OAuth keys and literal API keys into the OS keychain. Online terminal and RPC
+  sessions refresh the account catalog in the background. Offline sessions use
+  the bundled catalog or a snapshot for the selected key and endpoint.
+- The coding agent uses `COPILOT_GITHUB_TOKEN` for Copilot when saved OAuth is
+  absent. Environment-only users can start a session and list the full local
+  Copilot chat catalog. An existing OAuth account keeps priority for requests
+  and discovery.
+- Added cross-process memory telemetry carriers, span links, settled trace and
+  metric queries, and text rendering to `opi-telemetry`.
+- Added `opi_telemetry::telemetry_now()` for memory recorders and custom
+  adapters to share a wall-clock anchor with monotonic elapsed time.
+- Added `opi_telemetry::testing::adapter_conformance` for custom adapter tests.
+  Detailed recorder snapshots include parent and link carriers and explicit
+  histogram contexts, including exemplars from another recorder.
+- AWS and Vertex ADC credential transports accept explicit extra CA roots
+  and an optional credential proxy. Each transport verifies TLS separately
+  from the model client.
+- Ordinary Responses accepts per-call header removals and an async Models
+  header-options transform before the adapter applies its defaults.
+- `AuthResolver::resolve_chat` supplies editable headers with authentication
+  for ordinary Responses and Anthropic Messages. Model and call options can
+  override or remove them.
+- `RequestCallbacks` accepts nullable chat header options and an async Models
+  transform for Anthropic Messages, OpenAI Chat Completions, Responses, and Gemini.
+- Anthropic Messages can continue a session with only new messages, resend a
+  rejected thread, and forget thread state during session cleanup.
+- Custom mapped routes expand environment values in provider and model header
+  templates per call. `Models::get_chat_auth` exposes the resolved chat
+  credential and header options with a scoped environment and cancellation.
+- `Models::get_chat_auth_with_options` accepts a candidate key for a
+  supporting built-in method and a minimum lifetime for store-owned OAuth.
+  A fresh token can be queried without entering the mutation queue.
+- `Request::with_auth_api_key` supplies a candidate key for one Models chat
+  call. Mapped custom routes use explicit keys before reading the credential
+  store, both for auth queries and when sending requests.
+- Built-in Bedrock and Vertex accept a candidate key and scoped environment
+  in chat auth lookups and Models calls. A candidate bypasses store reads
+  and is interpreted by the selected AWS or Vertex credential method.
+- Added the Qwen Token Plan Individual CN catalog and both published GitHub
+  Copilot classifier routes to the built-in SDK collection.
+- Added `ModelInfo::supported_thinking_levels()` for rendering a model's
+  effective reasoning levels while retaining the declared mapping metadata.
+- Added the standalone `opi-ai` OAuth CLI with `help`, `list`, and `login`.
+  It uses the SDK's OAuth flows and writes Pi-style credentials to the
+  current directory after a successful login.
+- `opi-ai login` accepts `--browser` for system browser handoff and
+  `--no-browser` for headless sign-in. Its OAuth HTTP client can add roots from
+  a PEM bundle named by `NODE_EXTRA_CA_CERTS`.
+- Added `opi --refresh-models` for the public Anthropic, OpenAI, Copilot,
+  and Codex model catalogs. Add `--force` to revalidate within four hours.
+  Model listing and new sessions use the cached chat metadata offline.
+- `opi --refresh-models` also checks OpenRouter account models, limits, and
+  prices. Offline model listing and new sessions restore the snapshot for
+  the configured key and endpoint.
+- Terminal and RPC sessions refresh configured public catalogs in the
+  background and expose published chat models during the session.
+  `--offline` or `PI_OFFLINE` skips automatic catalog network checks.
+- `CodingHarness` lists classifiers visible to the current GitHub Copilot
+  account and runs known models through Decisions and System One. The calls
+  share product credentials and report response heads, usage, and cancellation.
+- `CodingHarness` also exposes the built-in TypeSafe, OpenRouter, OpenCode Zen,
+  Vercel AI Gateway, OpenAI Decisions, and Cloudflare Workers AI classifiers.
+  Configured Radius gateways expose classifiers from their restored catalog.
+- `CodingHarness` discovers OpenRouter image models and generates images with
+  the current product credentials. Image results include ordered content,
+  response IDs, and known costs. Cached image catalogs follow the selected key
+  and endpoint.
+
+### Changed
+
+- `opi-agent`: parallel tool batches now deliver completed futures directly
+  from the owner loop while retaining progress acknowledgements, reducing
+  cancellation scheduling overhead without changing event or result ordering.
+- Agent preview-only subscribers now consume a borrowed active-tool view, while mixed subscribers retain the complete public event path. Growing redaction resumes after a verified prefix.
+- Session persistence batches prepared messages and the new leaf into one write and one sync. CLI JSON uses the native stdout path only for safe synchronous handles and keeps the acknowledged writer for overlapped Windows pipes.
+- Closed modern tool schemas use the conservative FastSchema path. References, compositions, formats, patterns, unknown keywords and older drafts keep the existing evaluator.
+- CLI JSON and RPC consume the active redacted tool preview. SDK consumers
+  can select `Agent::subscribe_tool_previews` for the same view. Text runs
+  release their listener after each prompt. Session turns synchronize the
+  prepared entries and leaf together before publishing their new tip.
+
+- Reuse streamed argument prefix buffers and the CLI JSON writer's flush
+  confirmation channel during long tool parameter streams.
+- Reduced the cost of rebuilding streamed tool argument previews containing
+  non-ASCII text. CLI JSON and RPC keep the same redacted, ordered updates.
+- Agent reuses released tool argument buffers between streaming updates.
+  Subscribers can retain individual redacted events as immutable snapshots.
+- Reduced local Faux and SDK chat overhead by polling the installed attempt
+  directly and keeping progress in the execution task. Interrupted tasks
+  publish their last snapshot before the caller receives the failure.
+  Faux streams chunks from the original scripted response and moves route
+  identity into successful replies. Clones of custom API IDs share their
+  immutable string storage.
+- Reduced cumulative allocation for streamed tool arguments by sharing
+  immutable argument prefixes and expanding them when callers read a preview.
+  Responses shares the prefixes of all interleaved function calls in each
+  tool delta.
+- Schema `minLength` and `maxLength` count Unicode code points in both
+  direct validation and tool arguments. A decomposed `e` plus an accent
+  counts as two characters.
+- `AgentHooks` now converts standard messages by default. Preparation hooks
+  await `PreparationEvidence::emit_event` to honor the run's listener order.
+- Agent subscribers receive message lifecycle events for new user input,
+  assistant block updates, tool results, and aborted partial replies.
+- The built-in Vertex ADC owner acquires a token for each logical call.
+  Injected ADC owners retain their configured token reuse policy.
+- Codex selects a fresh WebSocket at 45 minutes of connection age. Both
+  transports use the explicit session ID for `x-client-request-id` and send
+  positive output limits on models that support them.
+- Synchronized the 43 built-in provider catalogs with the Pi 1.6.1 SDK release,
+  including limits, reasoning levels, base prices and cache pricing tiers.
+  Qwen plans use the published regional endpoints and prefer plan-specific
+  API key variables, with the existing regional keys as fallbacks.
+
 ### Fixed
 
-- Corrected the `opi-agent` embedding guides to identify `convert_to_llm` as
-  the required `AgentHooks` method and distinguish the optional hooks.
+- Parallel tool completion notifications no longer block other tools when an
+  asynchronous subscriber waits on a later completion. Completion delivery
+  remains serialized before tool-result messages and turn finalization.
+- Agent uses decoded grammar input for Responses preview redaction. JSON and
+  RPC compare long shared prefixes in blocks when producing tool argument
+  updates.
+- Full Agent listeners reuse unchanged redacted argument previews
+  and preserve already canonical single-string previews after validation and
+  redaction.
+- Streaming long tool arguments reuses the Agent's compiled redaction rules
+  and skips reparsing open JSON objects on the public event path.
+- Faux deferred submissions select any declared model on the API and preserve
+  its identity through fetch. Remote cancellation verifies the original
+  job's model before touching it.
+- Responses shares the incremental argument prefixes of grammar and function
+  tools when they interleave. Grammar previews retain a valid JSON wrapper
+  throughout the stream. Agent fan-out redacts the shared tool update once,
+  and compact JSON output skips the cumulative assistant event snapshot before
+  serializing a delta.
+- Responses uses the indexed argument completion frame and keeps the tool
+  identity established at item start. Truncated tools retain both known IDs
+  for replay. Anthropic, Bedrock, and Pi Messages reject tool-use terminals
+  with an unfinished tool block.
+- Agent cancellation preserves the requested model identity before a response.
+  On OpenAI Chat turns, Agent closes visible display blocks and retains usage
+  received in trailing frames before the call stopped.
+- Agent turns use the same neutral request defaults as `Models::stream_simple`,
+  including the Anthropic thinking-budget fit. Prepared stream failures retain
+  the requested provider, model, and API when the adapter returns no message.
+- Telemetry uses UTF-16 order for tied trace IDs and cursor boundaries.
+  Rendering preserves input order for tied starts and uses Pi's numeric
+  spelling and microsecond rounding. Stored errors without details omit the
+  `error` field and still accept previously stored null details.
+- Built-in Codex OAuth token exchanges use the registered model client's
+  proxy and trust configuration. They disable redirects and omit the model's
+  TLS client certificate.
+- The built-in Codex route owns WebSocket and fallback resources through
+  `Models`. Cleanup closes the selected pool connections, and a finished
+  producer can deliver its queued terminal without cancelling the call.
+
+- The default TLS client loads all 150 bundled Node roots. Z.AI Coding CN
+  connects with its regular credential and the default TLS configuration.
+  Empty additional CA inputs are rejected on every call.
+- Replacing providers releases detached session namespaces after their
+  cleanup is confirmed. Re-registering a Faux handle shares one namespace.
+- Pending Faux value replies release the submission context after returning
+  a deferred handle. Fetching the value uses the cache at the time of fetch.
+- Codex closes a pooled WebSocket and releases its continuation after five
+  minutes idle. Session cleanup joins any idle Close exchange already in
+  progress.
+- Codex retains up to 64 idle WebSockets per resource namespace. Its SSE
+  fallback records expire after five minutes and fit within 1,024 sessions
+  and 1 MiB of session keys. Evicted or cleared sessions can reconnect.
+- Codex uses the supplied retry budget after falling back to SSE, with
+  a frozen full request and cancellation while waiting for headers or backoff.
+  Recognized quota failures end the call. Same-identity replay preserves
+  completed text item IDs and phases.
+- Codex routes interleaved text and refusal deltas to their own public content
+  blocks on WebSocket and SSE. Completion events follow item completion order,
+  and transcript replay keeps the original message order. Missing account IDs
+  and managed headers returned by a transform fail before the payload callback.
+- Codex replays legacy text IDs and structured phases and generates stable
+  text item IDs for unsigned or foreign history. Explicit uncached WebSocket
+  calls preserve the last cached continuation on their connection.
+- Codex WebSocket accepts a single leading UTF-8 BOM in text and binary JSON.
+  Empty messages are skipped without extending the application idle deadline.
+- Faux prompt caching expires after five minutes and retains up to 1,024
+  sessions and 8 MiB of prompt and session-key data per provider. Scoped and
+  global session cleanup now clear matching prompts.
+- Selected providers fetch catalogs concurrently. Independent in-process
+  refreshes publish as each provider finishes and retain completed updates on
+  cancellation. File-backed and aggregate-source refreshes commit snapshots.
+- Native Mistral chat reports a start after accepted response headers, reads
+  the final SSE frame at EOF, and calculates usage costs from the selected
+  model. Empty session IDs omit automatic cache keys and affinity headers.
+  Native calls honor client identity and nullable header options.
+- Pi Messages honors client identity and nullable header options, reads
+  multiline SSE data and the final frame at EOF, and retains the gateway's
+  terminal usage and cost. Replay keeps tool changes and the assistant usage
+  and cost fields in the Pi transcript envelope.
+- Copilot chat derives the initiator after system message folding and protects
+  its managed headers across request callbacks. Copilot Messages sends the beta
+  query and Bearer token. Copilot Responses preserves image tool outputs.
+  A 401 or 403 on stored Copilot OAuth carries the typed revocation result.
+- Chat adapters retain recognized context-overflow signals in safe failure
+  summaries, including HTTP 413 on the supported wires and Bedrock
+  validation failures. Similar codes such as `not_request_too_large` stay
+  outside the overflow match.
+- Responses reserves `Length` for incomplete responses with an output-limit
+  reason. Content filtering and an absent reason produce an error with the
+  terminal response ID and reported usage.
+- Context budgets count tool declarations in their model-facing shape, use
+  compact JSON for finalized tool arguments, and count redacted reasoning
+  by its placeholder. Raw arguments and encrypted reasoning remain available
+  for replay.
+- Chat Completions and Responses choose sampling defaults from the effective
+  reasoning level. Chat Completions resolves thinking budgets against the
+  model cap when the request omits the wire limit, and inherits custom high
+  budgets for extended native effort when no level-specific budget is set.
+- Simple Anthropic Messages calls fit token-based thinking into the resolved
+  output limit and use the caller's requested level for its default budget.
+  Anthropic forwards a string `metadata.user_id` supplied by the caller.
+- HTTP response observers preserve Latin-1 values and repeated header fields.
+- Replay keeps later tool additions in order after an addition-only route
+  folds an earlier removal or replacement. Native Responses routes anchor
+  initial and replacement declarations and announce removed tools.
+- Cross-provider Chat replay keeps packed call and result IDs synchronized.
+  Responses restores completed call items and same-model namespaces.
+  Replay removes foreign thought signatures from the projected history.
+- Anthropic preserves native system section updates and keeps text around
+  split error-result images in order. Collapsed system history keeps the
+  first system message's timestamp.
+- OpenRouter Chat recognizes upstream finish reasons and delivers a stream
+  failure for empty stops that report an upstream failure. Legacy Chat
+  Completions `end` and `function_call` values map to stop and tool use.
+- The shared OAuth loopback callback renders escaped UTF-8 pages with
+  caching disabled. Browser failures retain a local, credential-free message.
+- Built-in Bedrock uses the model catalog's region when the AWS configuration
+  supplies none. Multi-protocol built-ins select the route's catalog base URL.
+  The OpenRouter profile publishes its factory URL and the OpenAI Codex profile
+  uses its published display name.
+- Cloudflare Workers AI and AI Gateway expand account and gateway placeholders
+  in custom chat base URLs using the selected credential scope.
+- The coding agent lists and selects the bundled Anthropic models offline
+  while retaining legacy IDs. It accepts `ANTHROPIC_AUTH_TOKEN` as a raw
+  Bearer credential and lists Bedrock models with `AWS_BEARER_TOKEN_BEDROCK`.
+- Built-in Anthropic Messages calls use the beta endpoint query. Simple
+  Messages and Codex calls send the provider's reasoning-off fields for
+  models that support switching reasoning off.
+- Radius simple calls preserve omitted output limits and use the call-scoped
+  `PI_CACHE_RETENTION` setting. Explicit cache retention takes precedence.
+- Models dispatches native chat adapters by provider and API. Typed routes
+  keep sibling models visible and dispatch ordinary and Agent calls by the
+  record's exact API ID when supplied. Setup failures retain the requested
+  provider, model and API identity even before the adapter starts.
+- Agent delivers steering queued by an initial prompt or tool declaration
+  listener in the first model request.
+- Built-in chat calls use the request-scoped environment during credential
+  selection. Simple calls reserve room for differences in provider token
+  estimates. OpenAI Completions honors the explicit
+  `requiresToolsWithToolHistory` compatibility setting.
+- Keep terminal picker filter text out of the next prompt.
+- Parallel tools now emit completion notifications as results arrive. The
+  model's call order still determines history and the next request.
+- Catalog models without reasoning expose only the off level. Chat routes
+  that require non-null assistant content send an empty string for tool-only
+  turns. Built-in Chat Completions models use the published instruction-role
+  defaults when an explicit model override is absent.
+- OpenAI Decisions reports response headers on every attempt before reading
+  the body and splits cache reads and writes from ordinary input usage.
+- System One and llama.cpp completion observers receive each response head
+  before body acquisition. System One preserves response IDs, cache buckets
+  and OpenRouter billed totals. Image-capable Cloudflare records use the
+  model's default image format when compatibility settings are absent.
+- llama.cpp classifier label IDs are isolated by resolved credentials.
+  Concurrent lookups share successful tokenizations and can cancel independently.
+- OpenRouter Images reports rejected responses before retry and backs off
+  after timeouts. It ignores malformed image data URLs and retains response
+  IDs and known costs when the first-choice response shape is invalid.
+- OpenRouter Images observes empty successful HTTP responses before returning
+  a shape error. Malformed image lists retain the output decoded before the
+  error, the response ID, and known accounting.
+- OpenRouter account personalization keeps known input and output prices and
+  their tiers when the provider omits optional cache rates.
+- Copilot login and refresh save account classifier IDs separately from chat
+  picker IDs. Availability reads honor both lists offline from one credential
+  snapshot. Standalone `opi-ai` also writes the classifier list to `auth.json`.
+- Copilot's model list, terminal picker and RPC model switches filter the
+  merged public catalog with the current account's stored chat list.
+- Copilot respects Pi's refresh margin while storing the service expiry.
+  Personal accounts with no proxy hint discover models at the Copilot API
+  host after exchanging the token. Enterprise URLs are normalized to their
+  hostnames.
+- Streaming OpenAI Responses includes the selected catalog's pricing in
+  reply usage when the provider reports enough information to compute it.
+- Codex emits one start event across WebSocket recovery and SSE fallback.
+  A mid-stream disconnect ends the current call with its partial response
+  and sends later requests in that session over SSE. Cancelled attempts and
+  attempts rejected for missing context or connection limits use a bounded
+  WebSocket Close exchange.
+- Tool argument normalization truncates finite numeric strings for integer
+  fields before validating and authorizing the result.
+- Agent delivers progress before its result hook and includes the proposed
+  arguments in progress events. Ordinary execution errors can pass through
+  the result hook while evidence keeps the original failure.
+- Strict tool projection rejects untyped nodes and admits bare enumerations.
+  Gemini and Vertex honor explicit strict capabilities and project string
+  and numeric constants as enums. Anthropic sends its supported root object
+  fields. Bedrock skips strict projection when tool choice disables tools.
+- Responses keeps line breaks between tool result blocks and carries tool
+  images when the model accepts images. Chat Completions, Responses, Gemini,
+  and Vertex follow their wire-specific empty result conventions.
+- Tool argument conversion follows admitted reference targets and preserves
+  the original input for replay. Arrays with a common item schema can wrap
+  a converted single value, and failures report every applicable path without
+  echoing argument values.
+- Offline Schema resolution distinguishes file drive authorities and handles
+  opaque URI fragments consistently. Unknown type names match no JSON value.
+- Standalone Schema errors render declared literals and numeric bounds in
+  Pi's diagnostic form. Coercion keeps the enclosing reference context and
+  reuses recursive conversions across rejected union arms.
+- Schema type arrays use the recognized members of a mixed declaration.
+  Compilation reports invalid child schemas inside active `properties` maps.
+  Draft 7 object conversion reports invalid `patternProperties` regexes beside
+  a `$ref` when conversion first visits them.
+- The Schema `iri` format uses UTF-16 code units for the 2,048-unit
+  IPvFuture host substitution cutoff.
+- Schema validation keeps 2020-12 evaluated property names and item indices
+  at their own instance locations. Conditional and dependent subschemas apply
+  `unevaluatedProperties` and `unevaluatedItems` to their local annotations.
+  Closed shapes check property names even when the instance and schema have
+  the same number of keys.
+- Anthropic, OpenAI and Azure chat callbacks observe rejected HTTP attempts
+  before retry. Gemini and Vertex report failed statuses with empty headers,
+  retain prompt-block context and deliver native tool argument deltas.
+- Bedrock retains interleaved blocks and wire usage totals. A Smithy error
+  frame can end a call after `messageStop`, preserving partial output.
+- HTTP proxy bypass lists honor destination ports. Mistral and Pi Messages
+  use incremental tool argument previews and retain final parse failures.
+- Anthropic, OpenAI Chat and Responses, and Azure Responses deliver text
+  from an in-flight frame if its raw callback completes as the call is
+  cancelled. OpenAI Chat also ends open display blocks before reporting
+  cancellation.
+- Bedrock failures retain the service request ID. Azure resource bases
+  resolve to `/openai/v1` and preserve queries and ports on configured
+  `/openai/v1` endpoints.
+- Azure Responses derives its prompt cache key from the session ID. The
+  model's `promptCacheKeyMode` and the request's cache opt-out control
+  key generation.
+- Ordinary Responses honors `auto`, `enabled`, and `disabled` prompt cache
+  key modes. The request cache opt-out suppresses generated keys and headers.
+- Ordinary Responses applies explicit route, model and call affinity values
+  in Pi's order. Latin-1 header values use single-byte HTTP fields. Values
+  that cannot be encoded fail locally after the payload callback.
+- Resolver-backed native Responses calls use the same header-option
+  precedence as simple calls.
+- Ordinary Models chat spans record the requested reasoning level. The
+  scheduled simple call applies the provider's supported level after the
+  initial cancellation and option checks.
+- OpenCode Zen and Go Responses give explicit headers priority over the
+  generated session value and restore the value when the Models transform
+  omits the field. Explicit removal still clears it.
+- OpenCode Zen and Go apply the same session default and fallback on Chat
+  Completions, Anthropic Messages, and Gemini. The Messages route sends the
+  beta query. The adapters apply the pinned SDK's header encoding rules.
+- Anthropic Messages uses the Pi 1.6.1 subscription User-Agent and sends
+  payload beta options in `anthropic-beta`. Workload federation combines its
+  OAuth beta with requested features. Explicit cache opt-out suppresses
+  generated Anthropic affinity.
+- Anthropic workload federation uses HTTP/1.1 for token exchange and Messages.
+  Grants follow bounded same-origin redirects and reject changes of origin
+  before forwarding credentials.
+- Anthropic Messages accepts model and nullable call beta options. The
+  resolver-backed header transform runs before those options become the
+  payload feature list, and the final payload list takes precedence on the wire.
+- Anthropic-only custom providers accept configured `anthropic-beta`. Models
+  applies resolver, provider, model and call values before the header transform.
+- Anthropic Messages sends payload `user_profile_id` and `workspace_id` as
+  headers, with payload values overriding defaults. Invalid payload values
+  fail before any request.
+- Anthropic Messages moves a payload's deprecated `output_format` into
+  `output_config.format`, preserving the other settings. Supplying both
+  formats fails before credential exchange or generation.
+- Anthropic Messages moves the conversation cache marker to the eligible
+  final input block, sends an explicit tool-result failure flag, and holds
+  the top-level managed effort at low.
+- Built-in Bedrock discovers the standard AWS SSO cache and applies the
+  selected model proxy to STS, SSO and OIDC. Vertex ADC follows ambient
+  proxy settings and bounded same-origin token redirects.
+- Vertex ADC uses CONNECT for proxied HTTP credential URLs as well as HTTPS.
+- Vertex Express and ADC send complete model resource names from the API
+  version base on the configured host.
+- Built-in Vertex reads the gcloud ADC file from `CLOUDSDK_CONFIG` and
+  honors the host's `GOOGLE_VERTEX_BASE_URL` when no custom collection is
+  selected. An Express key in a saved record comes from its key field.
+  Ordinary generation rejects Live API ephemeral tokens before sending.
+- Vertex ADC honors an explicitly empty `NO_PROXY` alongside lowercase
+  `no_proxy`. Built-in Bedrock uses the host's `AWS_MAX_ATTEMPTS`, then the
+  selected AWS shared profile's `max_attempts`, to set the model attempt
+  budget. A model TLS certificate rejection ends acquisition on the first
+  attempt.
+- Manually registered Bedrock chat APIs honor the provider's attempt budget
+  for native, direct and simple calls. The simple route forwards its existing
+  attempt to the wire adapter, with one budget per call.
+- Built-in Bedrock honors `AWS_RETRY_MODE` and the selected shared profile's
+  `retry_mode`. It uses the published Pi 1.6.1 Smithy backoff constants.
+- Bedrock chooses the first supported retry header in the response sequence.
+  An invalid first header or repeated `x-amz-retry-after` in that slot leaves
+  the jittered backoff in effect. Repeated `retry-after` fields use the first value.
+- A rebuilt Bedrock strict-tool command uses a fresh invocation ID and
+  waits for the existing adaptive limiter. Bedrock retries also classify
+  known RestJson error names from the body after checking the response
+  header. Unknown error names and response text stay out of public errors.
+- Agent preserves Bedrock's Smithy retry strategy within the caller's
+  attempt limit. Bedrock recognizes modeled strict-tool validation replies
+  from gateways, including HTTP 422. Anthropic includes the downgrade
+  diagnostic when a rebuilt request fails before its stream begins.
+- Bedrock native calls use the selected Claude model's output limit when the
+  caller omits it. SDK cancellation during retry backoff preserves the strict
+  tool downgrade diagnostic if the rebuilt command has already been sent.
+- Bedrock native options can send explicit empty request metadata. Guardrail
+  stop errors retain the raw reason and trailing usage. Adaptive Bedrock retries
+  wait for backoff, then acquire a send token using the current limiter clock.
+- Anthropic and Bedrock remember strict-tool limit rejections for the session.
+  Later calls send preferred tools without strict mode on their first request
+  and keep required tools strict. Session cleanup restores the configured
+  preferences for subsequent calls.
+- The coding-agent runners await model resource cleanup for the session they
+  close. Reopening that session starts with its configured strict-tool
+  preferences. Library callers can await `close_session()` after their last turn.
+- TUI session replacement releases the outgoing session's model resources
+  before the next prompt. RPC waits for the last adopted session's resources
+  after a forced task abort.
+- The coding agent awaits `session_shutdown` handlers before releasing
+  session resources on quit, switch and fork. On exit, it waits for writes
+  admitted by the active runtime's authentication calls to finish or fail.
+  A replacement starts a fresh wait scope over the same credential store.
+- The interactive CLI exits after the active session settles and the terminal
+  is restored, even if a replaced session still has a blocked keychain write.
+- Freedesktop Secret Service credential operations and connection shutdown run
+  outside the async executor, fixing nested-runtime crashes in OAuth storage.
+- RPC completes session shutdown when writing a final run event or summary
+  fails, even when the command input stays open.
+- Radius login responds to cancellation during method selection and browser
+  discovery.
+- Radius browser login waits for the token exchange before returning its
+  callback page. An exchange failure returns HTTP 502 with a redacted page.
+- Cancelling the Radius browser exchange returns the same redacted failure
+  page. Radius login retains granted scopes in SDK credentials and in the CLI
+  file. ChatGPT and Radius browser token requests ask for JSON responses.
+- OpenRouter browser login waits for the key exchange and decodes the callback
+  code before sending it. Cancelling a pending exchange closes the callback
+  and leaves the saved credential in place.
+- Radius normalizes HTTP(S) login links and rejects invalid links before
+  presentation. Its OAuth reuse and explicit validity checks include the
+  60-second refresh margin while keeping the actual token expiry in storage.
+- Radius catalog refresh reuses OAuth credentials until the gateway's
+  60-second expiry margin and waits for a successful credential write before
+  fetching with a rotated token.
+- A pre-cancelled OAuth login returns before the Anthropic, Codex and
+  Copilot prompts or the ChatGPT and OpenRouter callback setup.
 
 ## 0.8.4 - 2026-11-24
 
