@@ -13,7 +13,7 @@ fn canonical_oauth_provider_ids_are_exact() {
     let registry = OAuthProviderRegistry::registry_with_builtins();
     assert_eq!(
         registry.ids(),
-        vec!["anthropic", "github-copilot", "openai-codex"]
+        vec!["anthropic", "github-copilot", "openai-codex", "openrouter"]
     );
     assert!(built_in_provider_ids().contains(&"github-copilot"));
     assert!(built_in_provider_ids().contains(&"openai-codex"));

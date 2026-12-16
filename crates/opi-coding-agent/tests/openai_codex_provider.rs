@@ -200,7 +200,10 @@ async fn openai_codex_terra_uses_the_model_endpoint_and_published_effort() {
         .await;
 
     let cases = [
-        (ThinkingLevel::None, json!({"effort":"none"})),
+        (
+            ThinkingLevel::None,
+            json!({"effort":"none","summary":"auto"}),
+        ),
         (
             ThinkingLevel::Minimal,
             json!({"effort":"low","summary":"auto"}),
@@ -222,7 +225,7 @@ async fn openai_codex_terra_uses_the_model_endpoint_and_published_effort() {
 
     let sent = endpoint.received_requests().await.unwrap();
     assert_eq!(sent.len(), 6);
-    for (request, (_, reasoning)) in sent.iter().zip(cases.iter().cycle()) {
+    for (index, (request, (_, reasoning))) in sent.iter().zip(cases.iter().cycle()).enumerate() {
         assert_eq!(request.url.path(), "/codex/responses");
         assert_eq!(
             request.headers["authorization"],
@@ -235,7 +238,7 @@ async fn openai_codex_terra_uses_the_model_endpoint_and_published_effort() {
         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["model"], TERRA);
         assert_eq!(body["stream"], true);
-        assert_eq!(&body["reasoning"], reasoning);
+        assert_eq!(&body["reasoning"], reasoning, "request #{index}");
     }
     assert!(
         credential_endpoint

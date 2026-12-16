@@ -522,7 +522,7 @@ mod adc_wiring {
                 ),
             ];
             for (models, prefix, ..) in owners {
-                assert_eq!(models.get_models(Some(PROVIDER)).len(), 13);
+                assert_eq!(models.get_models(Some(PROVIDER)).len(), 17);
                 for (id, level, _) in &cases {
                     let model = models.get_model(PROVIDER, id).unwrap();
                     let mut request = request_for(format!("{PROVIDER}:{id}"));

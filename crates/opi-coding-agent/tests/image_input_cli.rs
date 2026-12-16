@@ -303,17 +303,22 @@ async fn harness_prompt_with_content_sends_image() {
 
     let messages = harness.prompt_with_content(content).await.unwrap();
 
-    let first = &messages[0];
-    if let AgentMessage::Llm(Message::User(user_msg)) = first {
-        let has_image = user_msg
-            .content
-            .iter()
-            .any(|c| matches!(c, InputContent::Image { .. }));
-        assert!(
-            has_image,
-            "harness should pass image content through to agent"
-        );
-    } else {
-        panic!("expected user message, got: {first:?}");
-    }
+    // The harness registers the built-in tools, so the agent first records
+    // those declarations in a system message before dispatch. Locate the user
+    // message rather than assuming it is first.
+    let user_msg = messages
+        .iter()
+        .find_map(|message| match message {
+            AgentMessage::Llm(Message::User(user_msg)) => Some(user_msg),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected a user message, got: {messages:?}"));
+    let has_image = user_msg
+        .content
+        .iter()
+        .any(|c| matches!(c, InputContent::Image { .. }));
+    assert!(
+        has_image,
+        "harness should pass image content through to agent"
+    );
 }

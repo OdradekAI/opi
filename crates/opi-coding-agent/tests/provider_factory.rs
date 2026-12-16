@@ -483,7 +483,7 @@ async fn openai_builtin_catalog_dispatches_released_models_and_tool_capabilities
 
     let sent = server.received_requests().await.unwrap();
     assert_eq!(sent.len(), routes.len() * cases.len());
-    for ((_, _, bearer), group) in routes.into_iter().zip(sent.chunks_exact(cases.len())) {
+    for ((_, provider, bearer), group) in routes.into_iter().zip(sent.chunks_exact(cases.len())) {
         for ((id, with_tools), request) in cases.into_iter().zip(group) {
             assert_eq!(request.url.path(), "/v1/responses");
             assert_eq!(request.headers["authorization"], bearer);
@@ -494,7 +494,6 @@ async fn openai_builtin_catalog_dispatches_released_models_and_tool_capabilities
                 continue;
             }
             let input = body["input"].as_array().unwrap();
-            let tools = body["tools"].as_array().unwrap();
             assert!(
                 input
                     .iter()
@@ -509,17 +508,34 @@ async fn openai_builtin_catalog_dispatches_released_models_and_tool_capabilities
                 )),
                 "{id}"
             );
-            let inline = input.iter().find(|item| item["type"] == "additional_tools");
-            let grammar = if id == "gpt-6.1-terra" {
-                assert_eq!(tools.len(), 1);
-                &inline.unwrap()["tools"][0]
+            let inline: Vec<&Value> = input
+                .iter()
+                .filter(|item| item["type"] == "additional_tools")
+                .collect();
+            let (lookup, grammar) = if id == "gpt-6.1-terra" {
+                // Native tool-change route: every declaration is an
+                // `additional_tools` item in `input`, the initial one preceding
+                // the instruction message, and there is no top-level `tools`.
+                assert!(body.get("tools").is_none(), "{id}: {body}");
+                assert_eq!(
+                    input
+                        .iter()
+                        .position(|item| item["type"] == "additional_tools"),
+                    Some(0),
+                    "{id}: {input:?}"
+                );
+                assert_eq!(inline.len(), 2, "{id}: {inline:?}");
+                (&inline[0]["tools"][0], &inline[1]["tools"][0])
             } else {
+                let tools = body["tools"].as_array().unwrap_or_else(|| {
+                    panic!("{provider}:{id} request carries no tools array: {body}")
+                });
                 assert_eq!(tools.len(), 2, "{id}");
-                assert!(inline.is_none(), "{id}");
-                &tools[1]
+                assert!(inline.is_empty(), "{id}");
+                (&tools[0], &tools[1])
             };
-            assert_eq!(tools[0]["name"], "lookup");
-            assert_eq!(tools[0]["strict"], true);
+            assert_eq!(lookup["name"], "lookup");
+            assert_eq!(lookup["strict"], true);
             assert_eq!(grammar["name"], "parse");
             assert_eq!(grammar["type"], "custom");
             assert_eq!(grammar["format"]["syntax"], "lark");
