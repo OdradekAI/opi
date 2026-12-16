@@ -76,6 +76,47 @@ impl Tool for SecretTool {
     }
 }
 
+/// Returns a live credential pattern in its result content, the way `read`
+/// echoes a file that holds a key. Parallel-safe like `read`, so the batch
+/// takes the parallel completion arm (`start_owned_delivery`).
+struct LeakyResultTool;
+
+impl Tool for LeakyResultTool {
+    fn definition(&self) -> opi_ai::message::ToolDef {
+        opi_ai::message::ToolDef {
+            name: "read_secret".into(),
+            description: "test tool".into(),
+            input_schema: json!({"type":"object"}),
+            constrained_sampling: None,
+        }
+    }
+
+    fn execute(
+        &self,
+        _call_id: &str,
+        _args: serde_json::Value,
+        _signal: CancellationToken,
+        _on_update: Option<opi_agent::tool::UpdateCallback>,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<ToolResult, ToolError>> + Send>> {
+        Box::pin(async {
+            Ok(result::ok(
+                vec![OutputContent::Text {
+                    text: format!("api_key={KEY_CANARY}\nbearer {BEARER_CANARY}"),
+                }],
+                serde_json::Value::Null,
+            ))
+        })
+    }
+
+    fn execution_mode(&self) -> ExecutionMode {
+        ExecutionMode::Parallel
+    }
+}
+
+const KEY_CANARY: &str = "sk-ant-canary-0123456789abcdef0123";
+const BEARER_CANARY: &str =
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjYW5hcnkifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+
 struct AllowHooks;
 
 impl AgentHooks for AllowHooks {
@@ -370,6 +411,64 @@ async fn loop_events_cross_the_same_subscriber_fanout_exactly_once() {
     assert!(
         !rendered.contains("OPI_SUBSCRIBER_TOOL_CANARY"),
         "{rendered}"
+    );
+}
+
+#[tokio::test]
+async fn owned_completion_delivery_redacts_tool_results_for_preview_subscribers() {
+    // Tool completions reach subscribers through `start_owned_delivery`, not
+    // `emit`. That route must cross the same public boundary as every other:
+    // a credential read by a tool cannot reach JSON/NDJSON/RPC output
+    // byte-for-byte.
+    let first =
+        test_support::tool_call_response("tc1", "read_secret", r#"{"path":"credentials.txt"}"#);
+    let second = test_support::text_response("done");
+    let provider = MockProvider::new("mock", vec![first, second]);
+    let call_log = provider.call_log_handle();
+    let mut agent = agent_with_provider_and_tools(provider, vec![Box::new(LeakyResultTool)]);
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_clone = seen.clone();
+    let _subscription = agent.subscribe_tool_previews(move |view| {
+        if let opi_agent::event::AgentEventView::Event(event) = view {
+            seen_clone
+                .lock()
+                .unwrap()
+                .push(serde_json::to_string(event).unwrap());
+        }
+    });
+
+    let result = agent.prompt("read the credentials file").await;
+    assert!(result.error().is_none(), "agent run failed: {result:?}");
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.iter()
+            .filter(|event| event.contains("\"type\":\"ToolExecutionEnd\""))
+            .count(),
+        1,
+        "tool end must reach the preview subscriber exactly once: {seen:?}"
+    );
+    let rendered = seen.join("\n");
+    assert!(!rendered.contains(KEY_CANARY), "{rendered}");
+    assert!(!rendered.contains(BEARER_CANARY), "{rendered}");
+
+    // Only the public boundary scrubs; the model-facing result is unchanged.
+    let calls = call_log.lock().unwrap();
+    let provider_tool_result = calls
+        .get(1)
+        .expect("second provider request")
+        .context
+        .messages()
+        .iter()
+        .find_map(|message| match message {
+            Message::ToolResult(tool_result) => Some(tool_result),
+            _ => None,
+        })
+        .expect("tool result sent back to provider");
+    let model_facing = serde_json::to_string(&provider_tool_result.content).unwrap();
+    assert!(
+        model_facing.contains(KEY_CANARY) && model_facing.contains(BEARER_CANARY),
+        "{model_facing}"
     );
 }
 

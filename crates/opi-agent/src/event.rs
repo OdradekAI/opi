@@ -330,7 +330,13 @@ impl LoopEventSink {
                 }
                 let cancel = cancel.clone();
                 Some(Box::pin(async move {
-                    let _ = PublicEventFanout::emit_to(subscribers, &cancel, || event).await;
+                    // Same public boundary as `emit` and `emit_sync`: a tool result
+                    // read by a tool must not reach JSON/NDJSON/RPC subscribers
+                    // byte-for-byte.
+                    let _ = PublicEventFanout::emit_to(subscribers, &cancel, || {
+                        event.redacted_for_public()
+                    })
+                    .await;
                 }))
             }
         }
