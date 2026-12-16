@@ -84,7 +84,7 @@ pub struct Diagnostic {
     pub source: &'static str,
     /// Short human-readable explanation.
     pub message: String,
-    /// Optional structured metadata; emitted redacted via [`Self::redacted_details`].
+    /// Optional structured metadata; emitted redacted via [`Self::redacted_payload`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
     /// Optional suggested next step.
