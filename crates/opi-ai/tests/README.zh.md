@@ -417,7 +417,9 @@ mutation、barrier、receipt 与 passive refresh handoff。`adc_native.rs`、`ad
 非聊天操作。Azure 和 OpenCode 的专属装配路径由各自的模块负责。`fixtures.rs` 负责共享
 请求、脚本化响应、认证、刷新和投影 helper。修改主题文件时选中该主题，修改共享 fixture 或根索引时
 选中完整 target。外部消费者在两种 feature 配置下执行归档里的 README 示例，验证 `register_builtin`。
-[README 示例 runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+[README 示例 runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
+运行结果默认保存在仓库外的本次运行目录中，文件名为 `evidence.json`。
+需要额外保存一份时，使用 `--evidence-output <新文件>`。
 
 `catalog_operations` 使用 `builtins` 验证公开 SDK 中按操作类型区分的目录。
 `publication.rs` 负责解码、刷新、原子发布与 store 恢复后的路由元数据。
@@ -427,7 +429,7 @@ mutation、barrier、receipt 与 passive refresh handoff。`adc_native.rs`、`ad
 修改主题文件时选中对应模块，修改根索引或共享 fixture 时选中完整 target。
 外部 `catalog-bundled` 消费者从实际 Cargo 归档验证嵌入目录及依赖图。动态发布、
 操作分发和价格持久化由 `catalog_operations` 持有，也可以从解包后的归档执行。
-[目录归档 runner](../../../scripts/pi-sdk-conformance/run_catalog_bundled_package.py)
+[目录归档 runner](../../../scripts/pi-sdk-conformance/packages/run_catalog_bundled_package.py)
 
 `execution_lifecycle` 在 `--no-default-features` 下验证公开执行合同。
 `tests/execution_lifecycle/` 下的三个主题各自可按模块选测。
@@ -443,7 +445,7 @@ mutation、barrier、receipt 与 passive refresh handoff。`adc_native.rs`、`ad
 
 外部最小特性消费者从实际归档运行 `core_profile`，覆盖核心普通调用与 Faux Deferred fetch。
 解包后的 `execution_lifecycle` target 验证 abort、尾部释放及缓存结果的时序。
-[最小特性归档 runner](../../../scripts/pi-sdk-conformance/run_minimal_package.py)
+[最小特性归档 runner](../../../scripts/pi-sdk-conformance/packages/run_minimal_package.py)
 
 `telemetry_operations` 负责公开 SDK 操作的冻结上下文，需要 `builtins,telemetry-tracing`，
 使用本地响应端核对实际请求。`tests/telemetry_operations/` 下的主题可独立选测。
@@ -462,7 +464,7 @@ mutation、barrier、receipt 与 passive refresh handoff。`adc_native.rs`、`ad
 
 外部 README 消费者验证归档里的 builtins 有无 tracing 的两种配置。解包后的
 `telemetry_operations` target 验证冻结的 dispatch 和父 span、回调作用域及请求载荷隔离。
-[README 归档 runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+[README 归档 runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
 
 `request_enrichment` 负责请求选项及其在 provider 请求中的实际表现，使用 `builtins` 和本地
 HTTP 响应端。`tests/request_enrichment/` 下的四个主题各自可按模块选测。
@@ -479,7 +481,7 @@ HTTP 响应端。`tests/request_enrichment/` 下的四个主题各自可按模�
 
 外部 `protocol-adapters` 消费者从实际 Cargo 归档验证公开导出和特性依赖图。
 解包后的 `request_enrichment` target 用 `builtins` 和本地响应端验证四个主题的行为。
-[协议归档 runner](../../../scripts/pi-sdk-conformance/run_protocol_adapters_package.py)
+[协议归档 runner](../../../scripts/pi-sdk-conformance/packages/run_protocol_adapters_package.py)
 
 `node4_preparation` 使用 `builtins` 和本地 fixture 验证 Models 请求准备。`tests/node4_preparation/`
 下的三个主题各自可按模块选测。
@@ -496,7 +498,7 @@ target。`catalog_restore.rs` 直接引用跨 target 的 `tests/support/catalog_
 
 外部 `catalog-bundled` 消费者从实际归档验证嵌入目录及特性依赖图。三个行为主题由解包后的
 `node4_preparation` target 使用 `builtins` 验证。
-[目录归档 runner](../../../scripts/pi-sdk-conformance/run_catalog_bundled_package.py)
+[目录归档 runner](../../../scripts/pi-sdk-conformance/packages/run_catalog_bundled_package.py)
 
 `http_acceptance` 负责 HTTP transport 公共合同，使用 `builtins`，通过 `HttpClient`
 和 Models Chat 驱动本地 TCP 或 TLS peer。可向选择器传入 `tests/http_acceptance/`
@@ -515,7 +517,7 @@ target。`catalog_restore.rs` 直接引用跨 target 的 `tests/support/catalog_
 
 外部 `consumer-http` 在 ordinary 和 caller-union 依赖图下验证公开 Models 和 HTTP
 transport 请求，包括 HTTP 代理和绕行。解包后的 `http_acceptance` 验证细粒度解析边界
-和 HTTPS 隧道。[HTTP 归档 runner](../../../scripts/pi-sdk-conformance/package_slice.py)
+和 HTTPS 隧道。[HTTP 归档 runner](../../../scripts/pi-sdk-conformance/packages/package_slice.py)
 
 `tls_contract` 负责 TLS transport 公共合同，使用 `builtins` 和本地真实 TLS peer。
 可通过 `tests/tls_contract/` 下的主题路径选测，也可将筛选传给
@@ -536,7 +538,7 @@ transport 请求，包括 HTTP 代理和绕行。解包后的 `http_acceptance` 
 外部 `crypto` 归档消费者使用自己的测试 peer 和信任材料，在 ordinary 和 caller-union
 依赖图下验证 TLS/Models 公共请求。解包后的 `tls_contract` 验证四个主题，包括取消和
 清理。`ws` 归档系列
-验证共享证书在 Upgrade/WSS 边界的使用。[归档 runner](../../../scripts/pi-sdk-conformance/package_slice.py)
+验证共享证书在 Upgrade/WSS 边界的使用。[归档 runner](../../../scripts/pi-sdk-conformance/packages/package_slice.py)
 
 `external_sdk` 由 `models` 负责，使用 `builtins` 和受控测试 peer。可向选择器传入
 `tests/external_sdk/` 下的主题路径，或直接使用下表的 libtest 筛选词。
@@ -564,7 +566,7 @@ transport 请求，包括 HTTP 代理和绕行。解包后的 `http_acceptance` 
 
 外部 `consumer-readme` 在两种调用方 feature 配置下执行 Cargo 归档附带的三个示例。
 解包后的 `external_sdk` target 验证上述完整矩阵和公共合同。
-[README 归档 runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+[README 归档 runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
 
 `chat_capture_replay` 由 `replay` 负责，使用 `builtins` 和本地受控 peer 验证真实
 生产者输出与续接请求。可向选择器传入 `tests/chat_capture_replay/` 下的主题路径，
@@ -585,7 +587,7 @@ transport 请求，包括 HTTP 代理和绕行。解包后的 `http_acceptance` 
 外部 `consumer-readme` 负责执行归档示例，包括从公开 API 捕获工具调用并发送
 带工具结果的续接请求。解包后的 `chat_capture_replay` 验证 JSON 恢复及内置、
 Codex 和 Anthropic 路径的实际请求投影。
-[README 归档 runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+[README 归档 runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
 
 `replay_contract` 由 `replay` 持有，以 `builtins` 验证重放请求。可向选择器传入
 `tests/replay_contract/` 下的主题路径，或使用对应筛选词。
@@ -603,7 +605,7 @@ Codex 和 Anthropic 路径的实际请求投影。
 根索引和 `fixtures.rs` 选中完整 target。共享 fixture 提供本 target 的历史与请求。
 `chat_capture_replay` 负责生产者输出的捕获和恢复。外部 `consumer-readme` 通过公开 API
 在第二次请求中重放已记录的调用和关联结果。解包 SDK 可运行完整 `replay_contract`。
-[README 归档 runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+[README 归档 runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
 
 `retry_backoff` 由 `retry` 负责，使用 `builtins` 验证公共重试合同。可向选择器传入
 `tests/retry_backoff/` 下的主题路径，或使用下表的 libtest 筛选词。根索引选中完整 target。
@@ -623,7 +625,7 @@ Codex 和 Anthropic 路径的实际请求投影。
 发生 EOF 时只发送一次。解包后的 `retry_backoff` 验证四个主题，包括获准的重试及 Smithy
 策略。`bedrock_retry` 负责 Bedrock Converse 专属重试及请求重建。`whole_call_retry`
 负责已经结束的调用的显式整次重试。
-[HTTP 归档 runner](../../../scripts/pi-sdk-conformance/package_slice.py)
+[HTTP 归档 runner](../../../scripts/pi-sdk-conformance/packages/package_slice.py)
 
 `bedrock_retry` 也核对手动注册的 direct、原生和简化调用的实际请求次数。
 简化入口的对端在两次 503 后准备成功响应，用于检测是否出现第三次请求。
@@ -663,7 +665,7 @@ RestJson 用例核对错误名优先级、已建模的重试分类、实际发�
 
 外部 `consumer-http` 负责 OpenAI Chat 的公开请求获取及 EOF 单次发送边界。解包后的
 `whole_call_retry` 验证三个主题的显式整次重试合同，包括回调时序。
-[HTTP 归档 runner](../../../scripts/pi-sdk-conformance/package_slice.py)
+[HTTP 归档 runner](../../../scripts/pi-sdk-conformance/packages/package_slice.py)
 
 `provider_lifecycle` 由 `provider` 持有，使用 `builtins` 验证协议 wire。可向选择器
 传入 `tests/provider_lifecycle/` 下的主题路径，或使用下表的 libtest 筛选词。
@@ -680,7 +682,7 @@ RestJson 用例核对错误名优先级、已建模的重试分类、实际发�
 
 外部 `consumer-readme` 执行 Anthropic 公开示例，验证 POST 和认证、消费前启动调用
 以及工具续接。精确的错误映射、解码边界及 socket 释放由解包后的
-`provider_lifecycle` 验证。[README 归档 runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+`provider_lifecycle` 验证。[README 归档 runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
 
 `deferred_contract` 由 `provider/operation` 持有，在关闭默认 feature 时验证公共合同。
 可向选择器传入 `tests/deferred_contract/` 下的文件路径，或使用下表的 libtest 筛选词。
@@ -702,7 +704,7 @@ RestJson 用例核对错误名优先级、已建模的重试分类、实际发�
 用 `--exact --nocapture` 选测
 `handle_validation::cancel_checks_all_deferred_route_fields_before_auth_or_dispatch`。
 生命周期差分使用独立可执行程序和上游观测记录。
-[最小特性归档 runner](../../../scripts/pi-sdk-conformance/run_minimal_package.py)
+[最小特性归档 runner](../../../scripts/pi-sdk-conformance/packages/run_minimal_package.py)
 
 `public_utilities` 由 `utilities` 持有，使用 `builtins`。每个主题可按
 `tests/public_utilities/` 下的文件路径或 libtest 筛选独立运行。
@@ -724,7 +726,10 @@ RestJson 用例核对错误名优先级、已建模的重试分类、实际发�
 外部 `opi-protocol-adapters-consumer` 在仅协议适配器的 feature 依赖图中调用公开
 header 和 env API。完整断言由实际解包后以 `builtins` 运行的 `public_utilities`
 验证。回环 Chat 参数预览差分由 `chat_argument_preview` 使用独立 fixture 执行。
-[协议适配器归档 runner](../../../scripts/pi-sdk-conformance/run_protocol_adapters_package.py)
+[协议适配器归档 runner](../../../scripts/pi-sdk-conformance/packages/run_protocol_adapters_package.py)
+
+`schema_fast` 验证封闭工具 Schema 的校验与转换，并覆盖不支持的关键字及 Draft 7 的回退路径。
+可使用 `--no-default-features --test schema_fast` 单独运行。
 
 `schema_engine` 由 `schema` 持有，可关闭默认 feature 运行。可传入
 `tests/schema_engine/` 下的文件路径，或使用对应的 libtest 筛选词。
@@ -748,7 +753,7 @@ header 和 env API。完整断言由实际解包后以 `builtins` 运行的 `pub
 外部 `opi-sdk-conformance-consumer` 在两种 feature 配置下各运行 73 项具名 Schema
 检查。实际 SDK 归档还可运行完整的 `schema_engine` 集成测试。工具参数归一化和公开
 错误路径由 `schema_public` 持有。
-[Schema 归档 runner](../../../scripts/pi-sdk-conformance/run_early_package_proof.py)
+[Schema 归档 runner](../../../scripts/pi-sdk-conformance/packages/run_early_package_proof.py)
 
 `schema_public::pi_1_6_1` 覆盖公开构造器、引用注册表、标准与自定义格式、
 参数副本和 JSON 相等性。用 `--show-output` 运行这四项测试，生成供固定 Pi
@@ -779,7 +784,7 @@ header 和 env API。完整断言由实际解包后以 `builtins` 运行的 `pub
 根索引和 `fixtures.rs` 选中完整 target。fixture 提供本 target 共用的注册表 mock、
 类型化 Chat 适配器及可观察的认证解析器。外部 `opi-minimum-consumer` 从实际 SDK
 归档复制这组测试，在 core 和 tracing 两种配置下运行。解包 SDK 也可直接运行完整
-集成测试。[最小特性归档 runner](../../../scripts/pi-sdk-conformance/run_minimal_package.py)
+集成测试。[最小特性归档 runner](../../../scripts/pi-sdk-conformance/packages/run_minimal_package.py)
 
 `model_wire_metadata` 由 `types/model` 持有，使用 `builtins`。可传入
 `tests/model_wire_metadata/` 下的主题路径，或使用相应的 libtest 筛选词。
@@ -797,7 +802,7 @@ header 和 env API。完整断言由实际解包后以 `builtins` 运行的 `pub
 根索引和 `fixtures.rs` 选中完整 target。请求和采样数据构造器由本 target 持有。
 外部消费者只启用 `catalog-bundled`，加载并重新解析归档内嵌的目录资源。解包 SDK 以
 `builtins` 运行完整的元数据、回环请求和计价测试。
-[目录归档 runner](../../../scripts/pi-sdk-conformance/run_catalog_bundled_package.py)
+[目录归档 runner](../../../scripts/pi-sdk-conformance/packages/run_catalog_bundled_package.py)
 
 使用现有[共享 Cargo 缓存](../../../scripts/opi-cargo-cache.py)，保持增量编译，
 使用本地 fixture/peer，不使用实时凭据：

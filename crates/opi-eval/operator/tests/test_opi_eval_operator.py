@@ -245,22 +245,26 @@ class OperatorTests(unittest.TestCase):
                 {"task": "task-a", "repetition": 1, "valid": True, "reward": 1.0, "attempts": [{"outcome": {"class": "graded"}}]},
                 {"task": "task-b", "repetition": 1, "valid": False, "reward": None, "attempts": [{"outcome": {"class": "invalid", "reason": "native-capture-refused"}}]},
             ]})
+        from operator_process import pin
+        handoff = json.loads((evaluation / "result-handoff.json").read_text())
+        handoff["families"]["tb21"]["snapshot"] = pin(evaluation / "families/tb21/snapshot.json")
+        write(evaluation / "result-handoff.json", handoff)
         write(evaluation / "families/tb21/checks/attempt-0/report-a.json", {"manifest_digest": "m", "integrity_digest": "i"})
         write(evaluation / "reports/report.json", {"schema": "opi-eval-evaluation-report/1"})
         (evaluation / "reports/report.md").write_text("report", encoding="utf-8")
         exports = self.root / "exports"
         profile = {"storage": {"exports": str(exports)}}
-        outcome = operator_flow._export_results(evaluation, profile, self.root)
+        outcome = operator_flow._export_results(evaluation, profile, self.root / "repo")
         self.assertEqual(outcome["status"], "completed")
         stem = "2026-10-12_baseline-tb21_baseline-x"
         for suffix in ("", ".zh"):
-            conclusion = self.root / "docs/eval" / (stem + suffix + ".md")
+            conclusion = self.root / "repo/docs/eval" / (stem + suffix + ".md")
             self.assertTrue(conclusion.is_file(), conclusion)
             text = conclusion.read_text(encoding="utf-8")
-            self.assertIn("manifest `m", text)
+            self.assertNotIn(str(self.root), text)
             self.assertIn("逐任务结果" if suffix else "Per-task results", text)
             self.assertIn("task-a", text)
-            self.assertIn("native-task-success = 1/1" if not suffix else "native-task-success = 1/1", text)
+            self.assertIn("native-task-success = 1/1", text)
         copied = exports / "baseline-x"
         self.assertTrue((copied / "result-handoff.json").is_file())
         self.assertTrue((copied / "reports/report.md").is_file())
@@ -269,10 +273,12 @@ class OperatorTests(unittest.TestCase):
         self.assertEqual(receipt["schema"], "opi-eval-export-handoff/1")
         self.assertEqual(len(receipt["conclusions"]), 2)
         self.assertTrue(all(not entry.startswith("/") for entry in receipt["conclusions"] + receipt["evidence"]))
-        self.assertEqual(operator_flow._windows_view(Path("/mnt/d/a/b")), "D:\\a\\b")
-        self.assertIsNone(operator_flow._windows_view(Path("/home/luiz/a")))
+        # A later request cannot overwrite an edited or historical conclusion.
+        conclusion.write_text("preserved", encoding="utf-8")
+        self.assertEqual(operator_flow._export_results(evaluation, profile, self.root / "repo")["status"], "refused")
+        self.assertEqual(conclusion.read_text(), "preserved")
 
-    def test_export_failure_records_gap_and_keeps_results(self):
+    def test_export_failure_returns_gap_and_keeps_results(self):
         import operator_flow
         evaluation = self.root / "evaluations/2026/10/baseline-y"
         evaluation.mkdir(parents=True)
@@ -290,64 +296,67 @@ class OperatorTests(unittest.TestCase):
         with self.assertRaises(OperatorError):
             resolve(profile)
 
-    def test_subset_export_merges_into_matching_full_evaluation(self):
+    def test_explicit_opi_comparison_and_independent_exports(self):
+        import evaluate
         import operator_flow
-        base = self.root / "evaluations/2026/10"
-        primary, subset = base / "baseline-full", base / "baseline-sub"
-        for evaluation, scope, task_rows in ((primary, "full", [("task-a", False, None, "native-capture-refused"), ("task-b", True, 1.0, None)]),
-                                              (subset, "subset", [("task-a", True, 1.0, None)])):
-            (evaluation / "families/tb21/checks/attempt-0").mkdir(parents=True)
-            (evaluation / "families/tb21/inputs").mkdir(parents=True)
-            (evaluation / "reports").mkdir(parents=True)
-            write = lambda path, value: path.write_text(json.dumps(value), encoding="utf-8")
-            write(evaluation / "record.json", {"action": "baseline", "created_at": "2026-10-12T00:00:00Z",
-                                               "families": {"tb21": str(evaluation / "families/tb21")}})
-            write(evaluation / "families/tb21/inputs/effective.json", {"benchmarks": {"tb21": {"scope": scope}}})
-            common = {"connection": {"provider": "zhipu", "model": "m", "api": "a", "base_url": "u"},
-                      "controls": {"reasoning": "high"}, "corpus": {"source_commit": "c"}}
-            slots = []
-            for task, valid, reward, reason in task_rows:
-                outcome = {"class": "graded"} if valid else {"class": "invalid", "reason": reason}
-                slots.append({"task": task, "repetition": 1, "valid": valid, "reward": reward,
-                              "attempts": [{"outcome": outcome}]})
-            write(evaluation / "families/tb21/snapshot.json", {"product": "pi", "version": "1.0.4",
-                "semantic": {"common": common}, "slots": slots,
-                "companion": {"sha256": "x" * 64}})
-            write(evaluation / "families/tb21/checks/attempt-0/report-a.json", {"manifest_digest": "m", "integrity_digest": "i"})
-            write(evaluation / "result-handoff.json", {"status": "stopped", "completed_at": "2026-10-12T00:00:00Z",
-                "families": {"tb21": {"status": "stopped", "coverage": {"planned": len(task_rows)}}}})
-        class Store:
-            def list(self):
-                return [{"root": str(primary)}, {"root": str(subset)}]
-        profile = {"storage": {}}
-        outcome = operator_flow._export_results(subset, profile, self.root, store=Store())
-        self.assertEqual(outcome["merged_into"], primary.name)
-        merged = self.root / "docs/eval/2026-10-12_baseline-tb21_baseline-full.md"
-        self.assertTrue(merged.is_file())
-        text = merged.read_text(encoding="utf-8")
-        self.assertIn("Metric (merged, supplements replace)", text)
-        self.assertIn("Supplement sealed tree", text)
-        self.assertIn("baseline-sub", text)
-        self.assertIn("| 1 | task-a | invalid: agent-timeout (capture refused) | pass | pass | 1.0 |", text)
-        self.assertFalse((self.root / "docs/eval/2026-10-12_baseline-tb21_baseline-sub.md").exists())
-        self.assertTrue((self.root / "docs/eval/2026-10-12_baseline-tb21_baseline-full.zh.md").is_file())
-        # differing controls never merge: the subset writes its own report
-        drift = base / "baseline-drift"
-        (drift / "families/tb21").mkdir(parents=True)
-        (drift / "record.json").write_text(json.dumps({"action": "baseline", "created_at": "2026-10-12T00:00:01Z",
-            "families": {"tb21": str(drift / "families/tb21")}}), encoding="utf-8")
-        (drift / "families/tb21/inputs").mkdir(parents=True)
-        (drift / "families/tb21/inputs/effective.json").write_text(json.dumps({"benchmarks": {"tb21": {"scope": "subset"}}}), encoding="utf-8")
-        snapshot = json.loads((primary / "families/tb21/snapshot.json").read_text(encoding="utf-8"))
-        snapshot["semantic"]["common"]["controls"]["reasoning"] = "max"
-        (drift / "families/tb21/snapshot.json").write_text(json.dumps(snapshot), encoding="utf-8")
-        (drift / "result-handoff.json").write_text(json.dumps({"status": "stopped", "families": {}}), encoding="utf-8")
-        class DriftStore:
-            def list(self):
-                return [{"root": str(primary)}, {"root": str(drift)}]
-        outcome = operator_flow._export_results(drift, profile, self.root, store=DriftStore())
-        self.assertIsNone(outcome["merged_into"])
-        self.assertTrue(any(entry.endswith("baseline-drift.md") for entry in outcome["conclusions"]))
+        from operator_process import OperatorError
+        from test_opi_eval_operator_fixture import Fixture
+        profile = self.profile()
+        del profile["baseline"]
+        fixture = Fixture(self.root, profile)
+        docs = fixture.repo / "docs/eval"
+        with fixture.patches(), patch.object(evaluate, "REPO", fixture.repo), patch("builtins.print"):
+            def run(version, *overrides):
+                fixture.candidate_bytes = version
+                root = operator_flow.prepare(fixture.config, "tb21", "candidate", repo=fixture.repo, explicit=overrides)
+                handoff = operator_flow.run_prepared(root, "candidate", repo=fixture.repo)
+                self.assertEqual(handoff["baseline_status"], "standalone")
+                self.assertIsNone(handoff["comparison"])
+                self.assertFalse((root.parent.parent / "export-handoff.json").exists())
+                self.assertFalse((root / "comparison.json").exists())
+                return root / "snapshot.json"
+
+            prior = run("build one")
+            current = run("build two", 'benchmarks.tb21.task_ids=["one"]')
+            self.assertFalse(docs.exists())
+            with self.assertRaises(OperatorError):
+                operator_flow.compare(prior, prior, self.root / "same")
+            with patch("operator_flow.resolve_live_credential", side_effect=AssertionError("offline only")):
+                result = operator_flow.compare(current, prior, self.root / "comparison")
+            self.assertEqual(result["status"], "partial")
+            self.assertEqual(result["coverage"]["paired"], 2)
+            self.assertEqual(result["coverage"]["missing_candidate"], 2)
+            self.assertEqual(result["paired_reward_delta"], 0)
+            subjects = result["subjects"]
+            self.assertEqual(subjects["baseline"]["product"], "opi")
+            from hashlib import sha256
+            self.assertEqual(subjects["candidate"]["artifact_sha256"], sha256(b"build two").hexdigest())
+            self.assertEqual(subjects["baseline"]["artifact_sha256"], sha256(b"build one").hexdigest())
+            self.assertFalse(docs.exists())
+            previous = {}
+            for evaluation in (prior.parents[2], current.parents[2], Path(result["evaluation"])):
+                args = ["export", "--id", evaluation.name, "--config", str(fixture.config)]
+                self.assertEqual(evaluate.main(args), 0)
+                self.assertEqual(evaluate.main(args), 0)
+                self.assertEqual(len(list(docs.glob("*.md"))), len(previous) + 2)
+                for path, payload in previous.items():
+                    self.assertEqual(path.read_bytes(), payload)
+                for suffix in (".md", ".zh.md"):
+                    exported, = docs.glob(f"*_{evaluation.name}{suffix}")
+                    self.assertEqual(exported.read_bytes(), (evaluation / ("reports/report" + suffix)).read_bytes())
+                    self.assertNotIn(str(self.root), exported.read_text(encoding="utf-8"))
+                    previous[exported] = exported.read_bytes()
+            self.assertIn("候选 − 基线", exported.read_text(encoding="utf-8"))
+            self.assertIn("missing_candidate", exported.read_text(encoding="utf-8"))
+            forged = json.loads(prior.read_text())
+            forged["id"] = "forged"
+            other = self.root / "copy/snapshot.json"
+            other.parent.mkdir()
+            other.write_text(json.dumps(forged))
+            with self.assertRaisesRegex(OperatorError, "snapshot identity"):
+                operator_flow.compare(current, other, self.root / "mislabeled")
+            prior.write_text("{}")
+            self.assertEqual(evaluate.main(["export", "--id", prior.parents[2].name, "--config", str(fixture.config)]), 2)
 
     def test_exclusive_artifacts(self):
         from operator_process import write_json, OperatorError
@@ -409,6 +418,16 @@ class OperatorTests(unittest.TestCase):
         self.assertEqual(result["paired_reward_delta"], 1)
         self.assertEqual(result["coverage"]["missing_candidate"], 1)
         self.assertEqual(result["efficiency"]["state"], "unknown")
+        base["product"] = "opi"
+        base["version"] = "0.1.0"
+        self.assertEqual(compare_snapshots(cand, base)["paired_reward_delta"], 1)
+        base["semantic"]["tasks"]["a"]["admitted"] = False
+        cand["semantic"]["tasks"]["a"]["admitted"] = False
+        self.assertEqual(compare_snapshots(cand, base)["coverage"]["identity_mismatch"], 1)
+        cand["slots"].append(cand["slots"][0])
+        from operator_process import OperatorError
+        with self.assertRaisesRegex(OperatorError, "duplicate"):
+            compare_snapshots(cand, base)
 
     def test_cli_invalid_profile_refuses_without_secret_output(self):
         config = self.root / "bad.toml"
@@ -614,7 +633,7 @@ class NativeFlowTests(OperatorTests):
             self.assertEqual(pi["status"], "complete")
             candidate = prepare(fixture.config, "tb21", "candidate", repo=fixture.repo, index=fixture.index)
             input_path = json.loads((candidate / "prepared.json").read_text())["comparison_input"]["path"]
-            self.assertEqual(json.loads(Path(input_path).read_text())["status"], "selected")
+            self.assertEqual(json.loads(Path(input_path).read_text())["status"], "standalone")
             opi = run_prepared(candidate, "candidate", repo=fixture.repo, index=fixture.index)
             self.assertEqual(opi["status"], "complete")
             snapshot = json.loads((candidate / "snapshot.json").read_text())
@@ -624,6 +643,12 @@ class NativeFlowTests(OperatorTests):
             result = compare(candidate / "snapshot.json", baseline / "snapshot.json", self.root / "comparison", index=fixture.index)
             self.assertEqual(result["status"], "comparable")
             self.assertEqual(result["paired_reward_delta"], 0)
+            self.assertEqual(result["subjects"]["baseline"]["product"], "pi")
+            self.assertFalse((candidate / "comparison.json").exists())
+            automatic = compare(candidate / "snapshot.json", None, self.root / "opt-in", index=fixture.index)
+            self.assertEqual(automatic["baseline"], result["baseline"])
+            self.assertEqual(result["subjects"]["baseline"]["artifact_sha256"],
+                             json.loads((fixture.cache / "agents/pi/build-identity.json").read_text())["bundle_sha256"])
             snapshot["slots"][0]["reward"] = 1
             (candidate / "snapshot.json").write_text(json.dumps(snapshot))
             from operator_process import OperatorError
@@ -655,6 +680,7 @@ class NativeFlowTests(OperatorTests):
             self.assertEqual(result["status"], "stopped")
             self.assertEqual(result["coverage"]["dispatched_attempt_runs"], 1)
             self.assertEqual(result["coverage"]["unverified_attempt_runs"], 1)
+            self.assertIn("verification unknown", (candidate.parents[1] / "reports/report.md").read_text(encoding="utf-8"))
             self.assertTrue((candidate / "runs/attempt-0/run-control.json").is_file())
             self.assertEqual(json.loads((candidate / "snapshot.json").read_text())["attempts"][0]["verification"], "pending")
             self.assertTrue(all(slot["state"] == "verification_unknown" for slot in json.loads((candidate / "snapshot.json").read_text())["slots"]))
@@ -672,7 +698,7 @@ class NativeFlowTests(OperatorTests):
                 compare(candidate / "snapshot.json", None, destination, index=fixture.index)
             self.assertFalse(destination.exists())
 
-    def test_corrupt_automatic_baseline_still_prepares_standalone_candidate(self):
+    def test_corrupt_pi_does_not_trigger_lookup_during_candidate_preparation(self):
         from test_opi_eval_operator_fixture import Fixture
         from operator_flow import prepare, run_prepared
         fixture = Fixture(self.root, self.profile())
@@ -680,9 +706,10 @@ class NativeFlowTests(OperatorTests):
             baseline = prepare(fixture.config, "tb21", "baseline", repo=fixture.repo, index=fixture.index)
             run_prepared(baseline, "baseline", repo=fixture.repo, index=fixture.index)
             (baseline / "runs/attempt-0/native-report.json").write_text("corrupt original")
-            candidate = prepare(fixture.config, "tb21", "candidate", repo=fixture.repo, index=fixture.index)
+            with patch("operator_flow.Store.snapshots", side_effect=AssertionError("no automatic lookup")):
+                candidate = prepare(fixture.config, "tb21", "candidate", repo=fixture.repo, index=fixture.index)
             inputs = json.loads((candidate / "inputs/comparison-input.json").read_text())
-            self.assertEqual(inputs["status"], "baseline_rejected")
+            self.assertEqual(inputs["status"], "standalone")
             self.assertIsNone(inputs["baseline"])
             self.assertFalse((candidate / "runs").exists())
 

@@ -1,0 +1,1971 @@
+{
+  "origin": {
+    "file": "phase5-chat-interleaving.json",
+    "sha256": "91629a0598035d939325170c6ea85486163297f4bcdf0cac13e3ba9b272baddd",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "comparison": {
+    "resumed_text": {
+      "after_repair_event_fields_equal": true,
+      "after_repair_chat_bodies_equal": true,
+      "after_repair_anthropic_assistant_equal": true,
+      "before_repair_chat_bodies_equal": true,
+      "text_delta_indexes": {"pi": [0, 0], "opi_before": [0, 2], "opi_after": [0, 0]},
+      "events_at_held_usage": {"pi": 8, "opi_before": 12, "opi_after": 10},
+      "argument_previews": {
+        "pi": [{}, {"a": "BCDEF"}, {"a": "BCDEF", "n": 2}],
+        "opi_before": [{"a": null}, {"a": "BCDEF", "n": null}, {"a": "BCDEF", "n": 2}],
+        "opi_after": [{"a": null}, {"a": "BCDEF", "n": null}, {"a": "BCDEF", "n": 2}]
+      }
+    },
+    "resumed_whitespace": {
+      "after_repair_event_fields_equal": true,
+      "after_repair_chat_bodies_equal": true,
+      "after_repair_anthropic_assistant_equal": true,
+      "before_repair_chat_bodies_equal": false,
+      "text_delta_indexes": {"pi": [0, 0], "opi_before": [0, 2], "opi_after": [0, 0]},
+      "events_at_held_usage": {"pi": 8, "opi_before": 12, "opi_after": 10},
+      "argument_previews": {
+        "pi": [{}, {"a": "BCDEF"}, {"a": "BCDEF", "n": 2}],
+        "opi_before": [{"a": null}, {"a": "BCDEF", "n": null}, {"a": "BCDEF", "n": 2}],
+        "opi_after": [{"a": null}, {"a": "BCDEF", "n": null}, {"a": "BCDEF", "n": 2}]
+      }
+    },
+    "durable": {"after_repair_equal": true, "tool_and_settlement_equal": true},
+    "remaining_differences": ["OpenAI Chat finish_reason versus provider iterator end", "incomplete tool argument preview"],
+    "strict_alignment": false
+  },
+  "pi": {
+    "chat": {
+      "resumed_text": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": null,
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ABCD",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "😀EF",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD😀EF"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": ":\"BCDEF\",\"n\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD😀EF"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF"}}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": ":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD😀EF"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ABCD😀EF",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD😀EF"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD😀EF"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD😀EF"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          }
+        ],
+        "checkpoints": [1, 3, 5, 6, 7, 8, 8, 11],
+        "result": {
+          "content": [
+            {"type": "text", "text": "ABCD😀EF"},
+            {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+          ],
+          "stop": "tool_use",
+          "raw_stop": "tool_calls",
+          "response_id": "chatcmpl-interleaved",
+          "input_tokens": 7,
+          "output_tokens": 3
+        },
+        "chat_requests": [
+          {
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "fixture"}],
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "store": false,
+            "max_completion_tokens": 4096,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "record",
+                  "description": "Records fixture arguments",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                    "required": ["a", "n"]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "model": "gpt-4o",
+            "messages": [
+              {"role": "user", "content": "fixture"},
+              {
+                "role": "assistant",
+                "content": "ABCD😀EF",
+                "tool_calls": [
+                  {
+                    "id": "call_interleaved",
+                    "type": "function",
+                    "function": {"name": "record", "arguments": "{\"a\":\"BCDEF\",\"n\":2}"}
+                  }
+                ]
+              },
+              {"role": "tool", "content": "ok", "tool_call_id": "call_interleaved"}
+            ],
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "store": false,
+            "max_completion_tokens": 4096,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "record",
+                  "description": "Records fixture arguments",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                    "required": ["a", "n"]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "anthropic_replay": [
+          {"type": "text", "text": "ABCD😀EF"},
+          {"type": "tool_use", "id": "call_interleaved", "name": "record", "input": {"a": "BCDEF", "n": 2}}
+        ]
+      },
+      "resumed_whitespace": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": null,
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ABCD",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": " \n",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD \n"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": ":\"BCDEF\",\"n\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD \n"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF"}}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": ":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD \n"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ABCD \n",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD \n"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD \n"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ABCD \n"},
+                {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chatcmpl-interleaved",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          }
+        ],
+        "checkpoints": [1, 3, 5, 6, 7, 8, 8, 11],
+        "result": {
+          "content": [
+            {"type": "text", "text": "ABCD \n"},
+            {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+          ],
+          "stop": "tool_use",
+          "raw_stop": "tool_calls",
+          "response_id": "chatcmpl-interleaved",
+          "input_tokens": 7,
+          "output_tokens": 3
+        },
+        "chat_requests": [
+          {
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "fixture"}],
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "store": false,
+            "max_completion_tokens": 4096,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "record",
+                  "description": "Records fixture arguments",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                    "required": ["a", "n"]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "model": "gpt-4o",
+            "messages": [
+              {"role": "user", "content": "fixture"},
+              {
+                "role": "assistant",
+                "content": "ABCD \n",
+                "tool_calls": [
+                  {
+                    "id": "call_interleaved",
+                    "type": "function",
+                    "function": {"name": "record", "arguments": "{\"a\":\"BCDEF\",\"n\":2}"}
+                  }
+                ]
+              },
+              {"role": "tool", "content": "ok", "tool_call_id": "call_interleaved"}
+            ],
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "store": false,
+            "max_completion_tokens": 4096,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "record",
+                  "description": "Records fixture arguments",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                    "required": ["a", "n"]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "anthropic_replay": [
+          {"type": "text", "text": "ABCD \n"},
+          {"type": "tool_use", "id": "call_interleaved", "name": "record", "input": {"a": "BCDEF", "n": 2}}
+        ]
+      }
+    },
+    "durable": {
+      "pi": {
+        "progress": [
+          [
+            {"type": "text", "text": "ABCD"},
+            {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}}
+          ],
+          [
+            {"type": "text", "text": "ABCD😀EF"},
+            {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}}
+          ],
+          [
+            {"type": "text", "text": "ABCD😀EF"},
+            {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF"}}
+          ]
+        ],
+        "executed": [{"a": "BCDEF", "n": 2}],
+        "dispatches": 2,
+        "settlement": "done",
+        "tool_result": "ok",
+        "stored": [
+          {"type": "text", "text": "ABCD😀EF"},
+          {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+        ],
+        "replayed": [
+          {"type": "text", "text": "ABCD😀EF"},
+          {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+        ],
+        "answer": "settled"
+      },
+      "opi_before": {
+        "progress": [
+          [
+            {"type": "text", "text": "ABCD"},
+            {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}}
+          ],
+          [
+            {"type": "text", "text": "ABCD"},
+            {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}},
+            {"type": "text", "text": "😀EF"}
+          ],
+          [
+            {"type": "text", "text": "ABCD"},
+            {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF"}},
+            {"type": "text", "text": "😀EF"}
+          ]
+        ],
+        "executed": [{"a": "BCDEF", "n": 2}],
+        "dispatches": 2,
+        "settlement": "done",
+        "tool_result": "ok",
+        "stored": [
+          {"type": "text", "text": "ABCD"},
+          {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}},
+          {"type": "text", "text": "😀EF"}
+        ],
+        "replayed": [
+          {"type": "text", "text": "ABCD"},
+          {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}},
+          {"type": "text", "text": "😀EF"}
+        ],
+        "answer": "settled"
+      },
+      "opi_after": {
+        "progress": [
+          [
+            {"type": "text", "text": "ABCD"},
+            {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}}
+          ],
+          [
+            {"type": "text", "text": "ABCD😀EF"},
+            {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}}
+          ],
+          [
+            {"type": "text", "text": "ABCD😀EF"},
+            {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF"}}
+          ]
+        ],
+        "executed": [{"a": "BCDEF", "n": 2}],
+        "dispatches": 2,
+        "settlement": "done",
+        "tool_result": "ok",
+        "stored": [
+          {"type": "text", "text": "ABCD😀EF"},
+          {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+        ],
+        "replayed": [
+          {"type": "text", "text": "ABCD😀EF"},
+          {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}
+        ],
+        "answer": "settled"
+      }
+    }
+  },
+  "opi_before": {
+    "resumed_text": {
+      "events": [
+        {
+          "kind": "start",
+          "index": null,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_start",
+          "index": 0,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [{"type": "text", "text": ""}],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_delta",
+          "index": 0,
+          "delta": "ABCD",
+          "content": null,
+          "message": {
+            "content": [{"type": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_end",
+          "index": 0,
+          "delta": null,
+          "content": "ABCD",
+          "message": {
+            "content": [{"type": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_start",
+          "index": 1,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}, "raw": ""}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": "{\"a\"",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": null},
+                "raw": "{\"a\""
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_start",
+          "index": 2,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": null},
+                "raw": "{\"a\""
+              },
+              {"type": "text", "text": ""}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_delta",
+          "index": 2,
+          "delta": "😀EF",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": null},
+                "raw": "{\"a\""
+              },
+              {"type": "text", "text": "😀EF"}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": ":\"BCDEF\",\"n\"",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": null},
+                "raw": "{\"a\":\"BCDEF\",\"n\""
+              },
+              {"type": "text", "text": "😀EF"}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": ":2}",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              },
+              {"type": "text", "text": "😀EF"}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_end",
+          "index": 2,
+          "delta": null,
+          "content": "😀EF",
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              },
+              {"type": "text", "text": "😀EF"}
+            ],
+            "stop": "pending",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_end",
+          "index": 1,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              },
+              {"type": "text", "text": "😀EF"}
+            ],
+            "stop": "pending",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "done",
+          "index": null,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              },
+              {"type": "text", "text": "😀EF"}
+            ],
+            "stop": "tool_use",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 7,
+            "output_tokens": 3
+          }
+        }
+      ],
+      "checkpoints": [1, 3, 6, 8, 9, 10, 12, 13],
+      "result": {
+        "content": [
+          {"type": "text", "text": "ABCD"},
+          {
+            "type": "toolCall",
+            "id": "call_interleaved",
+            "name": "record",
+            "arguments": {"a": "BCDEF", "n": 2},
+            "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+          },
+          {"type": "text", "text": "😀EF"}
+        ],
+        "stop": "tool_use",
+        "raw_stop": "tool_calls",
+        "response_id": "chatcmpl-interleaved",
+        "input_tokens": 7,
+        "output_tokens": 3
+      },
+      "chat_requests": [
+        {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "fixture"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "parameters": {
+                  "type": "object",
+                  "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                  "required": ["a", "n"]
+                },
+                "name": "record",
+                "description": "Records fixture arguments"
+              }
+            }
+          ]
+        },
+        {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "fixture"},
+            {
+              "role": "assistant",
+              "content": "ABCD😀EF",
+              "tool_calls": [
+                {
+                  "id": "call_interleaved",
+                  "type": "function",
+                  "function": {"name": "record", "arguments": "{\"a\":\"BCDEF\",\"n\":2}"}
+                }
+              ]
+            },
+            {"role": "tool", "tool_call_id": "call_interleaved", "content": "ok"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "parameters": {
+                  "type": "object",
+                  "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                  "required": ["a", "n"]
+                },
+                "name": "record",
+                "description": "Records fixture arguments"
+              }
+            }
+          ]
+        }
+      ],
+      "anthropic_replay": [
+        {"type": "text", "text": "ABCD"},
+        {"type": "tool_use", "id": "call_interleaved", "name": "record", "input": {"a": "BCDEF", "n": 2}},
+        {"type": "text", "text": "😀EF"}
+      ]
+    },
+    "resumed_whitespace": {
+      "events": [
+        {
+          "kind": "start",
+          "index": null,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_start",
+          "index": 0,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [{"type": "text", "text": ""}],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_delta",
+          "index": 0,
+          "delta": "ABCD",
+          "content": null,
+          "message": {
+            "content": [{"type": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_end",
+          "index": 0,
+          "delta": null,
+          "content": "ABCD",
+          "message": {
+            "content": [{"type": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_start",
+          "index": 1,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}, "raw": ""}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": "{\"a\"",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": null},
+                "raw": "{\"a\""
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_start",
+          "index": 2,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": null},
+                "raw": "{\"a\""
+              },
+              {"type": "text", "text": ""}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_delta",
+          "index": 2,
+          "delta": " \n",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": null},
+                "raw": "{\"a\""
+              },
+              {"type": "text", "text": " \n"}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": ":\"BCDEF\",\"n\"",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": null},
+                "raw": "{\"a\":\"BCDEF\",\"n\""
+              },
+              {"type": "text", "text": " \n"}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": ":2}",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              },
+              {"type": "text", "text": " \n"}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_end",
+          "index": 2,
+          "delta": null,
+          "content": " \n",
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              },
+              {"type": "text", "text": " \n"}
+            ],
+            "stop": "pending",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_end",
+          "index": 1,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              },
+              {"type": "text", "text": " \n"}
+            ],
+            "stop": "pending",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "done",
+          "index": null,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              },
+              {"type": "text", "text": " \n"}
+            ],
+            "stop": "tool_use",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 7,
+            "output_tokens": 3
+          }
+        }
+      ],
+      "checkpoints": [1, 3, 6, 8, 9, 10, 12, 13],
+      "result": {
+        "content": [
+          {"type": "text", "text": "ABCD"},
+          {
+            "type": "toolCall",
+            "id": "call_interleaved",
+            "name": "record",
+            "arguments": {"a": "BCDEF", "n": 2},
+            "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+          },
+          {"type": "text", "text": " \n"}
+        ],
+        "stop": "tool_use",
+        "raw_stop": "tool_calls",
+        "response_id": "chatcmpl-interleaved",
+        "input_tokens": 7,
+        "output_tokens": 3
+      },
+      "chat_requests": [
+        {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "fixture"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "parameters": {
+                  "type": "object",
+                  "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                  "required": ["a", "n"]
+                },
+                "name": "record",
+                "description": "Records fixture arguments"
+              }
+            }
+          ]
+        },
+        {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "fixture"},
+            {
+              "role": "assistant",
+              "content": "ABCD",
+              "tool_calls": [
+                {
+                  "id": "call_interleaved",
+                  "type": "function",
+                  "function": {"name": "record", "arguments": "{\"a\":\"BCDEF\",\"n\":2}"}
+                }
+              ]
+            },
+            {"role": "tool", "tool_call_id": "call_interleaved", "content": "ok"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "parameters": {
+                  "type": "object",
+                  "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                  "required": ["a", "n"]
+                },
+                "name": "record",
+                "description": "Records fixture arguments"
+              }
+            }
+          ]
+        }
+      ],
+      "anthropic_replay": [
+        {"type": "text", "text": "ABCD"},
+        {"type": "tool_use", "id": "call_interleaved", "name": "record", "input": {"a": "BCDEF", "n": 2}},
+        {"type": "text", "text": " \n"}
+      ]
+    }
+  },
+  "opi_after": {
+    "resumed_text": {
+      "events": [
+        {
+          "kind": "start",
+          "index": null,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_start",
+          "index": 0,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [{"type": "text", "text": ""}],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_delta",
+          "index": 0,
+          "delta": "ABCD",
+          "content": null,
+          "message": {
+            "content": [{"type": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_start",
+          "index": 1,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}, "raw": ""}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": "{\"a\"",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": null},
+                "raw": "{\"a\""
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_delta",
+          "index": 0,
+          "delta": "😀EF",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD😀EF"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": null},
+                "raw": "{\"a\""
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": ":\"BCDEF\",\"n\"",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD😀EF"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": null},
+                "raw": "{\"a\":\"BCDEF\",\"n\""
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": ":2}",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD😀EF"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_end",
+          "index": 0,
+          "delta": null,
+          "content": "ABCD😀EF",
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD😀EF"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_end",
+          "index": 1,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD😀EF"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "done",
+          "index": null,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD😀EF"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              }
+            ],
+            "stop": "tool_use",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 7,
+            "output_tokens": 3
+          }
+        }
+      ],
+      "checkpoints": [1, 3, 5, 6, 7, 8, 10, 11],
+      "result": {
+        "content": [
+          {"type": "text", "text": "ABCD😀EF"},
+          {
+            "type": "toolCall",
+            "id": "call_interleaved",
+            "name": "record",
+            "arguments": {"a": "BCDEF", "n": 2},
+            "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+          }
+        ],
+        "stop": "tool_use",
+        "raw_stop": "tool_calls",
+        "response_id": "chatcmpl-interleaved",
+        "input_tokens": 7,
+        "output_tokens": 3
+      },
+      "chat_requests": [
+        {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "fixture"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "parameters": {
+                  "type": "object",
+                  "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                  "required": ["a", "n"]
+                },
+                "name": "record",
+                "description": "Records fixture arguments"
+              }
+            }
+          ]
+        },
+        {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "fixture"},
+            {
+              "role": "assistant",
+              "content": "ABCD😀EF",
+              "tool_calls": [
+                {
+                  "id": "call_interleaved",
+                  "type": "function",
+                  "function": {"name": "record", "arguments": "{\"a\":\"BCDEF\",\"n\":2}"}
+                }
+              ]
+            },
+            {"role": "tool", "tool_call_id": "call_interleaved", "content": "ok"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "parameters": {
+                  "type": "object",
+                  "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                  "required": ["a", "n"]
+                },
+                "name": "record",
+                "description": "Records fixture arguments"
+              }
+            }
+          ]
+        }
+      ],
+      "anthropic_replay": [
+        {"type": "text", "text": "ABCD😀EF"},
+        {"type": "tool_use", "id": "call_interleaved", "name": "record", "input": {"a": "BCDEF", "n": 2}}
+      ]
+    },
+    "resumed_whitespace": {
+      "events": [
+        {
+          "kind": "start",
+          "index": null,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_start",
+          "index": 0,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [{"type": "text", "text": ""}],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_delta",
+          "index": 0,
+          "delta": "ABCD",
+          "content": null,
+          "message": {
+            "content": [{"type": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_start",
+          "index": 1,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {"type": "toolCall", "id": "call_interleaved", "name": "record", "arguments": {}, "raw": ""}
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": "{\"a\"",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": null},
+                "raw": "{\"a\""
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_delta",
+          "index": 0,
+          "delta": " \n",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD \n"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": null},
+                "raw": "{\"a\""
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": ":\"BCDEF\",\"n\"",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD \n"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": null},
+                "raw": "{\"a\":\"BCDEF\",\"n\""
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_delta",
+          "index": 1,
+          "delta": ":2}",
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD \n"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": null,
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "text_end",
+          "index": 0,
+          "delta": null,
+          "content": "ABCD \n",
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD \n"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "toolcall_end",
+          "index": 1,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD \n"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              }
+            ],
+            "stop": "pending",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        },
+        {
+          "kind": "done",
+          "index": null,
+          "delta": null,
+          "content": null,
+          "message": {
+            "content": [
+              {"type": "text", "text": "ABCD \n"},
+              {
+                "type": "toolCall",
+                "id": "call_interleaved",
+                "name": "record",
+                "arguments": {"a": "BCDEF", "n": 2},
+                "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+              }
+            ],
+            "stop": "tool_use",
+            "raw_stop": "tool_calls",
+            "response_id": "chatcmpl-interleaved",
+            "input_tokens": 7,
+            "output_tokens": 3
+          }
+        }
+      ],
+      "checkpoints": [1, 3, 5, 6, 7, 8, 10, 11],
+      "result": {
+        "content": [
+          {"type": "text", "text": "ABCD \n"},
+          {
+            "type": "toolCall",
+            "id": "call_interleaved",
+            "name": "record",
+            "arguments": {"a": "BCDEF", "n": 2},
+            "raw": "{\"a\":\"BCDEF\",\"n\":2}"
+          }
+        ],
+        "stop": "tool_use",
+        "raw_stop": "tool_calls",
+        "response_id": "chatcmpl-interleaved",
+        "input_tokens": 7,
+        "output_tokens": 3
+      },
+      "chat_requests": [
+        {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "fixture"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "parameters": {
+                  "type": "object",
+                  "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                  "required": ["a", "n"]
+                },
+                "name": "record",
+                "description": "Records fixture arguments"
+              }
+            }
+          ]
+        },
+        {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "fixture"},
+            {
+              "role": "assistant",
+              "content": "ABCD \n",
+              "tool_calls": [
+                {
+                  "id": "call_interleaved",
+                  "type": "function",
+                  "function": {"name": "record", "arguments": "{\"a\":\"BCDEF\",\"n\":2}"}
+                }
+              ]
+            },
+            {"role": "tool", "tool_call_id": "call_interleaved", "content": "ok"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "parameters": {
+                  "type": "object",
+                  "properties": {"a": {"type": "string"}, "n": {"type": "integer"}},
+                  "required": ["a", "n"]
+                },
+                "name": "record",
+                "description": "Records fixture arguments"
+              }
+            }
+          ]
+        }
+      ],
+      "anthropic_replay": [
+        {"type": "text", "text": "ABCD \n"},
+        {"type": "tool_use", "id": "call_interleaved", "name": "record", "input": {"a": "BCDEF", "n": 2}}
+      ]
+    }
+  }
+}

@@ -285,7 +285,7 @@ impl Drop for Peer {
 
 async fn observe_pi_lifecycle(round: &Round, snapshot: OsString, input: &Path) -> Value {
     let observer = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-        "../../scripts/pi-sdk-conformance/differential/tools/observe_radius_catalog_lifecycle.mjs",
+        "../../scripts/pi-sdk-conformance/differential/tools/auth/observe_radius_catalog_lifecycle.mjs",
     );
     let mut command = tokio::process::Command::new("node");
     command

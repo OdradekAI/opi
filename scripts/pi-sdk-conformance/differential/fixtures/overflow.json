@@ -11,6 +11,7 @@
     ["anthropic-long", "anthropic", "prompt is too long: 213462 tokens > 200000 maximum", true, 1],
     ["zai-cn-long", "zai", "Prompt exceeds max length", true, 2],
     ["anthropic-bytes", "anthropic", "invalid request: {\"type\":\"request_too_large\"}", true, 3],
+    ["opencode-decoded-body", "opencode-go", "decoded body exceeds 50331648 bytes", false],
     ["bedrock-long", "amazon-bedrock", "Validation error: Input is too long for requested model.", true, 4],
     ["openai-window", "openai", "Your input exceeds the context window of this model", true, 5],
     ["litellm-maximum", "custom", "Requested token count exceeds the model's maximum context length of 131,072 tokens", true, 6],

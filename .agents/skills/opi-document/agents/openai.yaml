@@ -1,6 +1,6 @@
 interface:
   display_name: "Opi Document"
-  short_description: "Audit implementation-backed English and Chinese docs"
-  default_prompt: "Use $opi-document to audit every maintained current-product README against implementation evidence and synchronize English/Chinese mirrors, unless I specify targeted or version-bump scope."
+  short_description: "Maintain Opi docs by audience and publication surface"
+  default_prompt: "Use $opi-document to maintain the requested Opi documentation surface from implementation evidence, defaulting to a targeted scope and synchronizing maintained language mirrors."
 policy:
   allow_implicit_invocation: false

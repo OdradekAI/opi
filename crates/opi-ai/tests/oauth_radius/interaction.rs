@@ -12,7 +12,7 @@ async fn observe_pi(snapshot: OsString, peer: String, args: &[&str]) -> Value {
     let args = args.iter().map(ToString::to_string).collect::<Vec<_>>();
     tokio::task::spawn_blocking(move || {
         let observer = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../scripts/pi-sdk-conformance/differential/tools/observe_radius_interaction.mjs",
+            "../../scripts/pi-sdk-conformance/differential/tools/auth/observe_radius_interaction.mjs",
         );
         let mut cmd = std::process::Command::new("node");
         cmd.arg(observer)

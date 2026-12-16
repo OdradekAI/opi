@@ -265,7 +265,7 @@ async fn mount_peer(
 async fn observe_pi(snapshot: OsString, gateway: String, path: PathBuf, case: Case) -> Value {
     tokio::task::spawn_blocking(move || {
         let observer = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../scripts/pi-sdk-conformance/differential/tools/observe_radius_catalog_auth.mjs",
+            "../../scripts/pi-sdk-conformance/differential/tools/auth/observe_radius_catalog_auth.mjs",
         );
         let mut command = std::process::Command::new("node");
         command

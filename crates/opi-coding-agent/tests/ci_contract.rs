@@ -41,7 +41,7 @@ fn documentation_gate_runs_its_own_regression_suite() {
     let ci = workflow(include_str!("../../../.github/workflows/ci.yml"));
     let run = commands(job(&ci, "scope"));
     assert!(run.contains("python3 scripts/opi-doc-check.py"));
-    assert!(run.contains("python3 scripts/test_opi_doc_check.py"));
+    assert!(run.contains("python3 scripts/tests/test_opi_doc_check.py"));
 }
 
 #[test]

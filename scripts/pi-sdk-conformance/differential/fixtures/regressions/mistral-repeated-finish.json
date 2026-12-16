@@ -1,0 +1,83 @@
+{
+  "origin": {
+    "file": "phase7-mistral-repeated-finish-differential.json",
+    "sha256": "b4cecf6eecebd6f7fda3c9d755120ea0840a53f228f04008c7eb0b0795ba9683",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "pi": {
+    "case": "mistral-repeated-finish",
+    "cases": [
+      {
+        "route": "simple",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "error": "Provider stopped with: error (server error)",
+        "usage": {"input": 10, "output": 9, "total": 19},
+        "done_count": 1,
+        "event_types": ["start", "text_start", "text_delta", "text_end", "done"],
+        "provider_events": [
+          {"finish": null, "output": null},
+          {"finish": null, "output": null},
+          {"finish": "error", "output": 5},
+          {"finish": null, "output": 7},
+          {"finish": "stop", "output": 9}
+        ],
+        "requests": 1
+      },
+      {
+        "route": "direct",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "error": "Provider stopped with: error (server error)",
+        "usage": {"input": 10, "output": 9, "total": 19},
+        "done_count": 1,
+        "event_types": ["start", "text_start", "text_delta", "text_end", "done"],
+        "provider_events": [
+          {"finish": null, "output": null},
+          {"finish": null, "output": null},
+          {"finish": "error", "output": 5},
+          {"finish": null, "output": 7},
+          {"finish": "stop", "output": 9}
+        ],
+        "requests": 1
+      }
+    ]
+  },
+  "rust": {
+    "case": "mistral-repeated-finish",
+    "cases": [
+      {
+        "route": "simple",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "usage": {"input": 10, "output": 9, "total": 19},
+        "done_count": 1,
+        "event_types": ["text_start", "text_delta", "text_end", "done"],
+        "provider_events": [
+          {"finish": null, "output": null},
+          {"finish": null, "output": null},
+          {"finish": "error", "output": 5},
+          {"finish": null, "output": 7},
+          {"finish": "stop", "output": 9}
+        ],
+        "requests": 1
+      },
+      {
+        "route": "direct",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "usage": {"input": 10, "output": 9, "total": 19},
+        "done_count": 1,
+        "event_types": ["text_start", "text_delta", "text_end", "done"],
+        "provider_events": [
+          {"finish": null, "output": null},
+          {"finish": null, "output": null},
+          {"finish": "error", "output": 5},
+          {"finish": null, "output": 7},
+          {"finish": "stop", "output": 9}
+        ],
+        "requests": 1
+      }
+    ]
+  }
+}

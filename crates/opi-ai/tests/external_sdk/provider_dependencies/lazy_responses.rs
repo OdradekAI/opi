@@ -191,8 +191,9 @@ async fn rust_rows(peer: &MockServer) -> Vec<Value> {
 }
 
 fn pi_rows(snapshot: &Path, peer: &str) -> Value {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts/pi-sdk-conformance/differential/tools/observe_lazy_responses.mjs");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../scripts/pi-sdk-conformance/differential/tools/hosts/observe_lazy_responses.mjs",
+    );
     let mut command = std::process::Command::new("node");
     command.arg(script).arg(snapshot).arg(peer);
     command.env_clear();

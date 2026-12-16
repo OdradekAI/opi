@@ -167,7 +167,7 @@ class Fixture:
         if product == "opi":
             opi = root / "cache/agents/opi/opi"
             opi.parent.mkdir(parents=True)
-            opi.write_text("synthetic latest client")
+            opi.write_text(getattr(self, "candidate_bytes", "synthetic latest client"))
         else:
             opi = None
         identity = {"source":pin(source),"source_manifest_sha256":"source", "companion":pin(frozen), "opi":pin(opi) if opi else None}

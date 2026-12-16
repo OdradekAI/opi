@@ -1,0 +1,55 @@
+{
+  "origin": {
+    "file": "phase7-anthropic-repeated-message-stop-differential.json",
+    "sha256": "3656d6d8497673092f0f5193e0a99a24596c3ed79379238a699184f892e817fb",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "pi": {
+    "case": "anthropic-repeated-message-stop",
+    "cases": [
+      {
+        "route": "simple",
+        "stop": "stop",
+        "raw_stop": "end_turn",
+        "usage": {"input": 10, "output": 7},
+        "done_count": 1,
+        "event_types": ["start", "done"],
+        "provider_events": ["message_start", "message_delta", "message_stop", "message_delta", "message_stop"],
+        "requests": 1
+      },
+      {
+        "route": "direct",
+        "stop": "stop",
+        "raw_stop": "end_turn",
+        "usage": {"input": 10, "output": 7},
+        "done_count": 1,
+        "event_types": ["start", "done"],
+        "provider_events": ["message_start", "message_delta", "message_stop", "message_delta", "message_stop"],
+        "requests": 1
+      }
+    ]
+  },
+  "rust": {
+    "case": "anthropic-repeated-message-stop",
+    "cases": [
+      {
+        "route": "simple",
+        "stop": "stop",
+        "raw_stop": "end_turn",
+        "usage": {"input": 10, "output": 7},
+        "done_count": 1,
+        "event_types": ["start", "done"],
+        "requests": 1
+      },
+      {
+        "route": "direct",
+        "stop": "stop",
+        "raw_stop": "end_turn",
+        "usage": {"input": 10, "output": 7},
+        "done_count": 1,
+        "event_types": ["start", "done"],
+        "requests": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,2419 @@
+{
+  "origin": {
+    "file": "phase5-chat-finish-timing.json",
+    "sha256": "ecd8280149f346a1f1006dba7d3bc5010faf433eaefa7ca79b4368b19e3b6799",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "checkpoints": {
+    "trailer": {
+      "after_finish": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          }
+        ],
+        "result": null,
+        "eof": false,
+        "peer_closed": false
+      },
+      "after_usage": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          }
+        ],
+        "result": {
+          "content": [
+            {"type": "text", "text": "ready"},
+            {
+              "type": "toolCall",
+              "id": "call_finish",
+              "name": "record",
+              "arguments": {"a": "ok", "n": 2},
+              "raw": "{\"a\":\"ok\",\"n\":2}"
+            }
+          ],
+          "stop": "tool_use",
+          "raw_stop": "tool_calls",
+          "response_id": "chat-finish",
+          "input_tokens": 7,
+          "output_tokens": 3
+        },
+        "eof": true,
+        "peer_closed": true
+      }
+    },
+    "inline_usage": {
+      "after_finish": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          }
+        ],
+        "result": {
+          "content": [
+            {"type": "text", "text": "ready"},
+            {
+              "type": "toolCall",
+              "id": "call_finish",
+              "name": "record",
+              "arguments": {"a": "ok", "n": 2},
+              "raw": "{\"a\":\"ok\",\"n\":2}"
+            }
+          ],
+          "stop": "tool_use",
+          "raw_stop": "tool_calls",
+          "response_id": "chat-finish",
+          "input_tokens": 7,
+          "output_tokens": 3
+        },
+        "eof": true,
+        "peer_closed": true
+      },
+      "after_usage": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          }
+        ],
+        "result": {
+          "content": [
+            {"type": "text", "text": "ready"},
+            {
+              "type": "toolCall",
+              "id": "call_finish",
+              "name": "record",
+              "arguments": {"a": "ok", "n": 2},
+              "raw": "{\"a\":\"ok\",\"n\":2}"
+            }
+          ],
+          "stop": "tool_use",
+          "raw_stop": "tool_calls",
+          "response_id": "chat-finish",
+          "input_tokens": 7,
+          "output_tokens": 3
+        },
+        "eof": true,
+        "peer_closed": true
+      }
+    },
+    "no_usage": {
+      "after_finish": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          }
+        ],
+        "result": null,
+        "eof": false,
+        "peer_closed": false
+      },
+      "after_usage": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          }
+        ],
+        "result": null,
+        "eof": false,
+        "peer_closed": false
+      }
+    },
+    "eof_without_done": {
+      "after_finish": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          }
+        ],
+        "result": null,
+        "eof": false,
+        "peer_closed": false
+      },
+      "after_usage": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          }
+        ],
+        "result": {
+          "content": [
+            {"type": "text", "text": "ready"},
+            {
+              "type": "toolCall",
+              "id": "call_finish",
+              "name": "record",
+              "arguments": {"a": "ok", "n": 2},
+              "raw": "{\"a\":\"ok\",\"n\":2}"
+            }
+          ],
+          "stop": "tool_use",
+          "raw_stop": "tool_calls",
+          "response_id": "chat-finish",
+          "input_tokens": 7,
+          "output_tokens": 3
+        },
+        "eof": true,
+        "peer_closed": true
+      }
+    },
+    "error_before_usage": {
+      "after_finish": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          }
+        ],
+        "result": null,
+        "eof": false,
+        "peer_closed": false
+      },
+      "after_usage": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          }
+        ],
+        "result": null,
+        "eof": false,
+        "peer_closed": false
+      }
+    },
+    "error_after_usage": {
+      "after_finish": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          }
+        ],
+        "result": null,
+        "eof": false,
+        "peer_closed": false
+      },
+      "after_usage": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          }
+        ],
+        "result": {
+          "content": [
+            {"type": "text", "text": "ready"},
+            {
+              "type": "toolCall",
+              "id": "call_finish",
+              "name": "record",
+              "arguments": {"a": "ok", "n": 2},
+              "raw": "{\"a\":\"ok\",\"n\":2}"
+            }
+          ],
+          "stop": "tool_use",
+          "raw_stop": "tool_calls",
+          "response_id": "chat-finish",
+          "input_tokens": 7,
+          "output_tokens": 3
+        },
+        "eof": true,
+        "peer_closed": true
+      }
+    },
+    "cancel_before_usage": {
+      "after_finish": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          }
+        ],
+        "result": null,
+        "eof": false,
+        "peer_closed": false
+      },
+      "after_usage": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          }
+        ],
+        "result": null,
+        "eof": false,
+        "peer_closed": false
+      }
+    },
+    "cancel_after_usage": {
+      "after_finish": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          }
+        ],
+        "result": null,
+        "eof": false,
+        "peer_closed": false
+      },
+      "after_usage": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": ""}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ready",
+            "content": null,
+            "message": {
+              "content": [{"type": "text", "text": "ready"}],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {}, "raw": ""}
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_delta",
+            "index": 1,
+            "delta": "{\"a\":\"ok\",\"n\":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": null,
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ready",
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "toolcall_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "pending",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"type": "text", "text": "ready"},
+                {
+                  "type": "toolCall",
+                  "id": "call_finish",
+                  "name": "record",
+                  "arguments": {"a": "ok", "n": 2},
+                  "raw": "{\"a\":\"ok\",\"n\":2}"
+                }
+              ],
+              "stop": "tool_use",
+              "raw_stop": "tool_calls",
+              "response_id": "chat-finish",
+              "input_tokens": 7,
+              "output_tokens": 3
+            }
+          }
+        ],
+        "result": {
+          "content": [
+            {"type": "text", "text": "ready"},
+            {
+              "type": "toolCall",
+              "id": "call_finish",
+              "name": "record",
+              "arguments": {"a": "ok", "n": 2},
+              "raw": "{\"a\":\"ok\",\"n\":2}"
+            }
+          ],
+          "stop": "tool_use",
+          "raw_stop": "tool_calls",
+          "response_id": "chat-finish",
+          "input_tokens": 7,
+          "output_tokens": 3
+        },
+        "eof": true,
+        "peer_closed": true
+      }
+    }
+  }
+}

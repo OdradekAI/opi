@@ -28,7 +28,6 @@ CURRENT_CONTEXT_DOCS = (
     "docs/engineering/README.md",
     "docs/iterations/README.md",
     "docs/adr/README.md",
-    ".agents/skills/_shared/references/legacy-phase-workflows.md",
 )
 CONTEXT_ROOTS = ("docs/agents", "docs/engineering", "docs/iterations", "docs/adr")
 OPI_AI_SOURCE_PROVENANCE = re.compile(
@@ -254,6 +253,9 @@ def check_skill_contracts() -> list[str]:
 
 
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+SCRIPT_PATH_RE = re.compile(
+    r"""(?:^|[\s`'"])(scripts/(?:[\w-]+/)*[\w.-]+\.(?:py|mjs|rs|sh|ps1|c))(?![\w./-])"""
+)
 
 
 def check_context_docs() -> None:
@@ -273,8 +275,9 @@ def check_context_docs() -> None:
             ERRORS.append(f"{rel}: duplicate domain entry; use docs/GLOSSARY.md")
 
 
-def check_local_links(rel: str) -> None:
-    text = read(rel)
+def check_local_links(rel: str, text: str | None = None) -> None:
+    if text is None:
+        text = read(rel)
     base = (ROOT / rel).parent
     for raw in LINK_RE.findall(text):
         raw = raw.strip()
@@ -297,6 +300,22 @@ def check_local_links(rel: str) -> None:
             pass
         if not (base / target).resolve().exists():
             ERRORS.append(f"{rel}: broken local link: {target}")
+
+
+def check_script_guides() -> None:
+    """Resolve links relative to each guide and command paths from the workspace root."""
+    guides = [
+        *(ROOT / "scripts").rglob("README*.md"),
+        *(ROOT / "crates/opi-ai/tests").glob("README*.md"),
+    ]
+    for path in sorted(guides):
+        rel = path.relative_to(ROOT).as_posix()
+        text = read(rel)
+        check_local_links(rel, text)
+        for number, line in enumerate(text.splitlines(), start=1):
+            for script in SCRIPT_PATH_RE.findall(line):
+                if not (ROOT / script).is_file():
+                    ERRORS.append(f"{rel}:{number}: missing script: {script}")
 
 
 def check_opi_ai_current_guidance() -> None:
@@ -347,6 +366,7 @@ def main() -> int:
     skill_docs = check_skill_contracts()
     check_root_guidance_lockstep()
     check_context_docs()
+    check_script_guides()
     check_opi_ai_current_guidance()
     check_current_contracts(docs)
     for rel in [*docs, *skill_docs, "AGENTS.md", "CLAUDE.md"]:

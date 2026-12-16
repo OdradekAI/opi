@@ -206,7 +206,7 @@ class StorageFlowTests(unittest.TestCase):
             store.event(store.list()[0]["id"], "retire", reason="operator-selected")
             candidate = prepare(fixture.config, "tb21", "candidate", repo=fixture.repo)
         binding = json.loads((candidate / "inputs/comparison-input.json").read_text())
-        self.assertEqual(binding["status"], "baseline_missing")
+        self.assertEqual(binding["status"], "standalone")
         self.assertIsNone(binding["baseline"])
         self.assertFalse((candidate / "runs").exists())
 

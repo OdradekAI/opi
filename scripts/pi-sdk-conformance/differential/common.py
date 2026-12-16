@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import os
@@ -13,6 +14,39 @@ DIFFERENTIAL_PATH = Path("scripts/pi-sdk-conformance/differential")
 FIXTURE_DIR = Path(__file__).resolve().with_name("fixtures")
 
 
+def require(actual, expected, label):
+    if type(actual) is not type(expected) or actual != expected:
+        raise ValueError(f"{label}: expected {expected!r}, got {actual!r}")
+
+
+def write_json(path: Path, data) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=True, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def check_exports(observed, entries, entry_map=None):
+    """Check the exercised modules and optionally an independent release inventory."""
+    if (set(observed) != set(entries)
+            or any(not isinstance(names, list) or not names or any(not isinstance(n, str) or not n for n in names)
+                   for names in observed.values())):
+        raise ValueError("missing or unexpected observed entry points")
+    if entry_map is None:
+        return {"scope": "exercised entries only"}
+    expected = {}
+    with entry_map.open(encoding="utf-8-sig", newline="") as lines:
+        reader = csv.DictReader(lines, delimiter="\t")
+        if not {"package", "export", "observed_npm_runtime_symbols"} <= set(reader.fieldnames or []):
+            raise ValueError("invalid release inventory columns")
+        for row in reader:
+            name = (row["export"] or "").removeprefix("./")
+            if row["package"] == "@earendil-works/pi-ai" and name in entries:
+                if name in expected:
+                    raise ValueError(f"duplicate export entry: {name}")
+                expected[name] = sorted((row["observed_npm_runtime_symbols"] or "").split(", "))
+    if expected != observed:
+        raise ValueError("named exports differ from supplied release inventory")
+    return {"scope": "exact symbols for exercised entries", "sha256": file_hash(entry_map)}
+
+
 def file_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -21,6 +55,18 @@ def runtime_environment() -> dict[str, str]:
     # Controlled drivers never inherit provider credentials or proxy settings.
     names = ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR")
     return {**{name: os.environ[name] for name in names if name in os.environ}, "TZ": "UTC"}
+
+
+def run_trace(command: list[str], cwd: Path, timeout: int = 60) -> dict:
+    """Capture a single JSON object alongside test-harness output."""
+    result = subprocess.run(command, cwd=cwd, env=runtime_environment(), capture_output=True,
+                            check=True, timeout=timeout)
+    stdout = result.stdout.decode("utf-8")
+    rows = [line for line in stdout.splitlines() if line.startswith("{")]
+    if len(rows) != 1:
+        raise ValueError(f"expected one JSON trace row, got {len(rows)}")
+    return {"command": command, "exit_code": result.returncode, "stdout": stdout,
+            "stderr": result.stderr.decode("utf-8"), "trace": json.loads(rows[0])}
 
 
 def run_json(command: list[str], repo: Path, timeout: int = 30, extra_env: dict[str, str] | None = None) -> dict:

@@ -22,7 +22,7 @@ def classify(paths: list[str]) -> dict[str, bool]:
     """
     product = []
     for path in paths:
-        if path.startswith(("crates/opi-eval/", ".agents/skills/opi-eval/")):
+        if path.startswith(("crates/opi-eval/", ".agents/skills/opi-align/")):
             continue
         if path.endswith(".md") or path in {"LICENSE", ".gitignore"}:
             continue

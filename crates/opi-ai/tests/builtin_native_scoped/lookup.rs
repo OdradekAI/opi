@@ -408,8 +408,9 @@ fn expected(case: &Case, pi: bool) -> Value {
 
 fn pi_output(snapshot: &Path, inputs: &Path, peer: &str) -> Value {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let script = crate_dir
-        .join("../../scripts/pi-sdk-conformance/differential/tools/observe_cloud_lookup.mjs");
+    let script = crate_dir.join(
+        "../../scripts/pi-sdk-conformance/differential/tools/catalog/observe_cloud_lookup.mjs",
+    );
     let fixture = crate_dir.join("tests/data/pi-1.6.1-cloud-lookup.json");
     let mut command = Command::new("node");
     command

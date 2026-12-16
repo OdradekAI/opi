@@ -138,8 +138,9 @@ async fn pi_observations(root: &Path, origin: &str, api: &str, sample: &str) -> 
     let release = std::env::var_os("OPI_PI_PROVIDER_SNAPSHOT")?;
     let source = std::env::var_os("OPI_PI_CONFIGURED_AUTH_SOURCE")
         .expect("pinned Pi product source with installed deps");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts/pi-sdk-conformance/differential/tools/observe_configured_auth.mjs");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../scripts/pi-sdk-conformance/differential/tools/auth/observe_configured_auth.mjs",
+    );
     let mut command = tokio::process::Command::new("node");
     command
         .args([

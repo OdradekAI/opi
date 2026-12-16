@@ -245,6 +245,9 @@ name = "provider_trait"
 name = "schema_engine"
 
 [[test]]
+name = "schema_fast"
+
+[[test]]
 name = "schema_public"
 
 [[test]]

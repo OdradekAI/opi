@@ -234,6 +234,16 @@
 
 ### Changed
 
+- Use `opi-align` to review or align Opi by Pi version, crate or behavior.
+  The streaming argument and tool schema replays accept `--list-cases` to
+  show SDK and Agent entry points without a build. The independent `opi-eval`
+  operator keeps each benchmark run separate. Use `compare` offline with
+  an earlier Opi or Pi snapshot and `export --id` to write bilingual
+  summaries to `docs/eval/`.
+- Retired the `opi-implement` Phase workflow. Current work uses task-scoped
+  context, requested Wayfinder decision mapping, and ADRs for accepted
+  architectural choices. Workspace smoke verification remains under repository
+  `scripts/`.
 - `opi-agent`: parallel tool batches now deliver completed futures directly
   from the owner loop while retaining progress acknowledgements, reducing
   cancellation scheduling overhead without changing event or result ordering.

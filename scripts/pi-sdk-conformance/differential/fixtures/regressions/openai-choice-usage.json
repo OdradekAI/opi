@@ -1,0 +1,23 @@
+{
+  "origin": {
+    "file": "phase7-openai-choice-differential.json",
+    "sha256": "494a65d334919276a8b6c79b49c0f6210eacf203fba0fac56b598caf19c82d89",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "pi": {
+    "case": "choice-usage",
+    "stop": "stop",
+    "raw_stop": "stop",
+    "usage": {"input": 25, "output": 20, "cache_read": 75, "cache_write": 0, "total": 120},
+    "cost": 0,
+    "requests": 1
+  },
+  "rust": {
+    "case": "choice-usage",
+    "stop": "stop",
+    "raw_stop": "stop",
+    "usage": {"input": 25, "output": 20, "cache_read": 75, "cache_write": 0, "total": 120},
+    "cost": 0.0,
+    "requests": 1
+  }
+}

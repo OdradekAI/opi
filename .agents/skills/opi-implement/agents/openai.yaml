@@ -1,6 +1,0 @@
-interface:
-  display_name: "Opi Implement"
-  short_description: "Maintain an explicitly selected legacy Phase ledger"
-  default_prompt: "Use $opi-implement only for an explicitly selected legacy Phase ledger; read the legacy entry boundary before planning or executing. New features use task-scoped context instead."
-policy:
-  allow_implicit_invocation: false

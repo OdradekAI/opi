@@ -19,6 +19,13 @@ class SelectionTests(unittest.TestCase):
     def plan(self, *paths, targets=()):
         return selector.make_plan(self.rows, ["crates/opi-ai/" + p for p in paths], targets)
 
+    def test_provider_archive_selection_keeps_each_cargo_target(self):
+        from packages.run_provider_contract_package import SCOPES
+
+        plan = self.plan(targets=tuple(SCOPES))
+        bindings = {entry for entry in plan["runners"] if entry.startswith(selector.PROVIDER_CONTRACT)}
+        self.assertEqual(bindings, {f"{selector.PROVIDER_CONTRACT} --case {case}" for case in SCOPES})
+
     def test_each_classifier_includes_its_wire_and_shared_dispatch(self):
         for module, count in (
             ("openai_decisions", 5),
@@ -94,13 +101,15 @@ class SelectionTests(unittest.TestCase):
     def test_external_sdk_topics_keep_their_filters_and_archive_owner(self):
         command = [*selector.CARGO_TEST, "--no-default-features", "--features", "builtins",
                    "--test", "external_sdk"]
-        runners = [
-            "archive@scripts/pi-sdk-conformance/run_readme_examples.py",
-            "differential@scripts/pi-sdk-conformance/differential/replay_lazy_bedrock_oauth.py",
-            "differential@scripts/pi-sdk-conformance/differential/replay_lazy_hosts.py",
-            "differential@scripts/pi-sdk-conformance/differential/replay_lazy_responses.py",
-            "differential@scripts/pi-sdk-conformance/differential/replay_provider_wire.py",
-        ]
+        bindings = next(row["runners"] for row in self.rows if row["target"] == "external_sdk")
+        runners = sorted(bindings.split())
+        self.assertTrue({
+            "archive@scripts/pi-sdk-conformance/packages/run_readme_examples.py",
+            "differential@scripts/pi-sdk-conformance/differential/hosts/replay_lazy_bedrock_oauth.py",
+            "differential@scripts/pi-sdk-conformance/differential/hosts/replay_lazy_hosts.py",
+            "differential@scripts/pi-sdk-conformance/differential/hosts/replay_lazy_responses.py",
+            "differential@scripts/pi-sdk-conformance/differential/providers/replay_provider_wire.py",
+        }.issubset(runners))
         for source, query in (
             ("tests/external_sdk/chat_matrix.rs", "chat_matrix::"),
             ("tests/external_sdk/classifier_and_images.rs", "classifier_and_images::"),
@@ -198,7 +207,7 @@ class SelectionTests(unittest.TestCase):
                 index = command["args"].index("--test")
                 self.assertEqual(command["args"][index + 2:], tail)
                 self.assertIn(
-                    "archive@scripts/pi-sdk-conformance/run_catalog_bundled_package.py",
+                    "archive@scripts/pi-sdk-conformance/packages/run_catalog_bundled_package.py",
                     plan["runners"],
                 )
 
@@ -307,7 +316,7 @@ class SelectionTests(unittest.TestCase):
     def test_chat_capture_replay_selects_each_stage_and_nested_projection_topic(self):
         command = [*selector.CARGO_TEST, "--no-default-features", "--features", "builtins",
                    "--test", "chat_capture_replay"]
-        runner = "archive@scripts/pi-sdk-conformance/run_readme_examples.py"
+        runner = "archive@scripts/pi-sdk-conformance/packages/run_readme_examples.py"
         for source, query in (
             ("/producer_capture.rs", "producer_capture::"),
             ("/persistence_restore.rs", "persistence_restore::"),
@@ -327,7 +336,7 @@ class SelectionTests(unittest.TestCase):
     def test_replay_contract_topics_select_independently_with_readme_archive(self):
         command = [*selector.CARGO_TEST, "--no-default-features", "--features", "builtins",
                    "--test", "replay_contract"]
-        runner = "archive@scripts/pi-sdk-conformance/run_readme_examples.py"
+        runner = "archive@scripts/pi-sdk-conformance/packages/run_readme_examples.py"
         for suffix, query in (
             ("/association.rs", "association::"),
             ("/execution_effects.rs", "execution_effects::"),
@@ -350,7 +359,7 @@ class SelectionTests(unittest.TestCase):
         target = "model_wire_metadata"
         command = [*selector.CARGO_TEST, "--no-default-features", "--features", "builtins",
                    "--test", target]
-        runner = "archive@scripts/pi-sdk-conformance/run_catalog_bundled_package.py"
+        runner = "archive@scripts/pi-sdk-conformance/packages/run_catalog_bundled_package.py"
         for suffix, query in (
             ("/model_contract.rs", "model_contract::"),
             ("/thinking_admission.rs", "thinking_admission::"),
@@ -403,7 +412,7 @@ class SelectionTests(unittest.TestCase):
     def test_provider_lifecycle_topics_select_independently_with_readme_archive(self):
         command = [*selector.CARGO_TEST, "--no-default-features", "--features", "builtins",
                    "--test", "provider_lifecycle"]
-        runner = "archive@scripts/pi-sdk-conformance/run_readme_examples.py"
+        runner = "archive@scripts/pi-sdk-conformance/packages/run_readme_examples.py"
         for suffix, query in (
             ("/request_and_errors.rs", "request_and_errors::"),
             ("/sse_decoding.rs", "sse_decoding::"),
@@ -420,7 +429,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_deferred_contract_topics_select_independently_with_minimal_archive(self):
         command = [*selector.CARGO_TEST, "--no-default-features", "--test", "deferred_contract"]
-        runner = "archive@scripts/pi-sdk-conformance/run_minimal_package.py"
+        runner = "archive@scripts/pi-sdk-conformance/packages/run_minimal_package.py"
         for suffix, query in (
             ("/handle_validation.rs", "handle_validation::"),
             ("/submission_and_fetch.rs", "submission_and_fetch::"),
@@ -453,7 +462,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_schema_engine_topics_select_independently_with_schema_archive(self):
         command = [*selector.CARGO_TEST, "--no-default-features", "--test", "schema_engine"]
-        runner = "archive@scripts/pi-sdk-conformance/run_early_package_proof.py"
+        runner = "archive@scripts/pi-sdk-conformance/packages/run_early_package_proof.py"
         for topic in ("corpus", "value_keywords", "container_keywords", "applicators",
                       "reference_resolution", "admission", "stack_safety", "fixtures", None):
             with self.subTest(topic=topic):
@@ -496,14 +505,14 @@ class SelectionTests(unittest.TestCase):
                 ])
                 if "external_sdk" in expected:
                     self.assertIn(
-                        "differential@scripts/pi-sdk-conformance/differential/replay_provider_wire.py",
+                        "differential@scripts/pi-sdk-conformance/differential/providers/replay_provider_wire.py",
                         plan["runners"],
                     )
 
     def test_custom_registration_topics_select_independently_with_minimal_archive(self):
         target = "custom_provider_registration"
         command = [*selector.CARGO_TEST, "--no-default-features", "--test", target]
-        runner = "archive@scripts/pi-sdk-conformance/run_minimal_package.py"
+        runner = "archive@scripts/pi-sdk-conformance/packages/run_minimal_package.py"
         for suffix, query in (
             ("/registry_providers.rs", "registry_providers::"),
             ("/registry_models.rs", "registry_models::"),
@@ -541,24 +550,24 @@ class SelectionTests(unittest.TestCase):
                         [],
                     )
                 if helper == "pending_auth":
-                    self.assertIn("archive@scripts/pi-sdk-conformance/run_minimal_package.py",
+                    self.assertIn("archive@scripts/pi-sdk-conformance/packages/run_minimal_package.py",
                                   plan["runners"])
                 if helper == "tls_fixtures":
                     self.assertIn(
-                        "differential@scripts/pi-sdk-conformance/differential/replay_provider_wire.py",
+                        "differential@scripts/pi-sdk-conformance/differential/providers/replay_provider_wire.py",
                         plan["runners"],
                     )
                     self.assertEqual(
                         [name for name in plan["runners"] if "package_slice.py" in name],
                         [
-                            "archive@scripts/pi-sdk-conformance/package_slice.py --family crypto",
-                            "archive@scripts/pi-sdk-conformance/package_slice.py --family http",
-                            "archive@scripts/pi-sdk-conformance/package_slice.py --family ws",
+                            "archive@scripts/pi-sdk-conformance/packages/package_slice.py --family crypto",
+                            "archive@scripts/pi-sdk-conformance/packages/package_slice.py --family http",
+                            "archive@scripts/pi-sdk-conformance/packages/package_slice.py --family ws",
                         ],
                     )
                 if helper == "ws_peer":
                     self.assertEqual([name for name in plan["runners"] if "package_slice.py" in name],
-                                     ["archive@scripts/pi-sdk-conformance/package_slice.py --family ws"])
+                                     ["archive@scripts/pi-sdk-conformance/packages/package_slice.py --family ws"])
                     command = next(r["args"] for r in plan["tests"] if r["target"] == "lib")
                     self.assertIn("websocket-compression", command)
                     self.assertIn("ws::tests::upgrade::", command)
@@ -668,13 +677,13 @@ class SelectionTests(unittest.TestCase):
                 self.assertIn("provider_dependencies::bedrock_hosts::cloudflare_node_compat_lazy_registration",
                               rows["external_sdk"])
                 self.assertIn("oauth_radius", rows)
-                self.assertIn("differential@scripts/pi-sdk-conformance/differential/replay_radius_callback.py",
+                self.assertIn("differential@scripts/pi-sdk-conformance/differential/auth/replay_radius_callback.py",
                               plan["runners"])
-                self.assertIn("differential@scripts/pi-sdk-conformance/differential/replay_radius_interaction.py",
+                self.assertIn("differential@scripts/pi-sdk-conformance/differential/auth/replay_radius_interaction.py",
                               plan["runners"])
 
     def test_radius_oauth_window_selects_store_owners_and_interaction_replay(self):
-        runner = "differential@scripts/pi-sdk-conformance/differential/replay_radius_interaction.py"
+        runner = "differential@scripts/pi-sdk-conformance/differential/auth/replay_radius_interaction.py"
         for path in ("src/auth/oauth_contract.rs", "src/auth/store_oauth.rs"):
             with self.subTest(path=path):
                 plan = self.plan(path)
@@ -689,7 +698,7 @@ class SelectionTests(unittest.TestCase):
         self.assertIn(runner, plan["runners"])
 
     def test_radius_catalog_refresh_selects_and_filters_the_paired_consumer(self):
-        runner = "differential@scripts/pi-sdk-conformance/differential/replay_radius_catalog_auth.py"
+        runner = "differential@scripts/pi-sdk-conformance/differential/auth/replay_radius_catalog_auth.py"
         for path in ("src/auth/store_oauth.rs", "src/models/catalog_owner.rs",
                      "tests/radius_builtin_catalog/catalog_auth.rs"):
             with self.subTest(path=path):
@@ -711,7 +720,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(row["target"], "radius_builtin_catalog")
         self.assertEqual(row["args"][-2:], ["--", "catalog_auth::lifecycle::"])
         self.assertIn(
-            "differential@scripts/pi-sdk-conformance/differential/replay_radius_catalog_lifecycle.py",
+            "differential@scripts/pi-sdk-conformance/differential/auth/replay_radius_catalog_lifecycle.py",
             plan["runners"],
         )
 

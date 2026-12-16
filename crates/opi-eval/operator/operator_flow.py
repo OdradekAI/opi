@@ -19,7 +19,7 @@ import uuid
 from operator_config import BENCHMARKS, PRIVATE_ENV, MAX_LOGICAL_TRIALS, dumps_toml, experiment, load, resolve, retention_policy
 from operator_catalog import Store, safe_path
 from operator_evidence import (choose_baseline, compare_snapshots, logical_slots,
-                               read_json, retry_trials, semantic_identity, unverified_slots)
+                               read_json, retry_trials, semantic_identity, subject_identity, unverified_slots)
 from operator_process import (BatchDeadline, Commands, OperatorError, check_pin, clean_environment,
                               digest, pin, sha, utc_now, write_bytes, write_json)
 
@@ -380,8 +380,9 @@ def verify_snapshot(snapshot, commands, destination):
         actual_reports.append(verified)
     semantic = semantic_identity(profile, snapshot["bench"], material, plan)
     slots = unverified_slots(logical_slots(plan, actual_reports), snapshot["attempts"])
-    document = tomllib.loads(plan["experiment"]["source"])
-    subjects = document["subjects"]
+    if snapshot["id"] != original["experiment_id"]:
+        raise OperatorError("snapshot identity differs from frozen experiment")
+    subjects = original["subjects"]
     if len(subjects) != 1 or subjects[0]["product"] != snapshot["product"] or subjects[0]["version"] != snapshot["version"]:
         raise OperatorError("snapshot subject version/product differs from frozen native experiment")
     check_pin(snapshot["source"])
@@ -401,6 +402,11 @@ def verify_snapshot(snapshot, commands, destination):
         source = read_json(snapshot["source"]["path"])
         if builds["source"] != snapshot["source"] or source["manifest_sha256"] != builds["source_manifest_sha256"] or builds["opi"]["sha256"] != material["agents"]["opi"]["executable"]["sha256"]:
             raise OperatorError("snapshot Opi source/build differs from retained material")
+    # Derive the subject bytes from retained inputs, never from a caller-supplied label.
+    artifact_sha = (read_json(snapshot["source"]["path"])["bundle_sha256"]
+                    if snapshot["product"] == "pi" else builds["opi"]["sha256"])
+    if snapshot.setdefault("artifact_sha256", artifact_sha) != artifact_sha:
+        raise OperatorError("snapshot subject digest differs from verified build")
     if semantic != snapshot["semantic"] or slots != snapshot["slots"] or snapshot["complete"] != (bool(slots) and all(slot["valid"] for slot in slots)):
         raise OperatorError("snapshot derivative differs from verified original identities/results")
     return snapshot
@@ -418,25 +424,6 @@ def _lease_snapshot(store, snapshot, leases, held):
         held.add(identity)
 
 
-def discover(profile, target, commands, root, store, leases, held):
-    if profile["baseline"]["lookup"] == "none":
-        return None
-    # Stable selection based on identities/time, followed by original verification;
-    # unavailable/drifted originals reject that baseline, never fall back to best score.
-    snapshot = choose_baseline(store.snapshots(target.get("bench"), profile["baseline"]["pi_version"],
-                              profile["baseline"].get("max_age_days", 0)), target)
-    if snapshot:
-        _lease_snapshot(store, snapshot, leases, held)
-        try:
-            verify_snapshot(snapshot, commands, root / "checks/baseline")
-        except (OperatorError, OSError, KeyError, ValueError):
-            write_json(root / "checks/baseline-rejected.json", {"schema": "opi-eval-baseline-rejection/1",
-                        "snapshot": snapshot["self"], "reason": "original verification or identity binding failed",
-                        "selection": "latest eligible snapshot; no score-based fallback"})
-            return None
-    return snapshot
-
-
 def prepare(profile_path, bench, action, *, explicit=(), companion=None, repo=REPO, index=INDEX):
     platform_check()
     raw = load(profile_path)
@@ -452,11 +439,10 @@ def prepare(profile_path, bench, action, *, explicit=(), companion=None, repo=RE
         store.import_index(Path(index).resolve())
     record_profile = {**profile, "retention": retention_policy(profile)}
     evaluation = store.create(action, benches, record_profile)
-    with store.lease(evaluation.name), ExitStack() as leases:
-        held = {evaluation.name}
+    with store.lease(evaluation.name):
         try:
             operations = {value: _prepare_family(profile_path, raw, profile, value, action,
-                evaluation / "families" / value, store, leases, held, companion, repo) for value in benches}
+                evaluation / "families" / value, store, companion, repo) for value in benches}
             prepared = {"schema": "opi-eval-prepared-evaluation/1", "id": evaluation.name,
                 "action": action, "record": pin(evaluation / "record.json"),
                 "families": {value: pin(root / "prepared.json") for value, root in operations.items()},
@@ -481,7 +467,6 @@ def prepare(profile_path, bench, action, *, explicit=(), companion=None, repo=RE
             write_json(evaluation / "handoff.json", {"schema": "opi-eval-handoff/1", "status": "preparation_failed",
                 "evaluation": str(evaluation), "gap": "inspect preserved family handoffs and command records"})
             store.refresh(evaluation)
-            leases.close()
             _finish_retention(store, profile, evaluation)
             raise
         finally:
@@ -489,7 +474,7 @@ def prepare(profile_path, bench, action, *, explicit=(), companion=None, repo=RE
     return evaluation if bench == "all" else operations[bench]
 
 
-def _prepare_family(profile_path, raw, profile, bench, action, root, store, leases, held, companion, repo):
+def _prepare_family(profile_path, raw, profile, bench, action, root, store, companion, repo):
     product = "pi" if action == "baseline" else "opi"
     identity = root.parent.parent.name + "-" + bench
     safe_path(root, within=store.evaluations)
@@ -501,7 +486,7 @@ def _prepare_family(profile_path, raw, profile, bench, action, root, store, leas
         lock = stage_cache(profile, root, product, repo)
         pi_pin = next(row for row in lock["subjects"] if row["id"] == "pi")
         pi_version = pi_pin["model_data_archive"]["version"]
-        if profile["baseline"]["pi_version"] != pi_version:
+        if product == "pi" and profile.get("baseline", {}).get("pi_version") != pi_version:
             raise OperatorError("requested pi version is not admitted by the current static lock")
         builds = build(commands, root, product, companion, repo)
         version = pi_version if product == "pi" else load(repo / "Cargo.toml")["workspace"]["package"]["version"]
@@ -529,20 +514,16 @@ def _prepare_family(profile_path, raw, profile, bench, action, root, store, leas
         if len(plan["trials"]) != logical_count:
             raise OperatorError("native trial expansion differs from bounded selected material inventory")
         publish_cache_seed(profile, root, repo)
-        target = {"product": product, "bench": bench, "pi_version": pi_version, "version": version,
-                  "semantic": semantic_identity(profile, bench, read_json(material_path), plan),
-                  "companion": builds["companion"]}
-        baseline = discover(profile, target, commands, root, store, leases, held) if product == "opi" else None
         comparison_input = {"schema": "opi-eval-comparison-input/1", "candidate_plan": pin(plan_path),
-                            "baseline": baseline.get("self") if baseline else None,
-                            "status": "selected" if baseline else ("baseline_rejected" if (root / "checks/baseline-rejected.json").is_file() else "baseline_missing")}
+                            "baseline": None, "status": "standalone"}
         write_json(root / "inputs/comparison-input.json", comparison_input)
         prepared = {"schema": "opi-eval-prepared-operation/1", "id": identity, "action": action, "bench": bench,
                     "product": product, "version": version, "pi_version": pi_version,
                     "profile_path": str(Path(profile_path).resolve()), "effective": pin(root / "inputs/effective.json"),
                     "config": pin(config), "plan": pin(plan_path), "material": pin(material_path),
                     "companion": builds["companion"], "source": subject_source, "build": pin(root / "builds/identity.json"),
-                    "semantic": target["semantic"], "comparison_input": pin(root / "inputs/comparison-input.json"),
+                    "semantic": semantic_identity(profile, bench, read_json(material_path), plan),
+                    "comparison_input": pin(root / "inputs/comparison-input.json"),
                     "trial_count": len(plan["trials"]), "maximum_attempted_count": len(plan["trials"]) * (1 + profile["execution"]["trial_retries"]),
                     "budget_seconds": profile["execution"]["batch_timeout_seconds"], "created_at": utc_now()}
         write_json(root / "prepared.json", prepared)
@@ -677,7 +658,6 @@ def run_prepared(root, action, *, repo=REPO, index=INDEX):
             _write_reports(evaluation, handoff)
             write_json(evaluation / "result-handoff.json", handoff)
             store.refresh(evaluation)
-            _export_results(evaluation, profile, repo, store=store)
         else:
             handoff = {"status": _evaluation_status(results), "families": results}
         returned = handoff if grouped else next(iter(results.values()))
@@ -703,159 +683,25 @@ def _finish_retention(store, profile, evaluation):
     return {"retention": pin(evaluation / "retention-handoff.json"), "retention_status": status}
 
 
-def _refresh(destination, payload):
-    """Replace this operator's own derived export file (same identity, fresh bytes)."""
-    if destination.exists() or destination.is_symlink():
-        destination.unlink()
-    write_bytes(destination, payload)
-
-
-def _windows_view(path):
-    """Render a WSL /mnt/<drive>/… path as its Windows drive view, else None."""
-    parts = Path(path).parts
-    if len(parts) >= 3 and parts[0] == "/" and parts[1] == "mnt" and len(parts[2]) == 1 and parts[2].isalpha():
-        return parts[2].upper() + ":\\" + "\\".join(parts[3:])
-    return None
-
-
-def _evaluation_identity(evaluation, bench):
-    """The controlled-variable identity of one family snapshot: model
-    connection, controls, corpus pin and subject product/version."""
-    snapshot_path = evaluation / "families" / bench / "snapshot.json"
-    if not snapshot_path.is_file():
-        return None
-    snapshot = read_json(snapshot_path)
-    common = (snapshot.get("semantic") or {}).get("common") or {}
-    return {"connection": common.get("connection") or {}, "controls": common.get("controls") or {},
-            "corpus": common.get("corpus") or {}, "product": snapshot.get("product"),
-            "version": snapshot.get("version"), "bench": bench}
-
-
-def _selection_scope(evaluation, bench):
-    effective = evaluation / "families" / bench / "inputs/effective.json"
-    if not effective.is_file():
-        effective = evaluation / "inputs/effective.json"
-    if not effective.is_file():
-        return None
-    try:
-        return ((read_json(effective).get("benchmarks") or {}).get(bench) or {}).get("scope")
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
-def _subset_primary(store, evaluation):
-    """Find the newest full-scope evaluation this subset re-runs under the
-    exact same controlled-variable identity. A precision re-run never
-    re-seals anything; the merge is a derived view over sealed trees."""
-    record = read_json(evaluation / "record.json")
-    for bench in sorted(record.get("families") or {}):
-        if _selection_scope(evaluation, bench) != "subset":
-            continue
-        identity = _evaluation_identity(evaluation, bench)
-        snapshot = read_json(evaluation / "families" / bench / "snapshot.json")
-        subset_tasks = {slot.get("task") for slot in snapshot.get("slots") or []}
-        roots = []
-        for row in store.list():
-            root = Path(row["root"])
-            if root == evaluation or not (root / "record.json").is_file():
-                continue
-            other = read_json(root / "record.json")
-            if other.get("action") != record.get("action") or bench not in (other.get("families") or {}):
-                continue
-            if _selection_scope(root, bench) != "full" or _evaluation_identity(root, bench) != identity:
-                continue
-            other_tasks = {slot.get("task") for slot in (read_json(root / "families" / bench / "snapshot.json").get("slots") or [])}
-            if subset_tasks and subset_tasks <= other_tasks:
-                roots.append(root)
-        if roots:
-            return sorted(roots, key=lambda root: read_json(root / "record.json").get("created_at") or "")[-1], bench
-    return None, None
-
-
-def _matching_supplements(store, primary, bench):
-    """Every subset evaluation that precision re-runs tasks of `primary`
-    under the exact same controlled-variable identity, oldest first."""
-    identity = _evaluation_identity(primary, bench)
-    primary_tasks = {slot.get("task") for slot in (read_json(primary / "families" / bench / "snapshot.json").get("slots") or [])}
-    record = read_json(primary / "record.json")
-    supplements = []
-    for row in store.list():
-        root = Path(row["root"])
-        if root == primary or not (root / "record.json").is_file():
-            continue
-        other = read_json(root / "record.json")
-        if other.get("action") != record.get("action") or bench not in (other.get("families") or {}):
-            continue
-        if _selection_scope(root, bench) != "subset" or _evaluation_identity(root, bench) != identity:
-            continue
-        tasks = {slot.get("task") for slot in (read_json(root / "families" / bench / "snapshot.json").get("slots") or [])}
-        if tasks and tasks <= primary_tasks:
-            supplements.append(root)
-    return sorted(supplements, key=lambda root: read_json(root / "record.json").get("created_at") or "")
-
-
-def _supplement_rows(root, bench):
-    snapshot = read_json(root / "families" / bench / "snapshot.json")
-    rows = {}
-    for slot in snapshot.get("slots") or []:
-        attempt = (slot.get("attempts") or [{}])[-1]
+def _report_family(bench, result, snapshot, comparison):
+    """Render only the inputs bound to this family by its result handoff."""
+    common = snapshot.get("semantic", {}).get("common", {})
+    rows = []
+    passed = graded = 0
+    for slot in snapshot.get("slots", []):
+        attempt = slot.get("selected") or (slot.get("attempts") or [{}])[-1]
         outcome = attempt.get("outcome") or {}
-        rows[slot.get("task")] = {"valid": bool(slot.get("valid")), "reward": slot.get("reward"),
-                                  "kind": outcome.get("class"), "reason": outcome.get("reason"),
-                                  "evaluation": root.name}
-    return rows
-
-
-def _standalone_stem(evaluation):
-    record = read_json(evaluation / "record.json")
-    handoff = read_json(evaluation / "result-handoff.json") if (evaluation / "result-handoff.json").is_file() else {}
-    date = (handoff.get("completed_at") or record.get("created_at") or utc_now())[:10]
-    action = record.get("action") or "evaluation"
-    benches = "-".join(sorted(record.get("families") or {})) or "eval"
-    return f"{date}_{action}-{benches}_{evaluation.name}"
-
-
-def _report_families(evaluation):
-    """Load the per-family report inputs of one finished evaluation."""
-    handoff = read_json(evaluation / "result-handoff.json") if (evaluation / "result-handoff.json").is_file() else {}
-    record = read_json(evaluation / "record.json")
-    families = []
-    for bench in sorted(record.get("families") or {}):
-        family = evaluation / "families" / bench
-        snapshot_path = family / "snapshot.json"
-        snapshot = read_json(snapshot_path) if snapshot_path.is_file() else {}
-        common = (snapshot.get("semantic") or {}).get("common") or {}
-        rows = []
-        passed = graded = invalid = 0
-        for slot in snapshot.get("slots") or []:
-            attempt = (slot.get("attempts") or [{}])[-1]
-            result = attempt.get("outcome") or {}
-            reward = slot.get("reward")
-            if slot.get("valid"):
-                graded += 1
-                passed += 1 if (reward or 0) >= 1 else 0
-            else:
-                invalid += 1
-            rows.append({"task": slot.get("task"), "repetition": slot.get("repetition"),
-                         "valid": bool(slot.get("valid")), "kind": result.get("class"), "reason": result.get("reason"),
-                         "reward": reward, "attempts": len(slot.get("attempts") or [])})
-        machine = sorted((family / "checks").glob("attempt-*/report-a.json")) if (family / "checks").is_dir() else []
-        comparison = family / "comparison.json"
-        families.append({
-            "bench": bench,
-            "status": (handoff.get("families") or {}).get(bench, {}).get("status"),
-            "coverage": (handoff.get("families") or {}).get(bench, {}).get("coverage"),
-            "snapshot": snapshot,
-            "connection": common.get("connection") or {}, "controls": common.get("controls") or {},
-            "corpus": common.get("corpus") or {}, "runner": common.get("runner") or {},
-            "rows": rows, "passed": passed, "graded": graded, "invalid": invalid,
-            "machine_report": str(machine[-1]) if machine else None,
-            "manifest_digest": (read_json(machine[-1]).get("manifest_digest") if machine else None),
-            "integrity_digest": (read_json(machine[-1]).get("integrity_digest") if machine else None),
-            "comparison": read_json(comparison) if comparison.is_file() else None,
-            "stopped_reason": snapshot.get("stopped_reason"),
-        })
-    return handoff, record, families
+        reward = slot.get("reward")
+        if slot.get("valid"):
+            graded += 1
+            passed += int((reward or 0) >= 1)
+        rows.append({"state": slot.get("state"), "task": slot["task"], "repetition": slot["repetition"], "seed": slot.get("seed"),
+                     "valid": bool(slot["valid"]), "reason": outcome.get("reason"),
+                     "reward": reward, "attempts": len(slot.get("attempts", []))})
+    return {"bench": bench, "status": result["status"], "coverage": result.get("coverage"),
+            "snapshot": snapshot, "connection": common.get("connection"), "controls": common.get("controls"),
+            "corpus": common.get("corpus"), "rows": rows, "passed": passed, "graded": graded,
+            "unscored": len(rows) - graded, "comparison": comparison}
 
 
 OUTCOME_LABELS = {"native-capture-refused": "invalid: agent-timeout (capture refused)",
@@ -870,11 +716,13 @@ OUTCOME_LABELS_ZH = {"native-capture-refused": "无效:agent 超时(捕获拒绝
 
 def _identity_lines(family, zh):
     snapshot = family["snapshot"]
-    lines = [f"- {'状态' if zh else 'Status'}: {family['status']}{' — ' + str(family['stopped_reason']) if family['stopped_reason'] else ''}"]
+    lines = [f"- {'状态' if zh else 'Status'}: {family['status']}"]
     if family["coverage"]:
-        coverage = family["coverage"]
-        lines.append(f"- {'覆盖' if zh else 'Coverage'}: planned {coverage.get('planned')}, valid {coverage.get('valid')}, "
-                     f"verified_attempts {coverage.get('verified_attempts')}, unverified {coverage.get('unverified_attempt_runs')}")
+        fields = (("planned", "计划"), ("valid", "有效"), ("verified_attempts", "已核验尝试"),
+                  ("unverified_attempt_runs", "未核验轮次"))
+        counts = [f"{label if zh else key} {family['coverage'][key]}" for key, label in fields
+                  if family["coverage"].get(key) is not None]
+        lines.append(f"- {'覆盖' if zh else 'Coverage'}: " + ", ".join(counts))
     if family["connection"]:
         lines.append(f"- {'受测模型(锁定)' if zh else 'Subject model (locked)'}: {family['connection'].get('provider')}:`{family['connection'].get('model')}` @ {family['connection'].get('api')}")
     if family["controls"]:
@@ -885,206 +733,156 @@ def _identity_lines(family, zh):
         lines.append(f"- {'语料提交(锁定)' if zh else 'Corpus commit (locked)'}: `{family['corpus'].get('source_commit')}`")
     if snapshot.get("companion"):
         lines.append(f"- Companion: sha256 `{str(snapshot.get('companion', {}).get('sha256'))[:16]}…`")
-    if family["machine_report"]:
-        lines.append(f"- {'机器报告' if zh else 'Machine report'}: `{family['machine_report']}` (manifest `{str(family['manifest_digest'])[:16]}…`, integrity `{str(family['integrity_digest'])[:16]}…`)")
+    if snapshot.get("artifact_sha256"):
+        lines.append(f"- {'受测产物' if zh else 'Subject artifact'} SHA-256 `{snapshot['artifact_sha256']}`")
     return lines
 
 
-def _comparison_lines(family, zh):
-    comparison = family["comparison"]
+def _comparison_lines(comparison, zh):
     if not comparison:
         return []
-    lines = ["", f"## {'与 pi 基线的对比' if zh else 'Comparison against the pi baseline'}", "",
+    lines = ["", f"### {'离线比较' if zh else 'Offline comparison'}", "",
              f"- {'对比状态' if zh else 'Comparison status'}: {comparison.get('status')}"]
-    if comparison.get("baseline"):
-        lines.append(f"- {'基线' if zh else 'Baseline'}: `{json.dumps(comparison.get('baseline'), ensure_ascii=False)[:160]}`")
+    for role, label in (("candidate", "候选"), ("baseline", "基线")):
+        subject = comparison.get("subjects", {}).get(role)
+        if subject:
+            lines.append(f"- {label if zh else role.title()}: {subject['product']} {subject['version']} "
+                         f"(`{subject['id']}`, SHA-256 `{subject.get('artifact_sha256') or subject['build_sha256']}`)")
+    if comparison.get("reason"):
+        lines.append(f"- {comparison['reason']}")
     if comparison.get("paired_reward_delta") is not None:
-        lines.append(f"- {'成对平均分差' if zh else 'Paired mean reward delta'}: {comparison.get('paired_reward_delta'):+.4f} (opi − pi)")
-    coverage = comparison.get("coverage") or {}
-    if coverage:
-        lines.append(f"- {'配对覆盖' if zh else 'Pairing coverage'}: {json.dumps(coverage, sort_keys=True)}")
-    lines += ["", f"| {'任务' if zh else 'Task'} | {'状态' if zh else 'State'} | pi | opi | Δ |", "|---|---|---|---|---|"]
-    for pair in comparison.get("pairs") or []:
-        lines.append(f"| {pair.get('task')} | {pair.get('state')} | {pair.get('baseline_reward')} | "
-                     f"{pair.get('candidate_reward')} | {pair.get('reward_delta') if pair.get('reward_delta') is not None else ''} |")
+        label = "平均分差（候选 − 基线）" if zh else "Paired mean reward delta (candidate − baseline)"
+        lines.append(f"- {label}: {comparison['paired_reward_delta']:+.4f}")
+    if comparison.get("coverage"):
+        lines.append(f"- {'配对覆盖' if zh else 'Pairing coverage'}: {json.dumps(comparison['coverage'], sort_keys=True)}")
+    if comparison.get("pairs"):
+        lines += ["", "| 任务 | 重复 | 种子 | 状态 | 基线 | 候选 | Δ |" if zh else
+                  "| Task | Repetition | Seed | State | Baseline | Candidate | Δ |", "|---|---|---|---|---|---|---|"]
+        for pair in comparison["pairs"]:
+            values = (pair.get(key) for key in ("task", "repetition", "seed", "state", "baseline_reward", "candidate_reward", "reward_delta"))
+            lines.append("| " + " | ".join(str(value) if value is not None else "—" for value in values) + " |")
     return lines
 
 
 def _task_label(row, zh):
     if row["valid"]:
         return ("通过" if zh else "pass") if (row["reward"] or 0) >= 1 else ("失败" if zh else "fail")
+    if row["state"] == "verification_unknown":
+        return "核验未知" if zh else "verification unknown"
+    if row["state"] == "unexecuted":
+        return "未执行" if zh else "unexecuted"
     labels = OUTCOME_LABELS_ZH if zh else OUTCOME_LABELS
-    return labels.get(row["reason"]) or f"invalid: {row['reason']}"
+    return labels.get(row["reason"]) or ("无效" if zh else "invalid")
 
 
 def _render_family(family, zh):
     snapshot = family["snapshot"]
-    lines = [f"# {'评测报告' if zh else 'Benchmark report'} — {family['bench']} ({snapshot.get('product')} {snapshot.get('version')})", ""]
+    title = family["bench"]
+    if snapshot:
+        title += f" ({snapshot['product']} {snapshot['version']})"
+    lines = ["## " + title, ""]
     lines += _identity_lines(family, zh)
-    passed, graded, invalid = family["passed"], family["graded"], family["invalid"]
+    if not family["rows"]:
+        return lines + _comparison_lines(family["comparison"], zh)
+    passed, graded, unscored = family["passed"], family["graded"], family["unscored"]
     if graded:
-        lines.append(f"- {'指标' if zh else 'Metric'}: native-task-success = {passed}/{graded} = {passed / graded:.4f}"
-                     f"{' (全语料参考: ' + str(round(passed / max(len(family['rows']), 1), 4)) + ')' if invalid else ''}")
-    lines.append(f"- {'逐任务结局' if zh else 'Per-trial outcomes'}: passed {passed}, failed {graded - passed}, invalid {invalid}")
-    lines += _comparison_lines(family, zh)
-    lines += ["", f"## {'逐任务结果' if zh else 'Per-task results'}", "",
-              f"| # | {'任务' if zh else 'Task'} | {'结局' if zh else 'Outcome'} | reward | {'尝试' if zh else 'Attempts'} |",
-              "|---|---|---|---|---|"]
-    for index, row in enumerate(family["rows"], 1):
-        reward = "" if row["reward"] is None else f"{row['reward']:.1f}"
-        lines.append(f"| {index} | {row['task']} | {_task_label(row, zh)} | {reward} | {row['attempts']} |")
-    return lines
-
-
-def _render_merged(family, overlay, primary, supplements, zh):
-    snapshot = family["snapshot"]
-    lines = [f"# {'评测报告(合并视图)' if zh else 'Benchmark report (merged view)'} — {family['bench']} ({snapshot.get('product')} {snapshot.get('version')})", ""]
-    lines += _identity_lines(family, zh)
-    sealed_passed, sealed_graded = family["passed"], family["graded"]
-    merged_passed = merged_graded = 0
-    merged_rows = []
+        lines.append(f"- {'指标' if zh else 'Metric'}: native-task-success = {passed}/{graded} = {passed / graded:.4f}")
+    lines.append(f"- {'通过 / 失败 / 未计分' if zh else 'Passed / failed / unscored'}: {passed} / {graded - passed} / {unscored}")
+    lines += ["", f"### {'逐任务结果' if zh else 'Per-task results'}", "",
+              "| 任务 | 重复 | 种子 | 结局 | 得分 | 尝试 |" if zh else
+              "| Task | Repetition | Seed | Outcome | Reward | Attempts |", "|---|---|---|---|---|---|"]
     for row in family["rows"]:
-        supplement = overlay.get(row["task"])
-        final = supplement or row
-        if final.get("valid"):
-            merged_graded += 1
-            merged_passed += 1 if (final.get("reward") or 0) >= 1 else 0
-        merged_rows.append((row, supplement, final))
-    if sealed_graded:
-        lines.append(f"- {'指标(密封口径)' if zh else 'Metric (sealed)'}: native-task-success = {sealed_passed}/{sealed_graded} = {sealed_passed / sealed_graded:.4f}")
-    if merged_graded:
-        lines.append(f"- {'指标(合并口径,补跑替换)' if zh else 'Metric (merged, supplements replace)'}: native-task-success = {merged_passed}/{merged_graded} = {merged_passed / merged_graded:.4f}"
-                     f" (全语料参考/corpus: {round(merged_passed / max(len(family['rows']), 1), 4)})")
-    lines += _comparison_lines(family, zh)
-    lines += ["", f"## {'证据链' if zh else 'Evidence chain'}", "",
-              f"- {'全量密封树(权威)' if zh else 'Full sealed tree (authoritative)'}: `{primary}`"
-              + (f" (Windows: `{_windows_view(primary)}`)" if _windows_view(primary) else ""),
-              f"- {'机器报告摘要' if zh else 'Machine report digests'}: manifest `{str(family['manifest_digest'])[:16]}…`, integrity `{str(family['integrity_digest'])[:16]}…`"]
-    for supplement in supplements:
-        machine = sorted((supplement / "families" / family["bench"] / "checks").glob("attempt-*/report-a.json"))
-        digest = read_json(machine[-1]).get("manifest_digest") if machine else None
-        lines.append(f"- {'补跑密封树' if zh else 'Supplement sealed tree'}: `{supplement}` — {'同参数:模型/控制/语料/版本与全量树完全一致' if zh else 'same parameters: model, controls, corpus and version identical'}"
-                     + (f"; manifest `{str(digest)[:16]}…`" if digest else ""))
-    lines.append(f"- {'合并语义' if zh else 'Merge semantics'}: {'本报告是两棵(或多棵)密封树的派生视图;密封指标互不改动,合并口径仅将补跑任务集的结局替换为补跑结果,其余任务沿用全量密封结局。' if zh else 'This report is a derived view over sealed trees; sealed metrics never change. The merged metric only replaces the supplemented tasks outcomes with their precision re-run results; all other tasks keep their sealed outcomes.'}")
-    lines += ["", f"## {'逐任务结果' if zh else 'Per-task results'}", "",
-              f"| # | {'任务' if zh else 'Task'} | {'基线' if zh else 'Baseline'} | {'补跑' if zh else 'Supplement'} | {'合并' if zh else 'Merged'} | reward |",
-              "|---|---|---|---|---|---|"]
-    for index, (row, supplement, final) in enumerate(merged_rows, 1):
-        base = _task_label(row, zh)
-        sup = _task_label(supplement, zh) if supplement else ""
-        final_label = _task_label({**row, **{"valid": final.get("valid"), "reward": final.get("reward"), "reason": final.get("reason")}}, zh) if supplement else base
-        reward = "" if final.get("reward") is None else f"{final.get('reward'):.1f}"
-        lines.append(f"| {index} | {row['task']} | {base} | {sup} | {final_label} | {reward} |")
-    return lines
+        reward = "—" if row["reward"] is None else str(row["reward"])
+        seed = "—" if row["seed"] is None else row["seed"]
+        lines.append(f"| {row['task']} | {row['repetition']} | {seed} | {_task_label(row, zh)} | {reward} | {row['attempts']} |")
+    return lines + _comparison_lines(family["comparison"], zh)
 
 
-def _export_results(evaluation, profile, repo, store=None):
-    """Automatic post-run export, best-effort and never result-bearing.
+def _report_inputs(evaluation, handoff):
+    for bench, result in handoff["families"].items():
+        snapshot, comparison = {}, None
+        if bench not in BENCHMARKS:
+            raise OperatorError("unknown report family")
+        if result.get("snapshot"):
+            path = safe_path(result["snapshot"]["path"], within=evaluation)
+            if path != evaluation / "families" / bench / "snapshot.json":
+                raise OperatorError("snapshot does not belong to this evaluation")
+            snapshot = read_json(check_pin(result["snapshot"]))
+        if result.get("comparison"):
+            safe_path(result["comparison"]["path"])
+            comparison = read_json(check_pin(result["comparison"]))
+        yield _report_family(bench, result, snapshot, comparison)
 
-    Writes a full bilingual benchmark report into the project's docs/eval
-    (the repository is the Windows-accessible project folder) and, when
-    storage.exports is configured, copies the small machine evidence set
-    (result handoff, generated reports, snapshots, native machine reports)
-    into that Windows-accessible root. A subset precision re-run whose
-    controlled-variable identity matches a full-scope evaluation folds
-    itself into that evaluation's merged report instead of writing its own.
-    Every failure records a typed gap in export-handoff.json; execution
-    results never depend on export success.
-    """
+
+def _markdown(evaluation, handoff, families, zh):
+    title = "评测报告" if zh else "Evaluation report"
+    note = ("各测试集独立计分。缺失的耗时、用量或费用保留为未知。" if zh else
+            "Each family is scored separately. Missing timing, usage and cost remain unknown.")
+    lines = [f"# {title} — {evaluation.name}", "", f"{'状态' if zh else 'Status'}: {handoff['status']}", "", note]
+    for family in families:
+        lines += [""] + _render_family(family, zh)
+    return ("\n".join(lines) + "\n").encode()
+
+
+def export_results(store, identity, profile, repo):
+    """Export one final handoff under its lease, without changing another evaluation."""
+    with store.lease(identity) as row:
+        if (row["ownership"] != "managed" or row["storage_state"] != "active"
+                or row["action"] not in {"baseline", "candidate", "compare"}
+                or row["status"] not in {"complete", "stopped", "incomplete"} or row["reference_unknown"]):
+            raise OperatorError("export requires a retained evaluation with verifiable references")
+        evaluation = safe_path(row["root"], within=store.evaluations)
+        return _export_results(evaluation, profile, repo)
+
+
+def _export_results(evaluation, profile, repo):
     outcome = {"schema": "opi-eval-export-handoff/1", "evaluation": str(evaluation),
-               "status": "completed", "conclusions": [], "evidence": [], "exports_root": None,
-               "merged_into": None, "gap": None}
+               "status": "completed", "conclusions": [], "evidence": [], "exports_root": None, "gap": None}
     try:
-        handoff, record, families = _report_families(evaluation)
-        date = (handoff.get("completed_at") or record.get("created_at") or utc_now())[:10]
-        action = record.get("action") or "evaluation"
-        benches = "-".join(sorted(record.get("families") or {})) or "eval"
-        stem = f"{date}_{action}-{benches}_{evaluation.name}"
+        handoff = read_json(safe_path(evaluation / "result-handoff.json"))
+        record = read_json(safe_path(evaluation / "record.json"))
+        families = list(_report_inputs(evaluation, handoff))
+        date = handoff["completed_at"][:10]
+        benches = "-".join(sorted(handoff["families"]))
+        stem = f"{date}_{record['action']}-{benches}_{evaluation.name}"
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]+", stem):
+            raise OperatorError("invalid export name")
+        outputs = {}
+        for suffix, zh in ((".md", False), (".zh.md", True)):
+            destination = safe_path(repo / "docs/eval" / (stem + suffix), within=repo)
+            outputs[destination] = _markdown(evaluation, handoff, families, zh)
         exports = profile.get("storage", {}).get("exports")
-        merged = False
-        if store is not None:
-            primary, merge_bench = _subset_primary(store, evaluation)
-            if primary is not None:
-                supplements = _matching_supplements(store, primary, merge_bench)
-                if evaluation in supplements:
-                    _, _, primary_families = _report_families(primary)
-                    family = next((entry for entry in primary_families if entry["bench"] == merge_bench), None)
-                    if family is not None:
-                        overlay = {}
-                        for supplement in supplements:
-                            overlay.update(_supplement_rows(supplement, merge_bench))
-                        primary_stem = _standalone_stem(primary)
-                        primary_record = read_json(primary / "record.json")
-                        for suffix, zh in (("", False), (".zh", True)):
-                            lines = [f"# {'评测报告(合并)' if zh else 'Evaluation report (merged)'} — {primary_record.get('action')} ({'-'.join(sorted(primary_record.get('families') or {}))})", "",
-                                     f"`{primary.name}`" + (f" (Windows: `{_windows_view(primary)}`)" if _windows_view(primary) else ""),
-                                     ""]
-                            for entry in primary_families:
-                                if entry["bench"] == merge_bench:
-                                    lines += _render_merged(entry, overlay, primary, supplements, zh)
-                                else:
-                                    lines += _render_family(entry, zh)
-                                lines.append("")
-                            lines.append(f"{'证据根' if zh else 'Evidence root'}: `{primary}`;{'补跑' if zh else 'supplements'}: " + ", ".join(f"`{s.name}`" for s in supplements))
-                            if exports:
-                                lines.append(f"{'Windows 可访问证据副本' if zh else 'Windows-accessible evidence copies'}: `{Path(exports) / primary.name}`, `{Path(exports) / evaluation.name}`.")
-                            destination = repo / "docs/eval" / (primary_stem + suffix + ".md")
-                            destination.parent.mkdir(parents=True, exist_ok=True)
-                            _refresh(destination, ("\n".join(lines) + "\n").encode())
-                            outcome["conclusions"].append("docs/eval/" + primary_stem + suffix + ".md")
-                        for supplement in supplements:
-                            stale_stem = _standalone_stem(supplement)
-                            for suffix in ("", ".zh"):
-                                stale = repo / "docs/eval" / (stale_stem + suffix + ".md")
-                                if stale.is_file():
-                                    stale.unlink()
-                        outcome["merged_into"] = primary.name
-                        merged = True
-        if not merged:
-            for suffix, zh in (("", False), (".zh", True)):
-                lines = [f"# {'评测报告' if zh else 'Evaluation report'} — {action} ({benches})", "",
-                         f"`{evaluation.name}`" + (f" (Windows: `{_windows_view(evaluation)}`)" if _windows_view(evaluation) else ""), ""]
-                for family in families:
-                    lines += _render_family(family, zh)
-                    lines.append("")
-                lines.append(f"{'证据根' if zh else 'Evidence root'}: `{evaluation}`")
-                if exports:
-                    lines.append(f"{'Windows 可访问证据副本' if zh else 'Windows-accessible evidence copies'}: `{Path(exports) / evaluation.name}`.")
-                destination = repo / "docs/eval" / (stem + suffix + ".md")
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                _refresh(destination, ("\n".join(lines) + "\n").encode())
-                outcome["conclusions"].append("docs/eval/" + stem + suffix + ".md")
         if exports:
-            target = Path(exports) / evaluation.name
+            target = safe_path(external(exports, repo) / evaluation.name)
             outcome["exports_root"] = "configured"
             copies = [evaluation / "result-handoff.json"]
-            reports = evaluation / "reports"
-            if reports.is_dir():
-                copies += [reports / name for name in ("report.md", "report.zh.md", "report.json") if (reports / name).is_file()]
+            copies += [evaluation / "reports" / name for name in ("report.md", "report.zh.md", "report.json")]
             for family in families:
-                bench = family["bench"]
-                copies.append(evaluation / "families" / bench / "snapshot.json")
-                copies += sorted((evaluation / "families" / bench / "checks").glob("attempt-*/report-a.json")) if (evaluation / "families" / bench / "checks").is_dir() else []
-                if (evaluation / "families" / bench / "comparison.json").is_file():
-                    copies.append(evaluation / "families" / bench / "comparison.json")
+                root = evaluation / "families" / family["bench"]
+                copies.append(root / "snapshot.json")
+                copies += sorted((root / "checks").glob("attempt-*/report-a.json"))
+                copies.append(root / "comparison.json")
             for source in copies:
-                if not source.is_file():
-                    continue
-                relative = source.relative_to(evaluation)
-                destination = target / relative
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                _refresh(destination, source.read_bytes())
-                outcome["evidence"].append(relative.as_posix())
+                if safe_path(source, within=evaluation).is_file():
+                    relative = source.relative_to(evaluation)
+                    outputs[safe_path(target / relative, within=target)] = source.read_bytes()
+        # Check the whole set before creating any new files. Repeating an identical export is safe.
+        for path, payload in outputs.items():
+            if path.exists() and path.read_bytes() != payload:
+                raise OperatorError("export destination already contains different bytes")
+        for path, payload in outputs.items():
+            if not path.exists():
+                write_bytes(path, payload)
+            if repo in path.parents:
+                outcome["conclusions"].append(path.relative_to(repo).as_posix())
+            else:
+                outcome["evidence"].append(path.relative_to(target).as_posix())
     except (OperatorError, OSError, KeyError, ValueError, TypeError) as exc:
         outcome["status"] = "refused"
         outcome["gap"] = f"export refused ({type(exc).__name__}); original results remain authoritative"
-    try:
-        outcome_path = evaluation / "export-handoff.json"
-        if outcome_path.exists():
-            outcome_path.unlink()
-        write_json(outcome_path, outcome)
-    except (OSError, OperatorError):
-        pass
+    receipt = evaluation / "export-handoff.json"
+    if outcome["status"] == "completed" and not receipt.exists():
+        write_json(receipt, outcome)
     return outcome
 
 
@@ -1103,32 +901,30 @@ def _not_started(family, gap):
 
 def _write_reports(evaluation, handoff):
     """Derived bilingual summaries; all headline facts remain bound to original pins."""
+    inputs = list(_report_inputs(evaluation, handoff))
     families = {}
-    for bench, result in handoff["families"].items():
-        row = {"status": result["status"], "coverage": result.get("coverage"),
-               "snapshot": result.get("snapshot"), "comparison": result.get("comparison"), "gap": result.get("gap")}
+    for family in inputs:
+        bench = family["bench"]
+        result = handoff["families"][bench]
+        row = {key: result.get(key) for key in ("status", "coverage", "snapshot", "comparison", "gap")}
         if "unstarted_trials" in result:
             row["unstarted_trials"] = result["unstarted_trials"]
         if row["snapshot"]:
-            snapshot = read_json(check_pin(row["snapshot"]))
+            snapshot = family["snapshot"]
+            row["subject"] = subject_identity(snapshot)
             row["metrics"] = snapshot["metrics"]
-            row["rewards"] = [{"task": slot["task"], "group": slot["group"], "valid": slot["valid"],
-                               "reward": slot.get("reward")} for slot in snapshot["slots"]]
+            row["rewards"] = [{key: slot.get(key) for key in ("task", "group", "repetition", "seed", "state", "valid", "reward")}
+                              for slot in snapshot["slots"]]
         if row["comparison"]:
-            row["paired_comparison"] = read_json(check_pin(row["comparison"]))
+            row["paired_comparison"] = family["comparison"]
         families[bench] = row
     report = {"schema": "opi-eval-evaluation-report/1", "status": handoff["status"],
               "evaluation": str(evaluation), "families": families,
               "diagnostics": "partial; preserved native reports and checks are authoritative",
               "efficiency": "unknown when native telemetry is incomplete"}
     write_json(evaluation / "reports/report.json", report)
-    for language, title, note in (("", "Evaluation report", "Each family is reported separately. Native evidence determines validity and reward; incomplete telemetry stays unknown."),
-                                  (".zh", "评测报告", "各测试集分别报告。有效性和分数来自原始证据；不完整的遥测保留为 unknown。")):
-        lines = ["# " + title, "", "Status: " + handoff["status"], "", note, ""]
-        for bench, row in families.items():
-            lines += ["## " + bench, "", "Status: " + row["status"], "", "```json",
-                      json.dumps(row, ensure_ascii=False, sort_keys=True, indent=2), "```", ""]
-        write_bytes(evaluation / ("reports/report" + language + ".md"), "\n".join(lines).encode())
+    for name, zh in (("report.md", False), ("report.zh.md", True)):
+        write_bytes(evaluation / "reports" / name, _markdown(evaluation, handoff, inputs, zh))
 
 
 def _run_family(root, action, shared_deadline):
@@ -1230,7 +1026,9 @@ def _run_family(root, action, shared_deadline):
     finally:
         canary.unlink(missing_ok=True)
     slots = unverified_slots(logical_slots(plan, reports), attempt_records)
-    snapshot = {"schema": "opi-eval-baseline-snapshot/1", "id": prepared["id"], "product": prepared["product"],
+    artifact_sha = (read_json(check_pin(prepared["source"]))["bundle_sha256"] if prepared["product"] == "pi"
+                    else read_json(check_pin(prepared["build"]))["opi"]["sha256"])
+    snapshot = {"schema": "opi-eval-baseline-snapshot/1", "artifact_sha256": artifact_sha, "id": prepared["id"], "product": prepared["product"],
                 "bench": prepared["bench"], "version": prepared["version"], "pi_version": prepared["pi_version"],
                 "completed_at": utc_now(), "complete": bool(slots) and all(slot["valid"] for slot in slots),
                 "status": "stopped" if stopped else ("complete" if all(slot["valid"] for slot in slots) else "incomplete"),
@@ -1243,10 +1041,9 @@ def _run_family(root, action, shared_deadline):
     snapshot_path = root / "snapshot.json"
     write_json(snapshot_path, snapshot)
     snapshot["self"] = pin(snapshot_path)
-    comparison = compare_snapshots(snapshot, baseline) if prepared["product"] == "opi" else None
+    # Honor an existing frozen plan only. New runs never select or execute a peer.
+    comparison = compare_snapshots(snapshot, baseline) if baseline else None
     if comparison:
-        if comparison_input["status"] == "baseline_rejected":
-            comparison["status"] = "baseline_rejected"
         write_json(root / "comparison.json", comparison)
         write_json(root / "comparison-manifest.json", {"schema": "opi-eval-comparison-manifest/1",
                     "candidate": pin(snapshot_path), "baseline": comparison_input["baseline"],
@@ -1256,7 +1053,8 @@ def _run_family(root, action, shared_deadline):
                 "dispatched_attempt_runs": len(attempt_records), "unverified_attempt_runs": sum(attempt["verification"] != "verified" for attempt in attempt_records)},
                 "operation": str(root), "snapshot": pin(snapshot_path), "comparison": pin(root / "comparison.json") if comparison else None,
                 "source": prepared["source"], "effective": prepared["effective"],
-                "baseline": comparison_input["baseline"], "baseline_status": comparison["status"] if comparison else "baseline_created",
+                "baseline": comparison_input["baseline"], "baseline_status": comparison["status"] if comparison else (
+                    "baseline_created" if prepared["product"] == "pi" else "standalone"),
                 "checks": str(root / "checks"), "attempts": str(root / "attempts"), "gap": stopped}
     write_json(root / "result-handoff.json", handoff)
     return handoff
@@ -1286,10 +1084,11 @@ def compare(candidate_path, baseline_path, out, *, index=INDEX):
     if baseline_path:
         baseline = read_json(baseline_path)
         baseline["self"] = pin(baseline_path)
-    else:
-        if profile["baseline"]["lookup"] != "none":
-            baseline = choose_baseline(store.snapshots(candidate["bench"], profile["baseline"]["pi_version"],
-                profile["baseline"].get("max_age_days", 0)), candidate)
+        if candidate["self"]["sha256"] == baseline["self"]["sha256"] or candidate["id"] == baseline["id"]:
+            raise OperatorError("comparison requires two distinct snapshots")
+    elif profile.get("baseline", {}).get("lookup") == "auto":
+        baseline = choose_baseline(store.snapshots(candidate["bench"], profile["baseline"]["pi_version"],
+            profile["baseline"].get("max_age_days", 0)), candidate)
     with ExitStack() as operation_leases, ExitStack() as leases:
         held = set()
         _lease_snapshot(store, candidate, leases, held)

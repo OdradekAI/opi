@@ -1,0 +1,2710 @@
+{
+  "origin": {
+    "file": "phase5-chat-output-limits.json",
+    "sha256": "7c30bd11f2fcd7479ec59953473a223631341c791276770601f6bb9694949874",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "comparison": {
+    "matched_pairs": 42,
+    "output_limits": {
+      "max_completion_tokens": {
+        "omitted": {"native": null, "simple": 4096, "direct": null},
+        "explicit": {"native": 1024, "simple": 1024, "direct": 1024},
+        "above_model_default": {"native": 5000, "simple": 5000, "direct": 5000},
+        "omitted_near_context": {"native": null, "simple": 3618, "direct": null},
+        "explicit_near_context": {"native": 7000, "simple": 3618, "direct": 7000},
+        "context_floor": {"native": null, "simple": 1, "direct": null},
+        "explicit_zero": {"native": null, "simple": null, "direct": null}
+      },
+      "max_tokens": {
+        "omitted": {"native": null, "simple": 4096, "direct": null},
+        "explicit": {"native": 1024, "simple": 1024, "direct": 1024},
+        "above_model_default": {"native": 5000, "simple": 5000, "direct": 5000},
+        "omitted_near_context": {"native": null, "simple": 3618, "direct": null},
+        "explicit_near_context": {"native": 7000, "simple": 3618, "direct": 7000},
+        "context_floor": {"native": null, "simple": 1, "direct": null},
+        "explicit_zero": {"native": null, "simple": null, "direct": null}
+      }
+    }
+  },
+  "pi": [
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "above_model_default",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "above_model_default",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "above_model_default",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted_near_context",
+      "entry": "native",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted_near_context",
+      "entry": "simple",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 3618
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted_near_context",
+      "entry": "direct",
+      "estimate": 2286,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_near_context",
+      "entry": "native",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 7000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_near_context",
+      "entry": "simple",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 3618
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_near_context",
+      "entry": "direct",
+      "estimate": 2286,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 7000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "context_floor",
+      "entry": "native",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "context_floor",
+      "entry": "simple",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 1
+        }
+      },
+      "result": {
+        "text": "o",
+        "stop": "length",
+        "raw_stop": "length",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 1,
+        "total_tokens": 11,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "context_floor",
+      "entry": "direct",
+      "estimate": 6002,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_zero",
+      "entry": "native",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_zero",
+      "entry": "simple",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_zero",
+      "entry": "direct",
+      "estimate": 6002,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 4096
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "above_model_default",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "above_model_default",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "above_model_default",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted_near_context",
+      "entry": "native",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted_near_context",
+      "entry": "simple",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 3618
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted_near_context",
+      "entry": "direct",
+      "estimate": 2286,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_near_context",
+      "entry": "native",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 7000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_near_context",
+      "entry": "simple",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 3618
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_near_context",
+      "entry": "direct",
+      "estimate": 2286,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 7000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "context_floor",
+      "entry": "native",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "context_floor",
+      "entry": "simple",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 1
+        }
+      },
+      "result": {
+        "text": "o",
+        "stop": "length",
+        "raw_stop": "length",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 1,
+        "total_tokens": 11,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "context_floor",
+      "entry": "direct",
+      "estimate": 6002,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_zero",
+      "entry": "native",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_zero",
+      "entry": "simple",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_zero",
+      "entry": "direct",
+      "estimate": 6002,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    }
+  ],
+  "opi": [
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "above_model_default",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "above_model_default",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "above_model_default",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted_near_context",
+      "entry": "native",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted_near_context",
+      "entry": "simple",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 3618
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "omitted_near_context",
+      "entry": "direct",
+      "estimate": 2286,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_near_context",
+      "entry": "native",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 7000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_near_context",
+      "entry": "simple",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 3618
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_near_context",
+      "entry": "direct",
+      "estimate": 2286,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 7000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "context_floor",
+      "entry": "native",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "context_floor",
+      "entry": "simple",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 1
+        }
+      },
+      "result": {
+        "text": "o",
+        "stop": "length",
+        "raw_stop": "length",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 1,
+        "total_tokens": 11,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "context_floor",
+      "entry": "direct",
+      "estimate": 6002,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_zero",
+      "entry": "native",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_zero",
+      "entry": "simple",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_completion_tokens",
+      "case": "explicit_zero",
+      "entry": "direct",
+      "estimate": 6002,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 4096
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 1024
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "above_model_default",
+      "entry": "native",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "above_model_default",
+      "entry": "simple",
+      "estimate": 2,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "above_model_default",
+      "entry": "direct",
+      "estimate": 2,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "hello"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 5000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted_near_context",
+      "entry": "native",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted_near_context",
+      "entry": "simple",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 3618
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "omitted_near_context",
+      "entry": "direct",
+      "estimate": 2286,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_near_context",
+      "entry": "native",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 7000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_near_context",
+      "entry": "simple",
+      "estimate": 2286,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 3618
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_near_context",
+      "entry": "direct",
+      "estimate": 2286,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 7000
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "context_floor",
+      "entry": "native",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "context_floor",
+      "entry": "simple",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_tokens": 1
+        }
+      },
+      "result": {
+        "text": "o",
+        "stop": "length",
+        "raw_stop": "length",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 1,
+        "total_tokens": 11,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "context_floor",
+      "entry": "direct",
+      "estimate": 6002,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_zero",
+      "entry": "native",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_zero",
+      "entry": "simple",
+      "estimate": 6002,
+      "resolver_calls": 1,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-route-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    },
+    {
+      "field": "max_tokens",
+      "case": "explicit_zero",
+      "entry": "direct",
+      "estimate": 6002,
+      "resolver_calls": 0,
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "authorization": "Bearer fixture-direct-key",
+        "body": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "previous"},
+            {"role": "user", "content": "hello"}
+          ],
+          "stream_options": {"include_usage": true},
+          "store": false
+        }
+      },
+      "result": {
+        "text": "ok",
+        "stop": "stop",
+        "raw_stop": "stop",
+        "response_id": "chat-limit",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "total_tokens": 12,
+        "error": null
+      }
+    }
+  ]
+}

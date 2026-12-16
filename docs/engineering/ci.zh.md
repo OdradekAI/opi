@@ -9,14 +9,14 @@
 维护者操作；修改 YAML 不会同步修改远端分支保护。
 
 范围检查 job 执行 `scripts/opi-doc-check.py` 及其 Python 回归测试，并运行范围
-选择器和 smoke wrapper 的测试。文档检查覆盖文件、本地链接、元数据和由源码
+选择器和 workspace smoke wrapper 的测试。文档检查覆盖文件、本地链接、元数据和由源码
 确定的数值；文字含义和运行时行为仍由对应的审查与测试验证。
 
 范围选择器比较精确 Git 提交，重命名前后的路径均参与判断；无法读取历史时
 拒绝放行。只有 Markdown/license/ignore 或开发 eval 的改动不会启动 Rust
 产品构建。其他改动执行 Linux 产品 clippy、测试、feature-gated execution
 验收、doctest/rustdoc，以及独立的已声明 MSRV 检查。格式检查仍覆盖 workspace，
-成本很低。不再保留重复的 Phase 命名验收 job：默认 workspace 测试已执行这些程序。
+成本很低。不再保留重复的验收 job：默认 workspace 测试已执行这些程序。
 
 产品 Cargo 检查使用 `--workspace --exclude opi-eval`。`opi-eval` 当前是未发布的
 开发校准工具，不是产品运行时、CI 或发布前提。修改其逻辑仍需在本地执行专项
@@ -73,8 +73,8 @@ release 技能等待最终候选的必需 CI，只补缺少的原生证据，再
 
 本地工作使用现有[范围/检查选择契约](../../.agents/skills/_shared/references/change-scope-and-check-selection.md)。
 只有源/构建输入、toolchain、features、target 和命令仍适用时才复用执行证明。
-审计可以检查原始证明，但不继承实现者的结论。输入变化只使受影响证明失效。
-不新增全局验证台账或缓存。
+复核可以检查原始证明，但不继承实现者的结论。输入变化只使受影响证明失效。
+不新增独立的全局进度状态或缓存。
 
 ## 耗时与验证边界
 
@@ -85,6 +85,6 @@ release 技能等待最终候选的必需 CI，只补缺少的原生证据，再
 约耗时 6 分 22 秒。这些是基线观测，不是修改后的实测或延迟保证。本地发布
 准备、registry 等待和消费者安装需单独计时，不能从 tag 构建时长推断。
 
-修改 workflow 后应执行离线选择器/子进程测试、smoke wrapper 对等性测试、
+修改 workflow 后应执行离线选择器/子进程测试、workspace smoke wrapper 对等性测试、
 文档检查及所属 Rust CI/release 拓扑测试程序。托管 runner/toolchain 行为和
 端到端发布需要单独授权的远端执行；静态测试不能证明这些结果。

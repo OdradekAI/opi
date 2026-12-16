@@ -1,0 +1,535 @@
+{
+  "origin": {
+    "file": "phase5-chat-terminal-consumers-repaired.json",
+    "sha256": "49a794c99ccb9c9deb2cadbedbaf447dd3c9c19c5bf773add7459c46cd8b1fc3",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "comparison": {
+    "durable_projection_pairs": 3,
+    "real_agent_cases": 3,
+    "decision": "terminal-repair-verified",
+    "early_tools_and_persistence": false,
+    "terminal_consumer_alignment": true
+  },
+  "durable": {
+    "method": "Recorded SDK event/message projections fed to the frozen real Pi Durable Harness; this is not Pi invoking Rust through a live language bridge.",
+    "limits": [
+      "The source receipts omit diagnostics and source identity/aliasing; the projection uses Faux model identity and preserves recorded content, stop reason, usage, and event sequence.",
+      "The cancel trace models a provider-aborted response; the Durable application cancellation token is not cancelled.",
+      "The timer is explicitly flushed only at the held checkpoint; this does not measure real-time latency or scheduling."
+    ],
+    "observations": [
+      {
+        "side": "pi",
+        "case": "trailer",
+        "after_usage": {
+          "source_trace_public_eof": false,
+          "projection_generator_finished": false,
+          "boundary_winner": "held",
+          "completion": null,
+          "executed": [],
+          "dispatches": 1,
+          "stored_assistants": [],
+          "progress": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "toolUse",
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "error_message": null
+            }
+          ]
+        },
+        "final": {
+          "outcome": {"conversationId": 1, "type": "input", "status": "done", "entry": 7, "id": 8, "answer": 15},
+          "executed": [{"a": "ok", "n": 2}],
+          "dispatches": 2,
+          "stored_assistants": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "toolUse",
+              "input_tokens": 7,
+              "output_tokens": 3,
+              "error_message": null
+            },
+            {
+              "role": "assistant",
+              "content": [{"type": "text", "text": "settled"}],
+              "stop": "stop",
+              "input_tokens": 0,
+              "output_tokens": 2,
+              "error_message": null
+            }
+          ],
+          "tool_results": ["ok"],
+          "replayed": [
+            {"type": "text", "text": "ready"},
+            {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+          ],
+          "answer": "settled",
+          "projection_generator_finished": true,
+          "reports": []
+        }
+      },
+      {
+        "side": "opi",
+        "case": "trailer",
+        "after_usage": {
+          "source_trace_public_eof": false,
+          "projection_generator_finished": false,
+          "boundary_winner": "held",
+          "completion": null,
+          "executed": [],
+          "dispatches": 1,
+          "stored_assistants": [],
+          "progress": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "pending",
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "error_message": null
+            }
+          ]
+        },
+        "final": {
+          "outcome": {"conversationId": 1, "type": "input", "status": "done", "entry": 7, "id": 8, "answer": 15},
+          "executed": [{"a": "ok", "n": 2}],
+          "dispatches": 2,
+          "stored_assistants": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "toolUse",
+              "input_tokens": 7,
+              "output_tokens": 3,
+              "error_message": null
+            },
+            {
+              "role": "assistant",
+              "content": [{"type": "text", "text": "settled"}],
+              "stop": "stop",
+              "input_tokens": 0,
+              "output_tokens": 2,
+              "error_message": null
+            }
+          ],
+          "tool_results": ["ok"],
+          "replayed": [
+            {"type": "text", "text": "ready"},
+            {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+          ],
+          "answer": "settled",
+          "projection_generator_finished": true,
+          "reports": []
+        }
+      },
+      {
+        "side": "pi",
+        "case": "error_after_usage",
+        "after_usage": {
+          "source_trace_public_eof": false,
+          "projection_generator_finished": false,
+          "boundary_winner": "held",
+          "completion": null,
+          "executed": [],
+          "dispatches": 1,
+          "stored_assistants": [],
+          "progress": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "toolUse",
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "error_message": null
+            }
+          ]
+        },
+        "final": {
+          "outcome": {
+            "conversationId": 1,
+            "type": "input",
+            "status": "unanswered",
+            "entry": 7,
+            "id": 8,
+            "reason": "model_error",
+            "detail": "Model response ended with stop reason error"
+          },
+          "executed": [],
+          "dispatches": 1,
+          "stored_assistants": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "error",
+              "input_tokens": 7,
+              "output_tokens": 3,
+              "error_message": null
+            }
+          ],
+          "tool_results": [],
+          "replayed": null,
+          "answer": null,
+          "projection_generator_finished": true,
+          "reports": []
+        }
+      },
+      {
+        "side": "opi",
+        "case": "error_after_usage",
+        "after_usage": {
+          "source_trace_public_eof": false,
+          "projection_generator_finished": false,
+          "boundary_winner": "held",
+          "completion": null,
+          "executed": [],
+          "dispatches": 1,
+          "stored_assistants": [],
+          "progress": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "pending",
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "error_message": null
+            }
+          ]
+        },
+        "final": {
+          "outcome": {
+            "conversationId": 1,
+            "type": "input",
+            "status": "unanswered",
+            "entry": 7,
+            "id": 8,
+            "reason": "model_error",
+            "detail": "Model response ended with stop reason error"
+          },
+          "executed": [],
+          "dispatches": 1,
+          "stored_assistants": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "error",
+              "input_tokens": 7,
+              "output_tokens": 3,
+              "error_message": null
+            }
+          ],
+          "tool_results": [],
+          "replayed": null,
+          "answer": null,
+          "projection_generator_finished": true,
+          "reports": []
+        }
+      },
+      {
+        "side": "pi",
+        "case": "cancel_after_usage",
+        "after_usage": {
+          "source_trace_public_eof": false,
+          "projection_generator_finished": false,
+          "boundary_winner": "held",
+          "completion": null,
+          "executed": [],
+          "dispatches": 1,
+          "stored_assistants": [],
+          "progress": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "toolUse",
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "error_message": null
+            }
+          ]
+        },
+        "final": {
+          "outcome": {
+            "conversationId": 1,
+            "type": "input",
+            "status": "unanswered",
+            "entry": 7,
+            "id": 8,
+            "reason": "model_error",
+            "detail": "Model response ended with stop reason aborted"
+          },
+          "executed": [],
+          "dispatches": 1,
+          "stored_assistants": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "aborted",
+              "input_tokens": 7,
+              "output_tokens": 3,
+              "error_message": null
+            }
+          ],
+          "tool_results": [],
+          "replayed": null,
+          "answer": null,
+          "projection_generator_finished": true,
+          "reports": []
+        }
+      },
+      {
+        "side": "opi",
+        "case": "cancel_after_usage",
+        "after_usage": {
+          "source_trace_public_eof": false,
+          "projection_generator_finished": false,
+          "boundary_winner": "held",
+          "completion": null,
+          "executed": [],
+          "dispatches": 1,
+          "stored_assistants": [],
+          "progress": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "pending",
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "error_message": null
+            }
+          ]
+        },
+        "final": {
+          "outcome": {
+            "conversationId": 1,
+            "type": "input",
+            "status": "unanswered",
+            "entry": 7,
+            "id": 8,
+            "reason": "model_error",
+            "detail": "Model response ended with stop reason aborted"
+          },
+          "executed": [],
+          "dispatches": 1,
+          "stored_assistants": [
+            {
+              "role": "assistant",
+              "content": [
+                {"type": "text", "text": "ready"},
+                {"type": "toolCall", "id": "call_finish", "name": "record", "arguments": {"a": "ok", "n": 2}}
+              ],
+              "stop": "aborted",
+              "input_tokens": 7,
+              "output_tokens": 3,
+              "error_message": null
+            }
+          ],
+          "tool_results": [],
+          "replayed": null,
+          "answer": null,
+          "projection_generator_finished": true,
+          "reports": []
+        }
+      }
+    ]
+  },
+  "agent": [
+    {
+      "probe": "agent_chat_finish_timing",
+      "mode": "observe",
+      "case": "done",
+      "held_ms": 200,
+      "before_tail": {
+        "agent_finished": false,
+        "tool_calls": 0,
+        "events": [
+          {"seq": 0, "phase": "before_tail", "data": {"event": "agent_start"}},
+          {"seq": 1, "phase": "before_tail", "data": {"event": "turn_start"}},
+          {"seq": 2, "phase": "before_tail", "data": {"event": "message_start"}},
+          {"seq": 3, "phase": "before_tail", "data": {"event": "text_delta", "delta": "before tool"}}
+        ]
+      },
+      "final": {
+        "ok": true,
+        "error": null,
+        "tool_calls": 1,
+        "assistants": [
+          {
+            "stop": "tool_use",
+            "raw_stop": "tool_calls",
+            "text": "before tool",
+            "tools": [{"id": "call_record", "name": "record", "arguments": "{\"arg\":\"ok\"}", "arguments_error": null}],
+            "error_message": null,
+            "usage": {"reported": true, "input": 7, "output": 3, "total": 10}
+          }
+        ],
+        "events": [
+          {"seq": 0, "phase": "before_tail", "data": {"event": "agent_start"}},
+          {"seq": 1, "phase": "before_tail", "data": {"event": "turn_start"}},
+          {"seq": 2, "phase": "before_tail", "data": {"event": "message_start"}},
+          {"seq": 3, "phase": "before_tail", "data": {"event": "text_delta", "delta": "before tool"}},
+          {
+            "seq": 4,
+            "phase": "after_tail_release",
+            "data": {
+              "event": "message_end",
+              "message": {
+                "stop": "tool_use",
+                "raw_stop": null,
+                "text": "before tool",
+                "tools": [{"id": "call_record", "name": "record", "arguments": "{\"arg\":\"ok\"}", "arguments_error": null}],
+                "error_message": null,
+                "usage": {"reported": true, "input": 7, "output": 3, "total": 10}
+              }
+            }
+          },
+          {
+            "seq": 5,
+            "phase": "after_tail_release",
+            "data": {"event": "tool_start", "call_id": "call_record", "name": "record", "args": {"arg": "ok"}}
+          },
+          {
+            "seq": 6,
+            "phase": "after_tail_release",
+            "data": {"event": "tool_body", "call_id": "call_record", "args": {"arg": "ok"}, "result": "recorded:ok"}
+          },
+          {
+            "seq": 7,
+            "phase": "after_tail_release",
+            "data": {
+              "event": "tool_end",
+              "call_id": "call_record",
+              "name": "record",
+              "result": [{"type": "text", "text": "recorded:ok"}],
+              "is_error": false
+            }
+          },
+          {"seq": 8, "phase": "after_tail_release", "data": {"event": "turn_end", "tool_results": 1}},
+          {"seq": 9, "phase": "after_tail_release", "data": {"event": "agent_end", "messages": 3}}
+        ]
+      },
+      "peer": {"tail_gate_released": true, "tail_write_accepted": true}
+    },
+    {
+      "probe": "agent_chat_finish_timing",
+      "mode": "observe",
+      "case": "error",
+      "held_ms": 200,
+      "before_tail": {
+        "agent_finished": false,
+        "tool_calls": 0,
+        "events": [
+          {"seq": 0, "phase": "before_tail", "data": {"event": "agent_start"}},
+          {"seq": 1, "phase": "before_tail", "data": {"event": "turn_start"}},
+          {"seq": 2, "phase": "before_tail", "data": {"event": "message_start"}},
+          {"seq": 3, "phase": "before_tail", "data": {"event": "text_delta", "delta": "before tool"}}
+        ]
+      },
+      "final": {
+        "ok": false,
+        "error": {"kind": "provider", "code": "provider_stream_error", "category": "Stream"},
+        "tool_calls": 0,
+        "assistants": [
+          {
+            "stop": "error",
+            "raw_stop": "tool_calls",
+            "text": "before tool",
+            "tools": [{"id": "call_record", "name": "record", "arguments": "{\"arg\":\"ok\"}", "arguments_error": null}],
+            "error_message": "stream error: openai chat stream error",
+            "usage": {"reported": true, "input": 7, "output": 3, "total": 10}
+          }
+        ],
+        "events": [
+          {"seq": 0, "phase": "before_tail", "data": {"event": "agent_start"}},
+          {"seq": 1, "phase": "before_tail", "data": {"event": "turn_start"}},
+          {"seq": 2, "phase": "before_tail", "data": {"event": "message_start"}},
+          {"seq": 3, "phase": "before_tail", "data": {"event": "text_delta", "delta": "before tool"}},
+          {
+            "seq": 4,
+            "phase": "after_tail_release",
+            "data": {
+              "event": "message_end",
+              "message": {
+                "stop": "error",
+                "raw_stop": null,
+                "text": "before tool",
+                "tools": [{"id": "call_record", "name": "record", "arguments": "{\"arg\":\"ok\"}", "arguments_error": null}],
+                "error_message": "stream error: openai chat stream error",
+                "usage": {"reported": true, "input": 7, "output": 3, "total": 10}
+              }
+            }
+          },
+          {"seq": 5, "phase": "after_tail_release", "data": {"event": "turn_end", "tool_results": 0}},
+          {"seq": 6, "phase": "after_tail_release", "data": {"event": "agent_end", "messages": 2}}
+        ]
+      },
+      "peer": {"tail_gate_released": true, "tail_write_accepted": true}
+    },
+    {
+      "probe": "agent_chat_finish_timing",
+      "mode": "observe",
+      "case": "cancel",
+      "held_ms": 200,
+      "before_tail": {
+        "agent_finished": false,
+        "tool_calls": 0,
+        "events": [
+          {"seq": 0, "phase": "before_tail", "data": {"event": "agent_start"}},
+          {"seq": 1, "phase": "before_tail", "data": {"event": "turn_start"}},
+          {"seq": 2, "phase": "before_tail", "data": {"event": "message_start"}},
+          {"seq": 3, "phase": "before_tail", "data": {"event": "text_delta", "delta": "before tool"}}
+        ]
+      },
+      "final": {
+        "ok": false,
+        "error": {"kind": "cancelled"},
+        "tool_calls": 0,
+        "assistants": [],
+        "events": [
+          {"seq": 0, "phase": "before_tail", "data": {"event": "agent_start"}},
+          {"seq": 1, "phase": "before_tail", "data": {"event": "turn_start"}},
+          {"seq": 2, "phase": "before_tail", "data": {"event": "message_start"}},
+          {"seq": 3, "phase": "before_tail", "data": {"event": "text_delta", "delta": "before tool"}},
+          {"seq": 4, "phase": "after_tail_release", "data": {"event": "agent_end", "messages": 1}}
+        ]
+      },
+      "peer": {"tail_gate_released": true, "tail_write_accepted": true}
+    }
+  ]
+}

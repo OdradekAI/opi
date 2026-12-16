@@ -103,7 +103,7 @@ async fn loopback_peer() -> MockServer {
 
 fn pi_observer(name: &str) -> std::process::Command {
     let observer = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts/pi-sdk-conformance/differential/tools")
+        .join("../../scripts/pi-sdk-conformance/differential/tools/hosts")
         .join(name);
     let mut command = std::process::Command::new("node");
     command.arg(observer).env_clear();
@@ -1306,7 +1306,7 @@ async fn upstream_observer<const N: usize>(
     args: [String; N],
 ) -> Value {
     let observer = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts/pi-sdk-conformance/differential/tools")
+        .join("../../scripts/pi-sdk-conformance/differential/tools/providers")
         .join(script);
     let output = tokio::task::spawn_blocking(move || {
         std::process::Command::new("node")

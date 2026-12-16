@@ -9,7 +9,7 @@ import sys
 from operator_config import init_profile, load, resolve, retention_policy
 from operator_catalog import Store, safe_path
 from operator_lifecycle import maintenance_plan, apply_plan, restore
-from operator_flow import REPO, external, compare, prepare, run_prepared
+from operator_flow import REPO, external, compare, export_results, prepare, run_prepared
 from operator_process import OperatorError, write_json
 
 
@@ -52,9 +52,9 @@ def main(argv=None):
             command.add_argument("--execute", action="store_true", help="authorize precisely the frozen operation and retry/batch allowance")
     command = commands.add_parser("compare")
     command.add_argument("--candidate", required=True, type=Path, help="candidate snapshot.json")
-    command.add_argument("--baseline", type=Path, help="explicit pi snapshot.json; otherwise use registered eligible snapshot")
+    command.add_argument("--baseline", type=Path, help="Pi or earlier Opi snapshot.json (omit only for configured Pi lookup)")
     command.add_argument("--out", required=True, type=Path, help="fresh external comparison directory")
-    for action in ("list", "show", "import-index", "pin", "unpin", "retire", "unretire", "archive", "gc", "apply-plan", "restore", "watch"):
+    for action in ("list", "show", "export", "import-index", "pin", "unpin", "retire", "unretire", "archive", "gc", "apply-plan", "restore", "watch"):
         command = commands.add_parser(action)
         command.add_argument("--config", type=Path, default=REPO / ".opi/eval.toml")
         if action == "list":
@@ -64,7 +64,7 @@ def main(argv=None):
                 command.add_argument("--" + key)
             command.add_argument("--limit", type=int, default=100)
             command.add_argument("--offset", type=int, default=0)
-        if action in {"show", "pin", "unpin", "retire", "unretire", "archive", "restore"}:
+        if action in {"show", "export", "pin", "unpin", "retire", "unretire", "archive", "restore"}:
             command.add_argument("--id", required=True)
         if action in {"pin", "unpin", "retire", "unretire"}:
             command.add_argument("--reason", required=True)
@@ -104,6 +104,8 @@ def main(argv=None):
                 result = {"records": store.list(**filters), "workspace": str(store.workspace)}
             elif action == "show":
                 result = store.show(arguments.id)
+            elif action == "export":
+                result = export_results(store, arguments.id, profile, REPO)
             elif action == "import-index":
                 result = store.import_index(safe_path(arguments.index.resolve()))
             elif action in {"pin", "unpin", "retire", "unretire"}:
@@ -159,7 +161,7 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2))
         if isinstance(result, dict) and isinstance(result.get("exit_code"), int):
             return result["exit_code"]
-        return 0 if result.get("status") not in {"stopped", "incomplete"} else 2
+        return 0 if result.get("status") not in {"stopped", "incomplete", "refused"} else 2
     except (OperatorError, OSError, KeyError, ValueError, TypeError, RecursionError, StopIteration):
         # Details are deliberately restricted: exceptions from profile decoding or
         # third-party tools can embed credentials. Command records give safe detail.

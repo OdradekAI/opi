@@ -10,26 +10,12 @@
 .agents/*
 !.agents/skills/
 .agents/skills/*
-!.agents/skills/opi-implement/
-!.agents/skills/opi-implement/**
-!.agents/skills/opi-audit/
-!.agents/skills/opi-audit/**
-!.agents/skills/opi-remediate/
-!.agents/skills/opi-remediate/**
 !.agents/skills/opi-document/
 !.agents/skills/opi-document/**
 !.agents/skills/opi-release/
 !.agents/skills/opi-release/**
-!.agents/skills/opi-realign/
-!.agents/skills/opi-realign/**
-!.agents/skills/opi-research/
-!.agents/skills/opi-research/**
-!.agents/skills/opi-workflow/
-!.agents/skills/opi-workflow/**
-!.agents/skills/opi-eval/
-!.agents/skills/opi-eval/**
-!.agents/skills/opi-slim-tests/
-!.agents/skills/opi-slim-tests/**
+!.agents/skills/opi-align/
+!.agents/skills/opi-align/**
 !.agents/skills/_shared/
 !.agents/skills/_shared/**
 !.agents/skills/README.md
@@ -75,15 +61,6 @@ credentials.toml
 # Release artifacts (uploaded to GitHub Release, not tracked)
 release-notes.md
 /release-artifacts/
-
-# opi-implement transient/recovery state (canonical ledger is tracked)
-.opi-impl-state.json.tmp
-.opi-impl-state.json.replace-backup
-.opi-impl-state.draft.json
-.opi-impl-state.corrupt-*
-.opi-impl-state.*candidate*.json
-.opi-impl-state.*backup*.json
-.opi-impl-state.pre-*.json
 
 .pi
 .serena

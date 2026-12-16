@@ -1,24 +1,69 @@
-# Controlled lifecycle differential
+# SDK behavior comparisons
 
-The TypeScript oracle loads the Pi candidate bound to the material record.
-The replay uses Pi's compiled public `./models` entry and Rust's public
-`Models` with controlled providers. Named barriers expose provider dispatch,
-source EOF, Rust source Drop and result timing for chat. The deferred cases
-sample dispatch arguments, public outcomes and recorder state for fetch and cancel.
+Choose the narrowest check that exercises the calling boundary.
 
-The numbered issues below and their original receipts are in Git.
-[Archived iteration](../../../docs/iterations/README.md#archived-opi-ai-15-alignment)
+| Question | Starting point | Required input |
+|---|---|---|
+| Does a comparator reject a regression? | [Offline checks](#checks) | Synthetic inputs or [captured cases](fixtures/regressions/) |
+| Which tools and results reach the next Agent request? | [Agent source replays](#agent-source-replays) | Isolated build of the requested Pi tree and current Rust executables |
+| Which SDK decision led to the next Agent request? | [Agent context and overflow](#agent-context-and-overflow) | Prepared Pi build or pinned install and a release library log |
+| Does the current Chat adapter keep interleaved text? | [Chat interleaving](#openai-chat-interleaving) | Current Rust test executable |
+| Which symbols does a release expose? | [SDK entries](#pi-161-sdk-compatibility-and-utility-entries) | Matching published install and optional independent inventory |
+| When do provider dispatch, EOF, cancellation and release occur? | [Lifecycle cases](#lifecycle-cases) | [Sealed materials](#record-a-new-candidate) for the historical replay |
 
-The differential tests use frozen inputs in `fixtures/`. The package tests
-read their saved receipts and matching test output in `../evidence/`.
+Use fresh external output paths. A captured example tests the comparator
+or a specific regression. Only matching observations from both implementations
+support a claim about a new target. Check the verdict, differences and
+exceptions even when the command exits successfully.
+
+Regression samples retain the original filename and SHA-256, and the Pi
+revision where recorded. The original reports are recoverable from the Git
+history of `fixtures/`. Keep small positive and negative cases when a contract
+changes. Do not replace an expectation with a fresh run's output.
+`phase1-baseline.json` and `phase5-model-catalog.json` are still inputs to
+the historical freezer.
+
+Pass `--snapshot <prepared-build-or-snapshot>` explicitly to all eight
+terminal protocol comparators. They record `pi_runtime` with the selected
+snapshot, package version and hashes of the files imported by each observer.
+For a prepared build they also verify the source and compiled output before
+and after replay. For a plain snapshot the revision is unknown. Its entry
+hashes identify the files exercised without proving which commit built them.
+The OpenAI Responses observer imports TypeScript directly. The other seven
+use compiled JavaScript. Their source hashes alone cannot identify that code.
+
+## Directories
+
+Start with a replay in the relevant directory. Its comparator and tests
+live beside it. Follow the same directory name under [tools/](tools/) for
+the observer. Shared Pi preparation, release verification and Rust probe
+support live here. Stable inputs stay in [fixtures/](fixtures/).
+
+| Directory | What it exercises |
+|---|---|
+| [agent/](agent/) | Agent dispatch, history, tools, authorization, cancellation and cleanup |
+| [streaming/](streaming/) | Chat streams, argument parsing, transcript, context and overflow |
+| [providers/](providers/) | Provider requests, routing, terminal events and usage |
+| [codex/](codex/) | Codex transport, continuation, reconnects and WebSocket frames |
+| [auth/](auth/) | Credential resolution, OAuth, Radius and Copilot profiles |
+| [catalog/](catalog/) | Model catalogs, classification, images and lookup |
+| [hosts/](hosts/) | First use, lazy dependencies, deferred results and host behavior |
+| [sdk/](sdk/) | Package exports, schemas, CLI, TLS and candidate profiles |
+| [lifecycle/](lifecycle/) | Lifecycle events, telemetry and historical comparisons |
+| [performance/](performance/) | Benchmarks, session retention and soak tests |
+
+Run the file by its path from the repository root. For example, use
+`python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_tool_schema.py --help`.
+For focused unit tests, keep the discovery root below and change the
+filename pattern to select the desired test.
 
 ## Checks
 
-Run on the native Windows toolchain used by this candidate:
+Run from the workspace root. The Python suite includes the Rust driver test.
 
 ```powershell
 python -B scripts/pi-sdk-conformance/differential/tools/test_acceptance_materials.py -v
-node --experimental-import-meta-resolve --test scripts/pi-sdk-conformance/differential/tools/test_inspect_acceptance_materials.mjs
+node --experimental-import-meta-resolve --test scripts/pi-sdk-conformance/differential/tools/test_inspect_acceptance_materials.mjs scripts/pi-sdk-conformance/differential/sdk/test_tls_migration.mjs
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p "test_*.py" -v
 ```
 
@@ -29,7 +74,7 @@ retain their own normal environment and shared incremental cache.
 
 ## Builtin provider routes
 
-`replay_builtin_routes.py` compares the public Pi 1.6.1 factories with Rust
+`providers/replay_builtin_routes.py` compares the public Pi 1.6.1 factories with Rust
 `register_builtin` using the compiler-reported `external_sdk` executable.
 The fixture selects one published record per provider, operation, API and
 base URL. The SDKs send actual HTTPS requests through a loopback CONNECT
@@ -38,7 +83,7 @@ and paths and serves synthetic responses. Use Node 24 and OpenSSL, the pinned
 release snapshot, and a new output directory.
 
 ```text
-python -B scripts/pi-sdk-conformance/differential/replay_builtin_routes.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/providers/replay_builtin_routes.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
 ```
 
 ## Pi 1.6.1 TLS migration
@@ -49,9 +94,9 @@ release and a new output directory.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --release --offline --locked -p opi-ai --test tls_contract --no-run
-node scripts/pi-sdk-conformance/differential/replay_tls_migration.mjs local <pi-install> <tls_contract> <new-dir>
-node scripts/pi-sdk-conformance/differential/replay_tls_migration.mjs verify <new-dir>/local.json
-node --test scripts/pi-sdk-conformance/differential/test_tls_migration.mjs
+node scripts/pi-sdk-conformance/differential/sdk/replay_tls_migration.mjs local <pi-install> <tls_contract> <new-dir>
+node scripts/pi-sdk-conformance/differential/sdk/replay_tls_migration.mjs verify <new-dir>/local.json
+node --test scripts/pi-sdk-conformance/differential/sdk/test_tls_migration.mjs
 ```
 
 The loopback peer uses the existing synthetic `tls_fixtures.rs` certificates
@@ -68,15 +113,15 @@ default-profile call per SDK with redirects disabled. Its result records only
 event metadata, HTTP status and whether the answer was `OK`.
 
 ```text
-node scripts/pi-sdk-conformance/differential/replay_tls_migration.mjs live <pi-install> <tls_contract> <env-file> <new-json>
+node scripts/pi-sdk-conformance/differential/sdk/replay_tls_migration.mjs live <pi-install> <tls_contract> <env-file> <new-json>
 ```
 
 ## Pi 1.6.1 Faux
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-ai --no-default-features --test test_support_tests --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_faux.py --snapshot <release>/pi-1.6.1 --rust-executable <Cargo-reported-test_support_tests> --output <fresh-dir> --rounds 3
-python -B scripts/pi-sdk-conformance/differential/test_faux_replay.py -v
+python -B scripts/pi-sdk-conformance/differential/hosts/replay_faux.py --snapshot <release>/pi-1.6.1 --rust-executable <Cargo-reported-test_support_tests> --output <fresh-dir> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/hosts/test_faux_replay.py -v
 ```
 
 The runner compares the published Faux entry points and Rust's public
@@ -95,7 +140,7 @@ for both consumers and run the controller on the other allowed CPUs.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --release --offline --locked -p opi-ai --no-default-features --test test_support_tests --no-run
-python -B scripts/pi-sdk-conformance/differential/measure_faux_q05.py --snapshot <release>/pi-1.6.1 --rust-executable <release-test_support_tests> --cpu <id> --output <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/performance/measure_faux_q05.py --snapshot <release>/pi-1.6.1 --rust-executable <release-test_support_tests> --cpu <id> --output <fresh-dir>
 ```
 
 The [frozen settings](fixtures/faux-q05.json) select a 1,000-character ASCII
@@ -120,7 +165,7 @@ The scorer takes the nearest-rank p95 and p99 per batch. It computes the
 Rust/Pi ratio of equal-weight mean batch statistics for each metric. A seeded,
 20,000-draw percentile bootstrap resamples whole paired batches and estimates
 the one-sided upper 95% bounds for latency and CPU and lower 95% bounds for
-throughput. The [Q05 limits](../../../docs/iterations/opi-agent-pi-1-6-1/decisions/10-signoff.md#性能预算)
+throughput. The [configured Q05 limits](fixtures/faux-q05.json)
 apply independently to all 24 bounds. The output directory contains the
 release and executable identities, both preflight traces, all warmup and
 scored samples, and the score. Exit 1 records an unmet budget. Invalid runs
@@ -143,16 +188,16 @@ The other two add `--features single` or `--features full` respectively.
 python -B scripts/opi-cargo-cache.py run --target <target> -- build --release --offline --locked --manifest-path <bench>/consumer/Cargo.toml
 ```
 
-Copy [the Pi observer](tools/observe_cold_start_q05.mjs) as `<bench>/observe.mjs`,
-[the launcher source](tools/launch_cold_start_q05.c) as `<bench>/launch.c`,
+Copy [the Pi observer](tools/performance/observe_cold_start_q05.mjs) as `<bench>/observe.mjs`,
+[the launcher source](tools/performance/launch_cold_start_q05.c) as `<bench>/launch.c`,
 and `crates/opi-ai/resources/catalog/providers/anthropic.json` as
 `<bench>/anthropic.json`. Compile the launcher and run the observer and peer
 on separate logical CPUs in a namespace with only loopback enabled.
 
 ```text
 cc -std=c17 -O2 -Wall -Wextra -Werror <bench>/launch.c -o <bench>/launch
-python -B scripts/pi-sdk-conformance/differential/measure_cold_start_q05.py --snapshot <release>/pi-1.6.1 --bench <bench> --output <fresh-dir>
-python -B scripts/pi-sdk-conformance/differential/measure_cold_start_q05.py --output <recorded-dir> --regrade
+python -B scripts/pi-sdk-conformance/differential/performance/measure_cold_start_q05.py --snapshot <release>/pi-1.6.1 --bench <bench> --output <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/performance/measure_cold_start_q05.py --output <recorded-dir> --regrade
 ```
 
 The [policy](fixtures/cold-start-q05.json) checks three pairs per configuration
@@ -183,8 +228,8 @@ observer in the persistent Cargo target with no opi-ai default features.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- build --release --offline --locked --manifest-path <consumer>/Cargo.toml
-python -B scripts/pi-sdk-conformance/differential/measure_catalog_refresh_q05.py --snapshot <release>/pi-1.6.1 --rust <release-observer> --output <fresh-dir>
-python -B scripts/pi-sdk-conformance/differential/measure_catalog_refresh_q05.py --output <recorded-dir> --regrade
+python -B scripts/pi-sdk-conformance/differential/performance/measure_catalog_refresh_q05.py --snapshot <release>/pi-1.6.1 --rust <release-observer> --output <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/performance/measure_catalog_refresh_q05.py --output <recorded-dir> --regrade
 ```
 
 The [policy](fixtures/catalog-refresh-q05.json) generates one shared workload
@@ -205,6 +250,8 @@ draws. Both Rust/Pi upper bounds for wall time and CPU must be at most 1.10.
 
 ### S04/S05 stream and resource soak
 
+Run both soak suites on Linux. Their live observers use `SIGALRM` for timeouts.
+
 Build the public observer under the persistent Linux Cargo target, then run
 the driver against the verified Pi 1.6.1 publication in a loopback-only
 network namespace. Each runtime reuses its model collection across the
@@ -213,8 +260,8 @@ payload, authorization and session marker.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test -p opi-ai --no-default-features --features provider-openai-chat --test resource_soak --release --offline --locked --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_resource_soak.py --snapshot <release>/pi-1.6.1 --rust <release-test-executable> --output <fresh-dir>
-python -B scripts/pi-sdk-conformance/differential/replay_resource_soak.py --output <recorded-dir> --regrade
+python -B scripts/pi-sdk-conformance/differential/performance/replay_resource_soak.py --snapshot <release>/pi-1.6.1 --rust <release-test-executable> --output <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/performance/replay_resource_soak.py --output <recorded-dir> --regrade
 ```
 
 Use `--short` for the three rounds of paired preflight and the long argument
@@ -236,7 +283,7 @@ released. RSS is recorded alongside object and resource counters.
 
 ### S04/S05 transport and registration soak
 
-Use `replay_transport_soak.py` with the pinned Pi 1.6.1 snapshot, a Rust release
+Use `performance/replay_transport_soak.py` with the pinned Pi 1.6.1 snapshot, a Rust release
 test executable and a fresh output directory. The driver uses the public SDKs
 and isolated loopback peers. It runs three preflights before the five
 10,000-call cells at each concurrency (1, 8 and 32), with checks every 1,000
@@ -256,8 +303,8 @@ from the Cargo output to the driver.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --release --offline --locked -p opi-ai --test transport_soak --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_transport_soak.py --snapshot <pi-1.6.1> --rust <executable> --lane codex-auto-fallback --output <new-folder>
-python -B scripts/pi-sdk-conformance/differential/replay_transport_soak.py --regrade --output <new-folder>
+python -B scripts/pi-sdk-conformance/differential/performance/replay_transport_soak.py --snapshot <pi-1.6.1> --rust <executable> --lane codex-auto-fallback --output <new-folder>
+python -B scripts/pi-sdk-conformance/differential/performance/replay_transport_soak.py --regrade --output <new-folder>
 ```
 
 Bedrock uses explicit synthetic signing material and isolated empty AWS profile
@@ -276,9 +323,9 @@ requests, full and incremental input, and completed Close exchanges.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test -p opi-ai --test openai_codex_responses --release --offline --locked --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_session_retention.py --snapshot <release>/pi-1.6.1 --rust-executable <release-test-executable> --output <fresh-dir>
-python -B scripts/pi-sdk-conformance/differential/replay_session_retention.py --regrade <recorded-dir>
-python -B scripts/pi-sdk-conformance/differential/test_session_retention.py -v
+python -B scripts/pi-sdk-conformance/differential/performance/replay_session_retention.py --snapshot <release>/pi-1.6.1 --rust-executable <release-test-executable> --output <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/performance/replay_session_retention.py --regrade <recorded-dir>
+python -B scripts/pi-sdk-conformance/differential/performance/test_session_retention.py -v
 ```
 
 The script creates 10,001 Faux prompt keys, 96 pooled Codex sessions and
@@ -297,18 +344,20 @@ The freezer is offline and verifies the saved raw catalog against its pin.
 It inventories dist/source data, resolves nested dependencies from the actual
 AI importer and distinguishes internal validity from pinned identity. Use
 `--snapshot` to bind an isolated upstream candidate. The default upstream tree
-is `.pi/pi-1.5.0` under `--repo`, which always identifies the Rust workspace.
+is `.pi/pi-1.5.0` under `--repo`, which identifies the Rust workspace. Set
+`$snapshot` to the isolated candidate and `$scratch` to a writable directory
+outside the workspace. Run from the repository root.
 
 ```powershell
 python -B scripts/pi-sdk-conformance/differential/tools/freeze_acceptance_materials.py `
-  --repo D:/Luiz/Odradek/opi `
-  --snapshot C:/Temp/opi-ai-frozen-lock-20261111 `
-  --output C:/Temp/opi-materials-next.json
+  --repo . `
+  --snapshot "$snapshot" `
+  --output "$scratch/materials.json"
 
-python -B scripts/pi-sdk-conformance/differential/run_lifecycle_differential.py `
-  --repo D:/Luiz/Odradek/opi `
-  --materials C:/Temp/opi-materials-next.json `
-  --output C:/Temp/opi-lifecycle-next.json
+python -B scripts/pi-sdk-conformance/differential/lifecycle/run_lifecycle_differential.py `
+  --repo . `
+  --materials "$scratch/materials.json" `
+  --output "$scratch/lifecycle.json"
 ```
 
 Use a fresh schema-v3 materials manifest. It records the absolute upstream path
@@ -320,6 +369,131 @@ before replaying. The runner records three repetitions of each TypeScript case
 and fails on inconsistent observations. Receipts retain build identity, exact
 commands, stdout/stderr, raw traces and comparisons.
 
+## Agent source replays
+
+Use a trusted local Pi tree at the requested revision. Choose the closest
+caller boundary below and reuse the same prepared build across replays.
+The examples use local peers or in-process fixtures and synthetic credentials.
+Source builds cannot establish npm release contents or the full export set.
+
+| Behavior | Runner | Example selection |
+|---|---|---|
+| [Tool declarations](#pi-161-agent-tool-declarations-and-custom-apis) | `agent/replay_agent_public.py` | `--case dynamic` |
+| [API dispatch and declarations](#pi-161-shared-agent-and-ai-call-paths) | `agent/replay_agent_ai_shared.py` | `--case forward` |
+| [Parallel result order](#pi-161-agent-history-and-request-options) | `agent/replay_agent_history_options.py` | `--case parallel-chat` required for source |
+| [Estimate and recovery](#agent-context-and-overflow) | `agent/replay_agent_context_overflow.py` | `--case chat-length-at-clamp` |
+| [Arguments and authorization](#agent-tool-arguments-authorization-and-schema-projection) | `agent/replay_agent_tool_schema.py` | `--case openai-chat-sse/deny` |
+| [Streaming arguments](#pi-161-agent-and-sdk-partial-json) | `agent/replay_agent_partial_json.py` | `--case openai-responses-sse/done-invalid` |
+| [Deferred results](#pi-161-agent-and-sdk-faux-deferred-results) | `agent/replay_agent_faux_deferred.py` | Run the complete in-process lifecycle |
+| [Strict tools and cleanup](#pi-161-agent-and-sdk-strict-tool-session-cleanup) | `agent/replay_agent_strict_cleanup.py` | `--case bedrock-agent-retry` |
+| [Compatibility calls](#pi-161-agent-and-sdk-compatibility-calls) | `agent/replay_agent_compatibility.py` | `--case anthropic-selection` |
+
+For streaming arguments and tool authorization, list the available cases
+before preparing Pi or building Rust. Run `--list-cases` alone.
+
+```text
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_partial_json.py --list-cases
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_tool_schema.py --list-cases
+```
+
+Cases appear in fixture order. Each line gives an exact `--case` ID, a tab
+and its entry points. `SDK` calls the SDK directly. `Agent` starts at the Agent.
+`SDK,Agent` selects both variants with one ID. For example,
+`openai-chat-sse/coercion` exercises the Agent alone and
+`openai-responses-sse/done-invalid` exercises both. The list describes
+available inputs. Only a replay can establish behavior on a specific target.
+
+Prepare once in a fresh directory outside the source. The preparer copies
+build inputs, verifies Pi's catalog pin, runs npm ci with lifecycle scripts
+disabled and compiles the workspace's telemetry, schema, AI and Agent
+packages. Preparation needs the locked dependency cache or registry access.
+Pass `--catalog <models.all.json>` to use a local pinned catalog instead of
+downloading it. Use a trusted source because its build tools execute locally.
+The original tree is left untouched. A clean Git checkout records HEAD and
+input digests. For an unpacked or modified tree the commit remains unknown.
+Check the recorded version and source path against the requested target.
+
+```text
+python -B scripts/pi-sdk-conformance/differential/pi_source.py <pi-source> <new-build>
+```
+
+Follow the [Cargo cache lifecycle](../../../.agents/skills/_shared/references/cargo-cache-lifecycle.md)
+to select and inspect the persistent target. From the first command's
+compiler output take the executable for the agent_event_contract test.
+Capture the second command's JSON lines as UTF-8.
+
+```text
+python scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-agent --test agent_event_contract --no-run
+python scripts/opi-cargo-cache.py run --target <target> -- build --release --offline --locked -p opi-agent -p opi-ai --lib > <cargo-jsonl>
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_public.py --source-build <new-build> --test-binary <agent_event_contract> --output <new-declarations>
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_history_options.py --source-build <new-build> --case parallel-chat <cargo-jsonl> <new-parallel>
+```
+
+The other Cargo log runners use the same argument order as the parallel
+example. These two runs check streaming argument handling and tool
+authorization with separate fixtures.
+
+```text
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_partial_json.py --source-build <new-build> --case openai-chat-sse/coercion --case openai-responses-sse/done-invalid <cargo-jsonl> <new-partial>
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_tool_schema.py --source-build <new-build> --case bedrock-converse-stream/allow --case openai-chat-sse/deny <cargo-jsonl> <new-tools>
+```
+
+Repeat `--case` for exact selections in fixture order, except for the single
+parallel case. The streaming runner includes both SDK and Agent variants
+where available and always checks the parser utilities during verification.
+Strict and compatibility cases keep the whole session group, including its
+cleanup steps. Omit the filter for full coverage and all negative controls.
+A selection runs just the controls applicable to those cases.
+
+Source runs verify by default. For a capture use `--observe-only` with
+`--rounds 1` for declarations, deferred results, strict cleanup or compatibility,
+and `--repeat 1` for other runners. Use a new directory for verification.
+Inspect the exit code, the case list and each runner's comparison output.
+A passing check can include deliberate differences in authorization,
+redaction, request count or lifecycle. Check the recorded traces before
+claiming identical behavior.
+
+For streaming arguments, compare the per-side request and execution counts
+in `graded.json`. Use `cases.json` and `round-1.json` to trace a difference
+to its case and entry point. The [streaming comparator](agent/compare_agent_partial_json.py)
+allows different outcomes for unfinished tool blocks and terminal backfill.
+For tool authorization, inspect `retained` alongside `defects` in each
+`comparison-<round>.json`.
+
+For the six runners covering shared API dispatch, tool arguments,
+streaming arguments, deferred results, cleanup and compatibility, the
+positional release path in the detailed examples is equivalent to
+`--snapshot <release-evidence/pi-1.6.1>`. Keep `--verify` on the shared API
+and tool schema release commands. The older release invocation without
+that flag only records observations or diagnostics.
+
+Each replay checks the prepared workspace links, source, lock and compiled
+output. Use a fresh build after a change. The declaration replay compares
+history, events and sent declarations, normalizing volatile timing and
+representation differences. The parallel replay delays A until B completes,
+checks the B/A notifications and A/B result messages, history and next
+request, then reverses each order separately to test the comparator.
+
+To run just one declaration case, add `--case dynamic` or
+`--case pending-and-continue` to the first replay. Repeat `--case` to select
+both. For either replay, replace `--source-build <new-build>` with
+`--snapshot <release-evidence/pi-1.6.1>` to check the same case against the
+pinned release. Keep the case selection explicit when switching materials.
+The release defaults include custom APIs for declarations and the full AI
+and Agent suites for history. Source builds support the two declaration
+cases and require `--case parallel-chat` for history. The old positional
+`<new-build> <cargo-jsonl> <new-parallel> --parallel-only` command still works.
+
+The declaration and history runners write paired observations to
+`report.json`. For a quick capture add `--observe-only` and optionally
+`--rounds 1` for declarations or
+`--repeat 1` for history. A capture has no verdict. For verification use
+a fresh output path, omit `--observe-only` and check the exit code and
+`verification.json`. Declaration verification writes this file after all
+checks pass. Parallel verification requires at least three rounds, no
+differences and both order mutations detected. The historical `--before`
+mode checks known differences on the old declaration candidate only.
+
 ## Pi 1.6.1 Agent tool declarations and custom APIs
 
 Build the Agent event integration test with the persistent Cargo target.
@@ -327,17 +501,15 @@ Use the test executable reported in the compiler output.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-agent --test agent_event_contract --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_agent_public.py --snapshot <release-evidence/pi-1.6.1> --test-binary <agent_event_contract> --output <new-directory> --rounds 3
-python -B scripts/pi-sdk-conformance/differential/test_agent_public_replay.py -v
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_public.py --snapshot <release-evidence/pi-1.6.1> --test-binary <agent_event_contract> --output <new-directory> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/agent/test_agent_public_replay.py -v
 ```
 
 The runner checks the fixed npm packages and source bytes. A loopback peer
 records the two model request bodies. Each streamed block waits for the Agent
 subscriber before the peer writes the next one. The report includes histories,
 event payloads, and the exact model and replayed assistant API identities. The
-old candidate can be replayed with `--before`. The protected baseline and
-candidate-specific differences are in the
-[implementation record](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md).
+old candidate can be replayed with `--before`.
 
 ## Pi 1.6.1 shared Agent and AI call paths
 
@@ -346,7 +518,7 @@ Run the same commands in Windows and WSL with their persistent targets.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- build --release --offline --locked -p opi-agent -p opi-ai --lib > <cargo-jsonl>
-python -B scripts/pi-sdk-conformance/differential/replay_agent_ai_shared.py <release-evidence/pi-1.6.1> <cargo-jsonl> <new-directory> --repeat 3 --verify
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_ai_shared.py <release-evidence/pi-1.6.1> <cargo-jsonl> <new-directory> --repeat 3 --verify
 ```
 
 The released Pi exports and a standalone consumer of the release libraries
@@ -356,7 +528,6 @@ acknowledgements. The report keeps raw process outputs and histories.
 Verification checks both registration orders, native and simple SDK calls,
 Agent model switches with serialized history, an in-flight route replacement,
 unregistered API errors, and the two declaration timing scenarios.
-[Iteration results](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#108-agent-与-ai-共用调用路径)
 
 ## Pi 1.6.1 Agent history and request options
 
@@ -365,7 +536,7 @@ Run on Windows and WSL with their persistent targets.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- build --release --offline --locked -p opi-agent -p opi-ai --lib > <cargo-jsonl>
-python -B scripts/pi-sdk-conformance/differential/replay_agent_history_options.py <release-evidence/pi-1.6.1> <cargo-jsonl> <new-directory> --repeat 3
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_history_options.py <release-evidence/pi-1.6.1> <cargo-jsonl> <new-directory> --repeat 3
 ```
 
 The runner reuses the transcript and request-utilities fixtures, peers,
@@ -375,24 +546,49 @@ releases it from tool B's completion listener. Compare both actual POSTs
 with the ordered tool results and the delivered Agent events.
 The comparison also runs six mutations covering history, callback timing,
 strict preflight, payload overrides, and tool completion.
-[Iteration results](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#109-agent-跨协议历史与调用选项)
 
-## Pi 1.6.1 Agent context and overflow
+## Agent context and overflow
 
-Use the ordinary release libraries and the published Node packages on each host.
+Reuse the prepared build and release library log from
+[Agent source replays](#agent-source-replays). Choose IDs from
+[the Agent fixture](fixtures/agent-context-overflow.json). Repeat `--case`
+to combine cases in fixture order. For example, these two Agent paths share
+one direct SDK failure input.
 
 ```text
-python -B scripts/opi-cargo-cache.py run --target <target> -- build --release --offline --locked -p opi-agent -p opi-ai --lib > <cargo-jsonl>
-python -B scripts/pi-sdk-conformance/differential/replay_agent_context_overflow.py <release-evidence/pi-1.6.1> <cargo-jsonl> <new-directory> --repeat 3
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_context_overflow.py --source-build <new-build> --case chat-explicit-restart --case chat-explicit-repeated <cargo-jsonl> <new-directory>
 ```
 
-The direct SDK lanes run the full context-estimate and overflow corpora. The
-Agent lane applies a deterministic compacted history through public hooks or
-idle state replacement. The peer records the original task, both POST bodies,
-the output ceilings and the held connections through cancellation. The
-comparison checks hook, subscriber and settled histories and catches six
-deliberate mutations, including excess requests and dropped cancellation usage.
-[Iteration results](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#110-agent-压缩锚点与溢出恢复)
+Selected runs keep the referenced histories, shared recovery inputs and
+matching direct SDK requests. An anchor with `"direct": false` has no
+matching SDK request. A missing required input fails selection. Omit
+`--case` to include the full [context](#context-estimation) and
+[overflow](#overflow) corpora and all Agent cases. For the pinned release,
+replace `--source-build <new-build>` with `--snapshot <release-evidence/pi-1.6.1>`
+or keep the original positional command.
+
+```text
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_context_overflow.py <release-evidence/pi-1.6.1> <cargo-jsonl> <new-directory> --repeat 3
+python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p test_agent_context_overflow.py -v
+```
+
+`report.json` records the target, scope, case IDs, suites and observations.
+Use `--observe-only --repeat 1` for a capture without a verdict. Verification
+requires at least three paired rounds and writes `verification.json`. Any
+unexpected difference returns a nonzero exit. Read the suite and case for
+each difference. A direct SDK failure can coexist with matching Agent traces.
+Full verification checks six deliberate mutations, including excess requests
+and lost cancellation usage. Selected runs check only applicable mutations.
+
+Check the fixture for accepted differences before claiming identical behavior.
+For example, `chat-length-missing` ends with `length` and no reported usage.
+The fixture expects Pi to allow recovery and Opi to stop. Both expectations
+must hold for that case to pass.
+
+The fixture supplies compacted history through public hooks or idle state
+replacement. The comparison covers the original task, request bodies, output
+limits, cancellation, subscriber callbacks and settled history under that
+policy. It does not establish automatic compaction by the default Agent.
 
 ## Pi 1.6.1 Models dispatch
 
@@ -403,15 +599,22 @@ result identity, and unmodified process output.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-ai --test external_sdk --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_models_dispatch.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/catalog/replay_models_dispatch.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p test_models_dispatch_replay.py -v
 ```
 
 The report distinguishes intended protected-header rejection, early wire
 validation, and equivalent single-text encodings from unexpected differences.
-[Iteration results](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#78-sdk-模型分派)
 
 ## Pi 1.6.1 SDK compatibility and utility entries
+
+`sdk/replay_entry_behavior.py`, `streaming/replay_transcript.py` and `streaming/replay_request_utilities.py`
+check the exercised modules and behavior without reading historical documents.
+To check the exact symbol sets for those modules, supply `--entry-map <release.tsv>`
+from an independent inventory for the matching release. The TSV needs
+`package`, `export` (such as `./compat`) and `observed_npm_runtime_symbols`
+(comma and space separated). The `exportCheck` field records the scope and,
+when supplied, the inventory digest. A scenario only covers its selected modules.
 
 Build the two Rust tests through the persistent Cargo target. Use the
 `external_sdk` executable reported by Cargo and the log that binds
@@ -420,8 +623,8 @@ output directory.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-ai --test external_sdk --test oauth_radius --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_entry_behavior.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
-python -B scripts/pi-sdk-conformance/differential/replay_radius_callback.py --snapshot <release-evidence/pi-1.6.1> --cargo-log <build-log> --output <new-directory> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/sdk/replay_entry_behavior.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_radius_callback.py --snapshot <release-evidence/pi-1.6.1> --cargo-log <build-log> --output <new-directory> --rounds 3
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p test_entry_behavior_replay.py -v
 ```
 
@@ -446,7 +649,7 @@ preflight failures.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --offline --locked -p opi-ai --test external_sdk --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_transcript.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/streaming/replay_transcript.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
 ```
 
 The Rust executable runs the ignored
@@ -470,7 +673,7 @@ failure boundary. The snapshots retain both SDKs' original observations.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --offline --locked -p opi-ai --test external_sdk --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_request_utilities.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/streaming/replay_request_utilities.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p test_request_utilities_replay.py -v
 ```
 
@@ -480,7 +683,12 @@ pinned installed packages. The Rust driver compiles against `opi_ai`'s
 public types and runs the exact ignored test
 `paired_request_utilities::observe_pi_1_6_1_request_utilities`.
 
-## Pi 1.6.1 context estimation
+## Context estimation
+
+To compare source behavior, replace `--snapshot <release-evidence/pi-1.6.1>`
+below with `--source-build <new-build>` from
+[Agent source replays](#agent-source-replays). Only the pinned release
+checks the published export set.
 
 `fixtures/context-estimate.json` covers all five functions in
 `@earendil-works/pi-ai/utils/estimate`. It compares public results for text,
@@ -491,8 +699,8 @@ model-facing history. The follow-up calls reuse replies returned by both SDKs
 after usage reporting, no usage, rejection, a truncated stream or cancellation.
 
 ```text
-python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --offline --locked -p opi-ai --test external_sdk --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_context_estimate.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
+python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --offline --locked -p opi-ai --features builtins --test external_sdk --no-run
+python -B scripts/pi-sdk-conformance/differential/streaming/replay_context_estimate.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p test_context_estimate_replay.py -v
 ```
 
@@ -503,19 +711,28 @@ consumer directory with the pinned install on its resolution path. The
 replay stores the original payloads and typed values so equivalent request
 forms and explicit usage defaults can be checked separately.
 
-## Pi 1.6.1 overflow
+## Overflow
+
+For a prepared [source build](#agent-source-replays), replace
+`--snapshot <release-evidence/pi-1.6.1>` with `--source-build <new-build>`.
+Compare diagnostic decisions with and without a window and whole-call retry
+classification. A retry classification alone does not prove a second request.
+The source comparison keeps independent Rust expectations and ignores shifts
+in pattern numbering. The pinned release still checks exports and pattern
+order. The `opencode-decoded-body` input comes from the OpenCode Go example
+in Pi 1.10.0 `packages/ai/src/utils/overflow.ts`.
 
 `fixtures/overflow.json` probes the three public functions in
 `@earendil-works/pi-ai/utils/overflow`, including all 27 pattern entries in
-order. It checks provider diagnostics, cache buckets and the length and
-unknown-usage boundaries. Both public SDKs send requests to an isolated
+the Pi 1.6.1 release. It checks provider diagnostics, cache buckets and
+the length and unknown-usage boundaries. Both public SDKs send requests to an isolated
 loopback peer for Chat Completions, Responses, Anthropic Messages, Gemini,
 Mistral and Bedrock. The replay stores original requests, callback order,
 terminal events, usage, safe failure categories and socket closure.
 
 ```text
-python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --offline --locked -p opi-ai --test external_sdk --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_overflow.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
+python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --offline --locked -p opi-ai --features builtins --test external_sdk --no-run
+python -B scripts/pi-sdk-conformance/differential/streaming/replay_overflow.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p test_overflow_replay.py -v
 ```
 
@@ -535,7 +752,7 @@ The Rust credential supplies the corresponding explicit loopback base.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --offline --locked -p opi-ai --test external_sdk --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_copilot_headers.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_copilot_headers.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory>
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p test_copilot_headers_replay.py -v
 ```
 
@@ -555,11 +772,9 @@ events, results and typed Rust errors.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-ai --test external_sdk --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_mistral.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/providers/replay_mistral.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory> --rounds 3
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p "test_mistral*.py" -v
 ```
-
-[Iteration results](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#86-sdk-mistral-原生与兼容聊天)
 
 ## Pi 1.6.1 Pi Messages
 
@@ -571,7 +786,7 @@ closed while the client was still running.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-ai --test external_sdk --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_pi_messages.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/providers/replay_pi_messages.py --snapshot <release-evidence/pi-1.6.1> --rust-executable <external_sdk> --output <new-directory> --rounds 3
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p "test_pi_messages*.py" -v
 ```
 
@@ -580,7 +795,6 @@ Compile `fixtures/pi-messages-types.mts` in a consumer directory linked to
 the pinned npm install. The report retains the actual request and raw frame
 order, terminal metadata, typed Rust failures and closure checks. A
 comparison difference exits 1. Invalid inputs or a failed probe exit 2.
-[Iteration results](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#87-sdk-pi-messages)
 
 ## Pi 1.6.1 standalone AI CLI
 
@@ -592,8 +806,8 @@ accounting for generated challenge, state, device and callback values.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --locked --offline -p opi-ai --bin opi-ai
-python -B scripts/pi-sdk-conformance/differential/replay_ai_cli.py --snapshot <release>/pi-1.6.1 --rust-executable <opi-ai-binary> --output-dir <fresh-dir>
-python -B scripts/pi-sdk-conformance/differential/test_ai_cli_replay.py
+python -B scripts/pi-sdk-conformance/differential/sdk/replay_ai_cli.py --snapshot <release>/pi-1.6.1 --rust-executable <opi-ai-binary> --output-dir <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/sdk/test_ai_cli_replay.py
 ```
 
 The replay uses a loopback Kimi device endpoint and an OpenRouter callback
@@ -609,8 +823,8 @@ uses the absolute `executable` reported for `external_sdk` by Cargo.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --offline --locked -j 3 -p opi-ai --test external_sdk --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_image_classifiers.py --snapshot <release>/pi-1.6.1 --rust-executable <external_sdk-executable> --output-dir <fresh-dir>
-python -B scripts/pi-sdk-conformance/differential/test_image_classifiers_replay.py -v
+python -B scripts/pi-sdk-conformance/differential/catalog/replay_image_classifiers.py --snapshot <release>/pi-1.6.1 --rust-executable <external_sdk-executable> --output-dir <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/catalog/test_image_classifiers_replay.py -v
 ```
 
 The published Pi imports and the Rust public `Models` entry points use one
@@ -622,9 +836,7 @@ observed and records when a fallback timer released it. For llama.cpp, compare
 independent tokenization and template requests within each completion's setup
 group and preserve the raw arrival order in the trace. The report records
 expected Rust result differences and uses exit 1 for new differences or exit
-2 for invalid inputs or a failed probe. See the [iteration receipt][operation-receipt].
-
-[operation-receipt]: ../../../docs/iterations/opi-agent-pi-1-6-1/evidence/image-classifiers-paired.json
+2 for invalid inputs or a failed probe.
 
 ### Pi 1.6.1 OpenRouter image catalog
 
@@ -635,7 +847,7 @@ Both runtimes use a loopback HTTP peer and synthetic credentials.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --release --offline --locked -j 3 -p opi-coding-agent --lib --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_openrouter_image_catalog.py --snapshot <release>/pi-1.6.1 --pi-archive <coding-agent.tgz> --pi-install <locked-product-install> --rust-executable <opi_coding_agent-test-executable> --rounds 3 --output <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/catalog/replay_openrouter_image_catalog.py --snapshot <release>/pi-1.6.1 --pi-archive <coding-agent.tgz> --pi-install <locked-product-install> --rust-executable <opi_coding_agent-test-executable> --rounds 3 --output <fresh-dir>
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p '*image*replay.py' -v
 ```
 
@@ -647,7 +859,6 @@ separately. A Rust timeout or a terminal that requires the peer to close the
 socket fails verification. The response cases also check empty success,
 malformed JSON, retained partial results and JSON served as `text/plain`.
 The full run verifies the three Pi rounds before starting Rust.
-[Iteration receipt](../../../docs/iterations/opi-agent-pi-1-6-1/evidence/openrouter-image-catalog-paired.json)
 
 ### Pi 1.6.1 OpenRouter product login and profile
 
@@ -662,8 +873,8 @@ network namespace. Each round has isolated user and workspace directories.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test -p opi-coding-agent --release --offline --locked --lib --bin opi --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_openrouter_product.py --snapshot <release>/pi-1.6.1 --pi-install <locked-product-install> --pi-archive <coding-agent.tgz> --output <fresh-pi-dir> --side pi
-python -B scripts/pi-sdk-conformance/differential/replay_openrouter_product.py --snapshot <release>/pi-1.6.1 --pi-install <locked-product-install> --pi-archive <coding-agent.tgz> --rust-cli <opi-test-executable> --rust-tty <opi_coding_agent-test-executable> --output <fresh-paired-dir>
+python -B scripts/pi-sdk-conformance/differential/catalog/replay_openrouter_product.py --snapshot <release>/pi-1.6.1 --pi-install <locked-product-install> --pi-archive <coding-agent.tgz> --output <fresh-pi-dir> --side pi
+python -B scripts/pi-sdk-conformance/differential/catalog/replay_openrouter_product.py --snapshot <release>/pi-1.6.1 --pi-install <locked-product-install> --pi-archive <coding-agent.tgz> --rust-cli <opi-test-executable> --rust-tty <opi_coding_agent-test-executable> --output <fresh-paired-dir>
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p test_openrouter_product_replay.py -v
 ```
 
@@ -672,7 +883,7 @@ the authorization code exchange, public shard, account query and model request
 separately. Held responses let the driver observe persistence, model selection,
 denials, cancellation and socket release before reopening. The paired checks
 also record the old provider-only cache, the Rust account-scoped cache and the
-history sent after an abort. [Iteration receipt](../../../docs/iterations/opi-agent-pi-1-6-1/evidence/openrouter-product-profile-paired.json)
+history sent after an abort.
 
 ### Pi 1.6.1 classifier cache and product routes
 
@@ -682,9 +893,9 @@ build Rust consumers from the exact Cargo-reported release libraries.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --offline --locked -j 3 -p opi-coding-agent --lib > <cargo-jsonl>
-python -B scripts/pi-sdk-conformance/differential/replay_classifier_cache.py <release>/pi-1.6.1 <cargo-jsonl> <fresh-dir>
-python -B scripts/pi-sdk-conformance/differential/replay_classifier_routes.py <release>/pi-1.6.1 <locked-product-install> <pi-coding-agent-tarball> <cargo-jsonl> <fresh-dir>
-python -B scripts/pi-sdk-conformance/differential/test_classifier_replays.py -v
+python -B scripts/pi-sdk-conformance/differential/catalog/replay_classifier_cache.py <release>/pi-1.6.1 <cargo-jsonl> <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/catalog/replay_classifier_routes.py <release>/pi-1.6.1 <locked-product-install> <pi-coding-agent-tarball> <cargo-jsonl> <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/catalog/test_classifier_replays.py -v
 ```
 
 The cache fixture serves different label IDs at one address. It records
@@ -697,20 +908,18 @@ cancelled response closure and session reopen. Formal runs use at least three
 rounds and the complete scenario matrix. For the additional native and lazy
 protocol cases, use the image and classifier replay above with a
 `--release` Cargo test build.
-[Iteration receipt](../../../docs/iterations/opi-agent-pi-1-6-1/evidence/classifier-cache-routes-paired.json)
 
 ## Pi 1.6.1 Telemetry
 
-Use the frozen release evidence tree documented in the
-[implementation record](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md).
+Supply the Pi 1.6.1 source archive, extracted snapshot and matching published install.
 The runner checks the published packages, locks, and the source paths used by
 the probes. Build the Rust examples with the persistent Cargo-cache wrapper.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- build --offline --locked -p opi-ai --example lifecycle_differential
 python -B scripts/opi-cargo-cache.py run --target <target> -- build --offline --locked -p opi-telemetry --example memory_differential
-python -B scripts/pi-sdk-conformance/differential/replay_telemetry.py model-error --snapshot <release-evidence/pi-1.6.1> --rust-driver <lifecycle_differential> --output <model-error.json>
-python -B scripts/pi-sdk-conformance/differential/replay_telemetry.py memory --snapshot <release-evidence/pi-1.6.1> --rust-driver <memory_differential> --output <memory.json>
+python -B scripts/pi-sdk-conformance/differential/lifecycle/replay_telemetry.py model-error --snapshot <release-evidence/pi-1.6.1> --rust-driver <lifecycle_differential> --output <model-error.json>
+python -B scripts/pi-sdk-conformance/differential/lifecycle/replay_telemetry.py memory --snapshot <release-evidence/pi-1.6.1> --rust-driver <memory_differential> --output <memory.json>
 ```
 
 The model cases inject a first chunk event fault or a result attribute fault
@@ -728,7 +937,7 @@ Pass the executable from Cargo's artifact output and a fresh output directory.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-telemetry --no-default-features --test adapter_conformance --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_telemetry_testing.py --snapshot <release-evidence/pi-1.6.1> --rust-driver <adapter_conformance-binary> --profile core --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/lifecycle/replay_telemetry_testing.py --snapshot <release-evidence/pi-1.6.1> --rust-driver <adapter_conformance-binary> --profile core --output <new-directory>
 ```
 
 The replay imports the published package root and `./testing` and runs the
@@ -737,7 +946,6 @@ fixture faults and the open and settled recorder snapshots. It verifies
 cleanup order and retained fault causes, and aligns generated scope IDs and
 numeric ID bases before comparing the recorded span graphs. The summary
 records the assertions and the hashes of each raw pair.
-[Iteration evidence](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#89-sdk-遥测适配器测试)
 
 ### Pi 1.6.1 Telemetry public contracts
 
@@ -749,7 +957,7 @@ that report. The tracing profile also uses the two ordinary release examples.
 ```text
 build --release --offline --locked -p opi-telemetry --no-default-features --lib
 build --release --offline --locked -p opi-telemetry --features opi-telemetry/tracing --example memory_differential -p opi-ai --example lifecycle_differential
-python -B scripts/pi-sdk-conformance/differential/replay_telemetry_public.py --snapshot <release-evidence/pi-1.6.1> --cargo-json <build-report.jsonl> --profile <core-or-tracing> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/lifecycle/replay_telemetry_public.py --snapshot <release-evidence/pi-1.6.1> --cargo-json <build-report.jsonl> --profile <core-or-tracing> --output <new-directory>
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p test_telemetry_public_replay.py -v
 ```
 
@@ -766,7 +974,6 @@ scratch consumer with the verified published Telemetry package and the
 source lock's TypeScript toolchain. Use `--strict --noEmit --target ESNext
 --module nodenext --moduleResolution nodenext`. Removing its four
 `@ts-expect-error` comments must yield four errors at the intended calls.
-[Iteration evidence](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#107-telemetry-公开契约)
 
 ## Interpretation
 
@@ -775,58 +982,52 @@ source lock's TypeScript toolchain. Use `--strict --noEmit --target ESNext
 - `BLOCKED_WITH_RECORDED_OBSERVATIONS` / exit 2: observations were recorded but
   required material provenance is unresolved.
 - `DIFFERENCES_REQUIRE_DECISION` / exit 0: the replay detected differences.
-  The decision records identify accepted differences and their scope.
-  #43 setup decisions ·
-  #44 result timing decision ·
-  #45 terminal timing decision ·
-  #47 result attribute write decision ·
-  #48 first event write decision ·
-  #50 histogram factory failure decision ·
-  #51 request span start failure decision ·
-  #52 first chunk duration recording failure decision ·
-  #54 request duration recording failure decision
+  Review the case comparisons and the caller impact before claiming agreement.
 - `SHARED_OBSERVATIONS_PASS` / exit 0: the recorded checks passed in every
   case and the replay reported zero differences.
 - Stale/changed materials stop replay or invalidate its result.
 
 ## Retained partials
 
-The [partial replay](replay_partial_aliases.py) compares gated OpenAI Chat and
+The [partial replay](streaming/replay_partial_aliases.py) compares gated OpenAI Chat and
 Faux events against a sealed `partial_aliases` Rust test executable. Build the
 test with `test -p opi-ai --test partial_aliases --no-run --locked --offline`
 through the shared Cargo-cache wrapper. Preserve the executable reported by
-Cargo and its SHA-256. Supply the #102 materials, local Pi Git repository,
+Cargo and its SHA-256. Supply matching sealed materials, local Pi Git repository,
 executable, SHA-256 and a new evidence path to the replay. The program
 verifies the original lock and compiled Pi tree, checks each selected source
-against the pinned Pi Git revision, and records three runs per side. Archived
-issue #103 contains the case and observations.
-
-The #103 receipt records the pre-#104 Chat order and uses its archived test
-source and executable. The live Rust alias test follows the repaired order.
+against the pinned Pi Git revision, and records three runs per side. The
+[alias sample](fixtures/regressions/partial-aliases.json) retains the earlier
+Chat order. The live Rust alias test follows the repaired order.
 
 ## OpenAI Chat interleaving
 
-The [interleaving replay](replay_chat_interleaving.py) checks one fixture with
-ordinary and whitespace-only text after a tool delta. Supply `--before-materials`
+The [interleaving replay](streaming/replay_chat_interleaving.py) checks one fixture with
+ordinary and whitespace-only text after a tool delta. Run
+`streaming/replay_chat_interleaving.py --current-rust <openai_chat_interleaved>` with
+the Cargo-reported test executable to check current event order, previews,
+finish timing, final blocks and next requests against the captured Pi trace.
+This single-sided regression does not execute Pi or Durable.
+
+The historical comparison requires the original `api/openai.rs` mapper
+and sealed builds from that period. Supply `--before-materials`
 and `--after-materials`, their sealed Rust `--before-build` and `--after-build`
 receipts, `--pi-repo`, and a fresh `--output`. Each Rust receipt identifies the
 cache-wrapper command and Cargo-reported executable, the executable's SHA-256,
 and the bound mapper, test and fixture hashes. The Pi snapshot and its original
 lock are shared. The report retains public events, both Chat HTTP request
 bodies, the Anthropic assistant payload and the frozen Durable projection.
-#104 case and receipts
 
 ## OpenAI Chat output limits
 
-The [output-limit replay](replay_chat_output_limits.py) runs the same model,
+The [output-limit replay](streaming/replay_chat_output_limits.py) runs the same model,
 messages, compatibility settings and loopback replies through native, simple
 and injected-auth calls. Build `openai_chat_output_limits` through the shared
 Cargo-cache wrapper with `test -p opi-ai --test openai_chat_output_limits
---no-run --locked --offline`. Supply the #104 `--materials`, the recorded
+--no-run --locked --offline`. Supply the sealed `--materials`, the recorded
 `--rust-build`, the local `--pi-repo`, and a new `--output`. The replay checks
 both Chat limit field names, all 42 complete JSON bodies, resolver use, and the
-result of each call. See the issue for the build receipt fields and source
-identities. #105 case and receipts
+result of each call.
 
 ## Lifecycle cases
 
@@ -864,8 +1065,6 @@ and records finish calls, wrapper Drop and tracing diagnostics. With this
 fault, Rust reports one write failure and ends the span through the
 in-memory backend. A separate Rust test also fails the finish attempt
 and checks both warnings and the successful model result.
-#46 original fault trace ·
-#47 span completion
 
 `models-first-chunk-event-write-failure` injects one failed
 `pi.ai.first_chunk` event write while observing public `Start`. With the
@@ -877,7 +1076,6 @@ comparison reports the difference in business outcome as well as source
 release, telemetry and host diagnostics.
 The accepted difference for this single write failure preserves the provider
 outcome in Rust and reports the observer failure to the host.
-#48 first event write decision
 
 `models-request-duration-histogram-creation-failure` fails creation of
 `pi.ai.request.duration` once on a fresh recorder. The traces sample
@@ -890,8 +1088,6 @@ After moving instrument creation ahead of span start, both drivers record
 zero request spans at every checkpoint. The accepted difference covers
 public call delivery, subsequent provider execution and the host
 diagnostic for this single factory fault.
-#49 startup failure observation ·
-#50 startup order and decision
 
 `models-request-span-start-failure` fails one `pi.ai.request` start after
 four successful instrument creations. Both calls return a handle, dispatch
@@ -902,7 +1098,6 @@ reports one startup WARN and reaches natural source EOF and Drop, public
 `Done` and a matching successful result. The accepted difference covers
 the public business result, source exit and host diagnostics for this single
 pre-dispatch span start fault.
-#51 span start failure decision
 
 `models-first-chunk-duration-record-failure` emits `Done` as the first
 source event and fails one `pi.ai.first_chunk.duration` record after the
@@ -914,19 +1109,16 @@ until natural source EOF and Drop. The accepted difference covers terminal
 timing, source exit, span status and attributes, duration measurements and
 host diagnostics for this single typed record error on a terminal first
 event.
-#52 recording failure decision
 
 `models-request-duration-record-failure` injects one failed
 `pi.ai.request.duration` record after the real source EOF and final span
 attributes. The traces check `stop` and `usage.input` at the fault and
 retain source cleanup, recorded metrics, span state and host diagnostics.
-Both sides deliver the successful `Done` and matching result. The #53
-baseline records both request spans open. The #54 replay records the Rust
+Both sides deliver the successful `Done` and matching result. The original
+baseline records both request spans open. The repaired replay records the Rust
 span settled with one backend finish, the original stop and the original
 WARN. Pi remains open at the bounded checkpoint. The accepted difference
 covers span settlement and host diagnostics for this single typed fault.
-#53 recording failure baseline ·
-#54 completion repair
 
 `models-missing-provider` requests the same absent route on both sides.
 `models-auth-setup-failure` registers a provider on each side and releases a
@@ -942,20 +1134,16 @@ per call, the pending handle and ready message, and one `pi.ai.poll`
 child of the caller span per call. Both sides record two duration samples per
 poll and add token and cost counters only for the ready result. The
 traces retain the span state and measurement names at result return and
-the settled records at the following checkpoint. The #96 replay records
+the settled records at the following checkpoint. The replay records
 the timing difference at the ungated result checkpoint.
-#55 replay ·
-#96 decision
 
 `models-deferred-result-before-source-eof` uses one ready zero-wait
 fetch with gates before source `Done` and before EOF. Both runtimes
 can deliver the outcome while the source is held and the poll span is open.
 Releasing EOF settles the poll and the Rust driver observes source Drop.
-The #97 replay used the old Rust fetch path, which waited for source EOF,
+The earlier replay used the old Rust fetch path, which waited for source EOF,
 and also exercised the early readiness path and the Durable Harness on
-the original-lock #89 snapshot.
-#56 replay ·
-#97 decision
+the original-lock snapshot.
 
 `models-deferred-local-cancel-after-done` cancels the local fetch at
 the same held EOF gate. Both backends receive the cancellation state
@@ -963,10 +1151,8 @@ and their scripted source waits for the gate. Rust releases the source
 and settles the poll with its cached ready result. The Pi source and
 poll settle after the driver releases EOF. Both keep the remote cancel
 entry unused and return the ready message on an explicit refetch with
-the original handle. #98 retains the local cleanup and poll timing
+the original handle. The comparison retains the local cleanup and poll timing
 difference for cancellation after a successful cached terminal.
-#57 replay ·
-#98 decision
 
 `models-deferred-local-cancel-before-done` cancels one zero-wait fetch
 after `Start`, with the successful terminal gate still closed. The Pi
@@ -976,11 +1162,9 @@ and returns a typed `Cancelled` failure carrying an `Aborted` message.
 The settled poll records agree. Pi reads the source result and finishes
 the span after the public await. Rust drops the source and settles the
 span before returning. Both leave remote cancel unused and explicitly
-refetch the ready result on the original handle. #99 retains the typed
+refetch the ready result on the original handle. The comparison retains the typed
 result channel, diagnostic and local cleanup differences and verifies
 the Durable application abort path on the same Pi snapshot.
-#58 replay ·
-#99 decision
 
 `models-deferred-remote-cancel-then-fetch` obtains a handle from the compiled
 Pi Faux provider and pairs it with Rust's scripted deferred backend. Each
@@ -989,10 +1173,9 @@ telemetry, then one failed fetch of the same handle. The cancel emits no SDK
 AI telemetry. The first replay fails on missing provider and model IDs in
 the Rust error message. The repair uses the handle as the identity for a
 synthesized failure before any partial. The replay compares the repaired
-payload, final poll attributes, request duration and counters. The #59 replay
-captures the first-chunk difference before the #60 repair. #93 replays the
-current case and checks how Durable handles both diagnostics.
-#59 replay and repair
+payload, final poll attributes, request duration and counters. The negative
+control retains the missing first-chunk observation. The Durable probe
+checks how the caller handles both diagnostics.
 
 `models-deferred-auth-setup-failure` holds authentication before dispatch
 for one zero-wait fetch. Each side reaches the resolver once with an open
@@ -1002,16 +1185,12 @@ both this case and the refetch after remote cancel. The repaired Rust
 observer records one first-chunk event and duration sample on the first
 typed failure. The comparator requires both observations. Result channels,
 typed causes and diagnostics remain visible as differences.
-#60 replay and repair
 
-#95 reproduces this case on the #89 materials and checks the disposition
-of all 24 frozen cases. #100 retains the typed `AuthFailed` result and
+The comparator retains the typed `AuthFailed` result and
 current diagnostic as intentional differences. The pinned Durable Harness
-records each diagnostic and settles the #60 input as `unanswered/model_error`
+records each diagnostic and settles the failed fetch as `unanswered/model_error`
 with zero retries. The resolver 503 control retries once under either
 diagnostic. The SDK and Durable receipts preserve the distinct error text.
-#95 targeted replay ·
-#100 caller verification and decision
 
 `models-deferred-positive-wait` passes a `50` ms wait and an independent
 `25` ms handle hint to a controlled backend. Each public call dispatches
@@ -1019,18 +1198,14 @@ once and stays pending while its backend source holds the first event.
 The first release returns `deferred` with the original handle. A second
 explicit call returns the ready message after its own release. The paired
 case checks both settled poll records and zero remote cancel calls.
-#61 replay
 
 `models-deferred-handle-expiry` uses a ready job with expiry metadata and
 three explicit zero-wait fetches. Just before expiry and with the Rust
 clock omitted, both SDKs resolve auth, dispatch once and return the same
 ready payload and settled poll measurements. At equality Rust returns a
 `Config` failure before auth or dispatch. Frozen Pi forwards the handle
-after auth and Faux returns the ready payload. The targeted #91 replay
-reuses the #89 materials and matches its expiry case exactly. Opi
+after auth and Faux returns the ready payload. Opi
 delegates expiry by default and preserves the caller's opt-in cutoff.
-#62 replay ·
-#91 expiry decision
 
 `models-deferred-handle-route-mismatch` changes the provider, model and
 API independently on one job handle. Pi resolves auth and dispatches each
@@ -1039,11 +1214,9 @@ and dispatch. The direct Rust validator returns `Unsupported` for provider
 and API and `RouteMismatch` for model. The fourth fetch uses the original
 handle and returns the same ready payload on both sides. The rejection
 stage, result channel, diagnosis and route labels remain recorded.
-#92 replays the same fetch case and compares explicit cancel. Faux
+A second check compares explicit cancel. Faux
 accepts all three mismatched cancels and changes the original job's
 state. Opi rejects them before auth and the original handle stays usable.
-#63 replay ·
-#92 route decision
 
 `models-deferred-unknown-job-id` changes only the job ID. The Rust handle
 validator accepts the route and both SDKs resolve auth and dispatch the
@@ -1051,21 +1224,18 @@ zero-wait fetch once. Both backends report a missing job, with matching
 error payload fields and settled poll measurements. The original handle
 still returns the ready payload on a second explicit fetch. The result
 channel, fixture cause and diagnostic remain in the raw comparison.
-#64 replay
 
-#93 repeats #64 and #59 on the #89 materials. The frozen Durable Harness
+The frozen Durable Harness
 classifies the four exact diagnostics as `model_error` with no retry or
 remote cancel. Rust's public result preserves the scripted backend's
 cause and its message classifies as terminal. The `Config` diagnostic
 reflects the fixture's mapping of a backend job state.
-#93 classification decision
 
-The #65 replay of both cases uses the same original-lock Pi snapshot.
+The replay of both cases uses the same original-lock Pi snapshot.
 The Rust provider and API mismatch rows name the missing registration
 in the fetch error and poll status. The model mismatch, original handle
-refetch, and complete unknown-job-ID case match #64. The public Rust
+refetch, and complete unknown-job-ID case remain unchanged. The public Rust
 contract test also checks the registration diagnostic on explicit cancel.
-#65 replay
 
 In `models-deferred-stream-source-cleanup`, both current public calls
 deliver `Done` and public EOF with source EOF held. Background execution
@@ -1073,36 +1243,28 @@ releases the source and settles the poll after EOF, including when the
 consumer stops after `Done` or public EOF. The current Rust trace also
 checks that `result_after_cleanup()` remains pending at the gate and
 that the poll settles once after the source is released.
-[Pi 1.6.1 replay and commands](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#13-deferred-终态取消与响应源释放)
 
-The #67 and #74 runs recorded the older direct and started Rust
+Earlier runs recorded the older direct and started Rust
 collectors. The direct collector's final `next()` waited at the source
 gate. The started collector drained in the background and joined
 that work before public EOF or its result.
-#67 baseline ·
-#74 started Done replay
 
-#101 and #102 captured those previous completion and Drop contracts on
-the #89 materials. The comparator supports those original frozen traces
+The comparator supports those captured completion and Drop traces
 alongside the current public stream observations.
 Set `OPI_LIFECYCLE_DRIVER` to the current Cargo-reported executable to
 run the Python subprocess tests against that build.
-#101 replay and decisions ·
-#102 repair and before/after replay
 
 The result-only consumer probe runs Pi Durable against the same frozen
 source snapshot. It holds the pending and ready fetch tails while the
 application schedules the next poll and writes the answer. Run it with
 `node --conditions=source --experimental-strip-types` followed by the probe
 path and `--snapshot <path>`.
-#75 consumer proof ·
-[Probe](tools/observe_deferred_result_consumer.mjs)
+
+[Probe](tools/hosts/observe_deferred_result_consumer.mjs)
 
 `models-deferred-ready-before-source-eof` reuses the result timing fixture
 and calls `Models::fetch_deferred` on Rust. The comparator requires both outcomes
 at the held EOF gate with the poll open, followed by source release and settled telemetry.
-
-#76 paired replay
 
 The deferred failure consumer probe runs the pinned Durable Harness on the
 same snapshot. It exercises transient and quota errors, two overflow paths,
@@ -1110,89 +1272,86 @@ a provider abort and an application abort during a fetch. Use the same Node
 flags and `--snapshot` argument as the result-only consumer probe. The public
 Rust failure-input test emits the corresponding `CallFailure` observations
 with `--nocapture`.
-#78 classification proof ·
-[Probe](tools/observe_deferred_failure_consumer.mjs)
+
+[Probe](tools/hosts/observe_deferred_failure_consumer.mjs)
 
 The overflow alignment checks both diagnostics through the public predicate,
 deferred failure input and whole-call retry tests. The lifecycle replay
 binds the updated Rust source to the same original-lock snapshot.
-#79 overflow alignment
 
 The legacy provider abort control compares the preserved `Aborted` message
 with the same frozen Durable observation. The Rust readiness test checks
 the caller's live token and poll settlement after the held tail releases.
-#80 abort alignment
 
 The retry classification proof evaluates the same diagnostic inputs with
 the frozen Pi predicate and overflow gate. The Rust deferred controls read
 the canonical message classification and the typed cause retry flag.
-#81 retry classification
 
 The Responses failure probe feeds the same synthetic `response.failed`
 fixtures through the pinned Pi OpenAI, Azure and Codex SSE entries. Run
 `node --conditions=source` followed by the probe path and `--snapshot <path>`.
 The Rust wire control records the explicit whole-call decision, prepared
 acquisition seal, partial message and telemetry settlement.
-#82 Responses failures ·
-[Probe](tools/observe_responses_failed.mjs)
+
+[Probe](tools/codex/observe_responses_failed.mjs)
 
 The top-level SSE error probe uses the same snapshot and Node flags. It
 exercises named and data-only SDK errors and the Codex field precedence.
 The Rust fixtures check public failures, whole-call request counts, and
 Codex WebSocket reconnect and continuation boundaries.
-#83 SSE error classification ·
-[Probe](tools/observe_responses_error.mjs)
+
+[Probe](tools/codex/observe_responses_error.mjs)
 
 The Codex connection-limit probe reuses the same snapshot and flags.
 The shared fixture records the sends before SSE handoff, the cached
 increment and full input, the subsequent session call and the failed
 POST budget. The Rust loopback controls exercise post-Upgrade acquisition
 and cancellation of the active fallback.
-#84 Codex fallback ·
-[Probe](tools/observe_codex_connection_limit.mjs)
+
+[Probe](tools/codex/observe_codex_connection_limit.mjs)
 
 The Codex failed-response probe replays the same nested recovery frames
 as the Rust loopback test. It records the shared retry budgets, cached
 input, the final failure status and the distinct outcomes after a public
 text delta. Use the same Node flags and snapshot.
-#85 Codex recovery ·
-[Probe](tools/observe_codex_failed_recovery.mjs)
+
+[Probe](tools/codex/observe_codex_failed_recovery.mjs)
 
 The Codex terminal probe replays 16 shared frame sequences on both
 transports with the same Node flags and snapshot. The paired Rust
 controls exercise terminal status, usage, response identity, diagnostic
 round trips, SSE release and cached WebSocket continuation.
-#86 Codex terminals ·
-[Probe](tools/observe_codex_terminal.mjs)
+
+[Probe](tools/codex/observe_codex_terminal.mjs)
 
 The Codex WebSocket idle-input probe uses the native Node WebSocket
 against a loopback peer. It batches the first terminal with its tail
 and verifies the next result, raw callbacks, Ping/Pong order, and
 cached input. Run it with the same Node flags and snapshot.
-#87 pooled Codex input ·
-[Probe](tools/observe_codex_websocket_idle.mjs)
+
+[Probe](tools/codex/observe_codex_websocket_idle.mjs)
 
 The Codex WebSocket identity probe delivers the old terminal after the
 peer receives the second create. It records the nested response ID,
 usage, raw callback order and next-turn continuation. Run it with the
 same Node flags and snapshot.
-#88 post-send terminals ·
-[Probe](tools/observe_codex_websocket_identity.mjs)
+
+[Probe](tools/codex/observe_codex_websocket_identity.mjs)
 
 The Codex WebSocket idle-timeout probe uses a loopback peer with continuous
 Ping or Pong, silence, progress events, and a slow raw callback. It records
 the Close code and reason, current terminal, and the next session route.
 Run it with the same Node flags and snapshot.
-#89 application idle timeout ·
-[Probe](tools/observe_codex_websocket_idle_timeout.mjs)
 
-The Codex session cleanup probe reuses the #89 frames with the same
+[Probe](tools/codex/observe_codex_websocket_idle_timeout.mjs)
+
+The Codex session cleanup probe reuses the idle-timeout frames with the same
 snapshot and Node flags. It calls the public package cleanup export after
 two sessions fall back to SSE. A healthy pooled connection controls for
 cleanup scope. The Rust test awaits `Models::cleanup_session_resources`
 and records the effects, next requests and results.
-#90 session cleanup ·
-[Probe](tools/observe_codex_session_fallback_cleanup.mjs)
+
+[Probe](tools/codex/observe_codex_session_fallback_cleanup.mjs)
 
 The Pi 1.6.1 Codex transport replay runs the published AI SDK and Rust `Models`
 against the same loopback peer script. It records upgrades, `response.create`
@@ -1200,13 +1359,11 @@ frames, decoded SSE POST bodies, callbacks, public events and Close exchanges.
 It verifies reuse in all three WebSocket modes, reconnect after idle loss,
 cached continuation recovery, bounded rejection retries, early SSE fallback,
 post-output transport loss, and cancellation on WebSocket or fallback SSE.
-See the [iteration](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#65-codex-websocket-与-sse)
-for the paired receipt and observed cleanup differences.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --offline --locked -p opi-ai --test openai_codex_responses --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_codex_transport.py --snapshot <release>/pi-1.6.1 --rust-driver <openai_codex_responses-test-executable> --output <fresh-dir> --rounds 3
-python -B scripts/pi-sdk-conformance/differential/test_codex_transport_replay.py -v
+python -B scripts/pi-sdk-conformance/differential/codex/replay_codex_transport.py --snapshot <release>/pi-1.6.1 --rust-driver <openai_codex_responses-test-executable> --output <fresh-dir> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/codex/test_codex_transport_replay.py -v
 ```
 
 ### Codex continuation and SSE retry budgets
@@ -1219,15 +1376,15 @@ exchanges. Selected responses stay open until the consumer cancels.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --offline --locked -p opi-ai --lib > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-dir> --rounds 3
-python -B scripts/pi-sdk-conformance/differential/compare_codex_continuation.py <capture-dir> <comparison-json>
+python -B scripts/pi-sdk-conformance/differential/codex/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-dir> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/codex/compare_codex_continuation.py <capture-dir> <comparison-json>
 ```
 
 Explicit retry limits use the public Rust prepared-call entry. The report
 records its admissions for explicit SSE and verifies that a WS-family call
 spends its SSE budget inside the same call. The replay supplies a synthetic
 bearer and runs on loopback. WSL can use a network namespace with only
-loopback enabled. See the [iteration record](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#117-codex-额外重试与续接分支).
+loopback enabled.
 
 ### Codex Upgrade authentication and interleaved text
 
@@ -1240,14 +1397,13 @@ history, public event indexes, actual wire frames, and peer-observed release.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test -p opi-ai --test openai_codex_responses --release --offline --locked --no-run > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-dir> --suite ws-frames --rounds 3
-python -B scripts/pi-sdk-conformance/differential/compare_codex_ws_frames.py <capture-dir> <comparison-json>
+python -B scripts/pi-sdk-conformance/differential/codex/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-dir> --suite ws-frames --rounds 3
+python -B scripts/pi-sdk-conformance/differential/codex/compare_codex_ws_frames.py <capture-dir> <comparison-json>
 ```
 
 Use `--pi-only` to establish the published baseline without linking the Rust
 consumer. The comparator checks the recorded trace hashes and rejects altered
 credentials, frame indexes, continuation, history, release and terminal order.
-[Iteration record](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#120-codex-websocket-握手鉴权与交织文本)
 
 ### Codex history signatures
 
@@ -1261,17 +1417,16 @@ after text, and cancellation followed by full replay.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test -p opi-ai --test openai_codex_responses --release --offline --locked --no-run > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-pi-dir> --suite signatures --pi-only
-python -B scripts/pi-sdk-conformance/differential/compare_codex_signatures.py <fresh-pi-dir> <pi-comparison-json>
-python -B scripts/pi-sdk-conformance/differential/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-paired-dir> --suite signatures
-python -B scripts/pi-sdk-conformance/differential/compare_codex_signatures.py <fresh-paired-dir> <paired-comparison-json>
+python -B scripts/pi-sdk-conformance/differential/codex/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-pi-dir> --suite signatures --pi-only
+python -B scripts/pi-sdk-conformance/differential/codex/compare_codex_signatures.py <fresh-pi-dir> <pi-comparison-json>
+python -B scripts/pi-sdk-conformance/differential/codex/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-paired-dir> --suite signatures
+python -B scripts/pi-sdk-conformance/differential/codex/compare_codex_signatures.py <fresh-paired-dir> <paired-comparison-json>
 ```
 
 The observer loads the published Chat Completions module before starting the
 call deadline. Each replay runs three rounds by default. The comparer rejects
 changes to item IDs, phases, history and continuation, raw rejection and event
 order, and peer-observed release.
-[Iteration record](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#121-codex-历史文本签名回放)
 
 ### Codex mixed WebSocket text and binary JSON
 
@@ -1284,16 +1439,15 @@ order without an artificial delay.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test -p opi-ai --test openai_codex_responses --release --offline --locked --no-run > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-pi-dir> --suite mixed-ws --pi-only
-python -B scripts/pi-sdk-conformance/differential/compare_codex_mixed_ws.py <fresh-pi-dir> <pi-comparison-json>
-python -B scripts/pi-sdk-conformance/differential/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-paired-dir> --suite mixed-ws
-python -B scripts/pi-sdk-conformance/differential/compare_codex_mixed_ws.py <fresh-paired-dir> <paired-comparison-json>
+python -B scripts/pi-sdk-conformance/differential/codex/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-pi-dir> --suite mixed-ws --pi-only
+python -B scripts/pi-sdk-conformance/differential/codex/compare_codex_mixed_ws.py <fresh-pi-dir> <pi-comparison-json>
+python -B scripts/pi-sdk-conformance/differential/codex/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-paired-dir> --suite mixed-ws
+python -B scripts/pi-sdk-conformance/differential/codex/compare_codex_mixed_ws.py <fresh-paired-dir> <paired-comparison-json>
 ```
 
 The comparer checks text and tool item IDs, message and decode order,
 empty and invalid JSON, actual history and continuation, and cancellation
 both before fragment completion and after a public text delta.
-[Iteration record](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#122-codex-websocket-混发文本帧与二进制-json)
 
 ### Codex proxy and saved OAuth
 
@@ -1311,10 +1465,10 @@ before the paired sequence.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test -p opi-ai --release --offline --locked --test openai_codex_responses --no-run > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-pi-dir> --suite connect-retry --product-install <locked-install> --product-archive <coding-agent.tgz> --fixture-tls <fixture-directory> --pi-only
-python -B scripts/pi-sdk-conformance/differential/compare_codex_connect_retry.py <fresh-pi-dir> <pi-grade.json> --pi-only
-python -B scripts/pi-sdk-conformance/differential/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-paired-dir> --suite connect-retry --product-install <locked-install> --product-archive <coding-agent.tgz> --fixture-tls <fixture-directory>
-python -B scripts/pi-sdk-conformance/differential/compare_codex_connect_retry.py <fresh-paired-dir> <paired-grade.json>
+python -B scripts/pi-sdk-conformance/differential/codex/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-pi-dir> --suite connect-retry --product-install <locked-install> --product-archive <coding-agent.tgz> --fixture-tls <fixture-directory> --pi-only
+python -B scripts/pi-sdk-conformance/differential/codex/compare_codex_connect_retry.py <fresh-pi-dir> <pi-grade.json> --pi-only
+python -B scripts/pi-sdk-conformance/differential/codex/replay_codex_continuation.py <release-install>/pi-1.6.1 <release-cargo-log> <fresh-paired-dir> --suite connect-retry --product-install <locked-install> --product-archive <coding-agent.tgz> --fixture-tls <fixture-directory>
+python -B scripts/pi-sdk-conformance/differential/codex/compare_codex_connect_retry.py <fresh-paired-dir> <paired-grade.json>
 ```
 
 The verifier maps WSS Upgrade and HTTPS POST to the actual origin-side TCP
@@ -1336,7 +1490,7 @@ with loopback enabled where available.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --release --offline --locked -p opi-coding-agent --lib --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_codex_profile.py --product-install <locked-install> --product-archive <coding-agent.tgz> --ai-archive <pi-ai.tgz> --rust-driver <release-lib-test-executable> --fixture-tls <fixture-directory> --output <fresh-dir> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/codex/replay_codex_profile.py --product-install <locked-install> --product-archive <coding-agent.tgz> --ai-archive <pi-ai.tgz> --rust-driver <release-lib-test-executable> --fixture-tls <fixture-directory> --output <fresh-dir> --rounds 3
 ```
 
 The same runner has an explicit, single-round access-only mode. Use
@@ -1352,40 +1506,31 @@ in-memory poll open. The Rust stop after public EOF now observes a
 completed source drain. The controls compare ready result fields and
 check dispatch with the original handle, zero wait and zero remote
 cancels.
-#69 stop baseline ·
-#70 direct EOF drain
 
 The Rust resumption controls drop a pending final `next()` future while
 keeping the direct collector. Both `result()` and `.start()` poll the same
 held tail before the EOF gate is released. The started worker also does
 so after its consumer is dropped. The controls check natural EOF, source
 release, one settled poll and the cached ready fields where observable.
-#71 resumption replay
 
-Use `observe_upstream.mjs --case <case> --snapshot <path>` for the raw
+Use `tools/lifecycle/observe_upstream.mjs --case <case> --snapshot <path>` for the raw
 `lazyStream` cases `lazy-no-consumption`, `lazy-stop-consumption` and
 `lazy-setup-failure-phases`. The raw construction counter measures the
 `lazyStream` setup callback. The public replay measures provider dispatch
 in the completion cases and resolver entry in the controlled auth failure.
-See the source-tail repair report (`phase5-ordinary-source-tail.md`)
-for the historical completion traces and
-#43
-for the paired public replay.
+The [lifecycle controls](fixtures/regressions/lifecycle-controls.json) retain the raw setup cases.
 
 The Chat finish probes hold `finish_reason`, usage, `[DONE]` and HTTP EOF
-separately. `replay_chat_finish_timing.py` checks eight matched request pairs
-on sealed Rust/Pi inputs; `replay_chat_finish_consumers.py` checks a real Opi
+separately. `streaming/replay_chat_finish_timing.py` checks eight matched request pairs
+on sealed Rust/Pi inputs; `streaming/replay_chat_finish_consumers.py` checks a real Opi
 Agent call and recorded-event projections into the frozen real Durable
 Harness. Both repeat observations three times and refuse to overwrite an
-existing receipt. Their historical #107 verdict was **repair-required**, with
+existing receipt. The original verdict was **repair-required**, with
 `strict_alignment=false`; passing these observation checks does not accept
 the timing differences. The consumer runner rejects source drift against
 the Agent build receipt before merging current observation inputs.
-See #107
-for the original tool/storage consequences and scope limits.
 
-
-### Repaired Chat terminal boundary (#108)
+### Repaired Chat terminal boundary
 
 The Pi 1.5.0 Chat timing and consumer receipts verify the historical contract:
 finish/usage remain pending; sentinel or valid EOF settles; late failures
@@ -1397,17 +1542,15 @@ and scopes its comparison explicitly; partial aliasing is not hidden by
 normalization or claimed as aligned.
 
 To reproduce that revision, use its source-bound executable and material
-manifest with `replay_chat_finish_timing.py` and
-`replay_chat_finish_consumers.py`. Historical `phase5-chat-finish-*` receipts
-remain #107's pre-repair evidence and intentionally fail the comparator. The
+manifest with `streaming/replay_chat_finish_timing.py` and
+`streaming/replay_chat_finish_consumers.py`. The [early completion checkpoints](fixtures/regressions/premature-finish.json)
+intentionally fail the repaired contract. The
 unit suite checks that rejection, leaked responses, early tools/storage,
 wrong results, cancellation ends, source drift and overwrite refusal.
-See #108
-for current proof and the original-source archive mapping.
 
 ### Schema corpus for Pi 1.6.1
 
-Run `python -B scripts/pi-sdk-conformance/differential/replay_schema_corpus.py
+Run `python -B scripts/pi-sdk-conformance/differential/sdk/replay_schema_corpus.py
 --snapshot <pi-1.6.1> --cargo-log <cache-wrapper-log> --output <new-directory>`
 from the repository root. The snapshot lives under the installed oracle root.
 Use a Cargo cache-wrapper log containing one `opi-ai` library feature profile.
@@ -1416,7 +1559,6 @@ The runner verifies the released package, source archive and all Draft 7 and
 compares validation, ordered errors, coerced values and post-coercion errors.
 It requires the pinned upstream expected failures and records numeric
 representation differences by case.
-[Commands and evidence](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#18-schema-双-draft-语料收尾)
 
 ### Schema draft and annotation controls for Pi 1.6.1
 
@@ -1425,7 +1567,7 @@ stdout as `<release-cargo-log>`.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --locked --offline -p opi-ai --lib
-python -B scripts/pi-sdk-conformance/differential/replay_schema_corpus.py --snapshot <release-install>/pi-1.6.1 --cargo-log <release-cargo-log> --release --draft-controls --output <new-external-directory>
+python -B scripts/pi-sdk-conformance/differential/sdk/replay_schema_corpus.py --snapshot <release-install>/pi-1.6.1 --cargo-log <release-cargo-log> --release --draft-controls --output <new-external-directory>
 ```
 
 The report gives the per-file case counts, diagnostics for the nine upstream
@@ -1435,7 +1577,6 @@ explicit format assertions, metadata and evaluation annotations. The two
 observers share the fixture bytes and check the original input and the
 converted value through the public validators. The runner fails on control
 verdict, conversion or diagnostic mismatches and retains the traces.
-[Commands and evidence](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#105-schema-draft-7-与-2020-12)
 
 ### Schema number and declaration boundaries for Pi 1.6.1
 
@@ -1444,7 +1585,7 @@ Save the cache wrapper's stdout as `<release-cargo-log>`.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --locked --offline -p opi-ai --lib
-python -B scripts/pi-sdk-conformance/differential/replay_schema_boundaries.py --snapshot <release-install>/pi-1.6.1 --cargo-log <release-cargo-log> --output <new-external-directory>
+python -B scripts/pi-sdk-conformance/differential/sdk/replay_schema_boundaries.py --snapshot <release-install>/pi-1.6.1 --cargo-log <release-cargo-log> --output <new-external-directory>
 ```
 
 Both probes read the original Draft 7 and 2020-12 bignum fixtures and the
@@ -1454,7 +1595,6 @@ outcomes, ordered diagnostics, coercion, the serialized values and the
 binary64 bits. The Pi probe calls `parse`. The Rust probe composes `coerce`
 and `errors` using the public SDK. The report identifies the existing native
 integer and JSON number spelling differences.
-[Commands and evidence](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#102-schema-大数与非法声明)
 
 ### Schema formats and builders for Pi 1.6.1
 
@@ -1463,7 +1603,7 @@ cache wrapper's stdout as `<release-cargo-log>`.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --locked --offline -p opi-ai --lib
-python -B scripts/pi-sdk-conformance/differential/replay_schema_formats_builders.py --snapshot <release-install>/pi-1.6.1 --cargo-log <release-cargo-log> --output <new-external-directory>
+python -B scripts/pi-sdk-conformance/differential/sdk/replay_schema_formats_builders.py --snapshot <release-install>/pi-1.6.1 --cargo-log <release-cargo-log> --output <new-external-directory>
 ```
 
 The probes read one expanded JSON fixture. They exercise the 21 exported
@@ -1473,7 +1613,6 @@ recompile the serialized JSON before comparing checks, diagnostics and
 conversion. The runner requires three identical Pi traces and a Rust
 release build. It records each retained case with its expected result on
 both sides, including Pi's conversion of some JSON values to host bigints.
-[Commands and evidence](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#103-schema-公开-formats-与构造器)
 
 ### Schema static types and host values for Pi 1.6.1
 
@@ -1483,7 +1622,7 @@ toolchain. Save the cache wrapper's stdout as `<release-cargo-log>`.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --locked --offline -p opi-ai --lib
-python -B scripts/pi-sdk-conformance/differential/replay_schema_static_host.py --snapshot <release-install>/pi-1.6.1 --tsc <native-tsc> --cargo-log <release-cargo-log> --output <new-external-directory>
+python -B scripts/pi-sdk-conformance/differential/sdk/replay_schema_static_host.py --snapshot <release-install>/pi-1.6.1 --tsc <native-tsc> --cargo-log <release-cargo-log> --output <new-external-directory>
 ```
 
 The TypeScript consumer resolves the public npm declarations from a staged
@@ -1501,7 +1640,6 @@ declarations and inputs. The report requires three identical Pi traces and
 compares check results, diagnostic order, conversion, validation after
 conversion and serialization. It lists host-only inputs and the expected
 differences when Pi converts a shared JSON input to a host value.
-[Commands and evidence](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#104-schema-staticunsafe-与-javascript-宿主值)
 
 ## Pi 1.6.1 provider dependencies
 
@@ -1511,7 +1649,7 @@ Cargo target, and retain the wrapper log with its compiler artifact records.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --locked --offline -p opi-ai --test external_sdk --test public_utilities
-python -B scripts/pi-sdk-conformance/differential/replay_provider_wire.py --snapshot <release-install>/pi-1.6.1 --cargo-log <saved-wrapper-log> --output <new-external-directory>
+python -B scripts/pi-sdk-conformance/differential/providers/replay_provider_wire.py --snapshot <release-install>/pi-1.6.1 --cargo-log <saved-wrapper-log> --output <new-external-directory>
 ```
 
 The replay runs the identified `external_sdk` executable three times. Each
@@ -1649,13 +1787,13 @@ IDs across both representations, including precedence and the length limit.
 
 ### SDK credential queries for Pi 1.6.1
 
-`replay_get_auth.py` runs the exact `auth_contracts` test executable reported
+`auth/replay_get_auth.py` runs the exact `auth_contracts` test executable reported
 by Cargo. Use the following with the persistent target and an explicit
 Pi 1.6.1 release snapshot.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-ai --test auth_contracts
-python -B scripts/pi-sdk-conformance/differential/replay_get_auth.py --snapshot <pi-1.6.1> --cargo-log <saved-cargo-output> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_get_auth.py --snapshot <pi-1.6.1> --cargo-log <saved-cargo-output> --output <new-directory>
 ```
 
 The same peer serves synthetic OAuth refreshes for the published
@@ -1670,7 +1808,7 @@ Cargo runs also assert Rust's expectations with the loopback peer.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-ai --test builtin_native_scoped --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_cloud_lookup.py --snapshot <pi-1.6.1> --cargo-log <saved-cargo-output> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/catalog/replay_cloud_lookup.py --snapshot <pi-1.6.1> --cargo-log <saved-cargo-output> --output <new-directory>
 ```
 
 The replay runs `lookup::builtin_cloud_options_select_auth_before_lookup_and_dispatch`
@@ -1690,7 +1828,7 @@ run checks the Rust half.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-ai --test external_sdk --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_lazy_responses.py --snapshot <pi-1.6.1> --cargo-log <saved-cargo-output> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/hosts/replay_lazy_responses.py --snapshot <pi-1.6.1> --cargo-log <saved-cargo-output> --output <new-directory>
 ```
 
 The replay selects `provider_dependencies::lazy_responses::public_responses_defers_first_send_and_preserves_requested_reasoning`.
@@ -1707,7 +1845,7 @@ Rust selects compiled adapters through Cargo features.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-ai --test external_sdk --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_lazy_bedrock_oauth.py --snapshot <pi-1.6.1> --cargo-log <saved-cargo-output> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/hosts/replay_lazy_bedrock_oauth.py --snapshot <pi-1.6.1> --cargo-log <saved-cargo-output> --output <new-directory>
 ```
 
 The named `bedrock_and_oauth_registration_cancel_failure_and_reuse` test runs
@@ -1728,7 +1866,7 @@ Pass the frozen 1.6.1 npm snapshot, the matching source workspace with its
 locked `esbuild` and Miniflare install, and the Bun 1.4.4 binary.
 
 ```text
-python scripts/pi-sdk-conformance/differential/replay_lazy_hosts.py --snapshot <release>/pi-1.6.1 --tooling <locked-source>/pi-1.6.1 --bun <bun-1.4.4> --cargo-log <build.log> --output <fresh-dir>
+python scripts/pi-sdk-conformance/differential/hosts/replay_lazy_hosts.py --snapshot <release>/pi-1.6.1 --tooling <locked-source>/pi-1.6.1 --bun <bun-1.4.4> --cargo-log <build.log> --output <fresh-dir>
 ```
 
 The runner uses the same loopback peer for the Rust candidate, the published
@@ -1761,13 +1899,13 @@ release libraries and the public SDK.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build -p opi-ai --lib --release --offline --locked > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_host_first_use.py bind-native --cargo-log <release-cargo-log> --output <native>
-python -B scripts/pi-sdk-conformance/differential/replay_host_first_use.py prepare --snapshot <release>/pi-1.6.1 --tooling <locked-source>/pi-1.6.1 --bun <bun> --stage <observed>
-python -B scripts/pi-sdk-conformance/differential/replay_host_first_use.py prepare --snapshot <release>/pi-1.6.1 --tooling <locked-source>/pi-1.6.1 --bun <bun> --stage <stock> --stock
-python -B scripts/pi-sdk-conformance/differential/replay_host_first_use.py capture --stage <observed> --output <pi-only> --rounds 3
-python -B scripts/pi-sdk-conformance/differential/replay_host_first_use.py capture --stage <stock> --output <stock-control> --rounds 1
-python -B scripts/pi-sdk-conformance/differential/replay_host_first_use.py capture --stage <observed> --output <paired> --rounds 3 --rust <native>/host-first-use
-python -B scripts/pi-sdk-conformance/differential/replay_host_first_use.py validate --baseline <pi-only> --stock <stock-control> --paired <paired> --output <verdict.json>
+python -B scripts/pi-sdk-conformance/differential/hosts/replay_host_first_use.py bind-native --cargo-log <release-cargo-log> --output <native>
+python -B scripts/pi-sdk-conformance/differential/hosts/replay_host_first_use.py prepare --snapshot <release>/pi-1.6.1 --tooling <locked-source>/pi-1.6.1 --bun <bun> --stage <observed>
+python -B scripts/pi-sdk-conformance/differential/hosts/replay_host_first_use.py prepare --snapshot <release>/pi-1.6.1 --tooling <locked-source>/pi-1.6.1 --bun <bun> --stage <stock> --stock
+python -B scripts/pi-sdk-conformance/differential/hosts/replay_host_first_use.py capture --stage <observed> --output <pi-only> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/hosts/replay_host_first_use.py capture --stage <stock> --output <stock-control> --rounds 1
+python -B scripts/pi-sdk-conformance/differential/hosts/replay_host_first_use.py capture --stage <observed> --output <paired> --rounds 3 --rust <native>/host-first-use
+python -B scripts/pi-sdk-conformance/differential/hosts/replay_host_first_use.py validate --baseline <pi-only> --stock <stock-control> --paired <paired> --output <verdict.json>
 ```
 
 Use `host-first-use.exe` on Windows. Keep WSL staging on its native filesystem.
@@ -1778,7 +1916,6 @@ The stock control uses the published bytes as installed. Measured builds
 prepend a single evaluation counter to each of three copied package modules.
 The profiles include linked Bedrock in standalone Bun, split Node Worker,
 and browser and Node-compatible builds in workerd.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#125-宿主并发首次加载与失败重试)
 
 ### Pi 1.6.1 Cloudflare Worker binding and AI Gateway
 
@@ -1790,13 +1927,13 @@ Its HTTPS calls use an allowlisted CONNECT peer and a temporary fixture CA.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build -p opi-ai --lib --release --offline --locked > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_cloudflare_gateway.py bind-native <release-cargo-log> <native>
-python -B scripts/pi-sdk-conformance/differential/replay_cloudflare_gateway.py prepare <release>/pi-1.6.1 <locked-source>/pi-1.6.1 <programs>
-python -B scripts/pi-sdk-conformance/differential/replay_cloudflare_gateway.py capture <programs> <profile> <baseline>/<profile>/<round>
-python -B scripts/pi-sdk-conformance/differential/replay_cloudflare_gateway.py capture <programs> <profile> <paired>/<profile>/<round>/pi
-python -B scripts/pi-sdk-conformance/differential/replay_cloudflare_gateway.py capture <programs> <profile> <paired>/<profile>/<round>/rust --native <native>/native.json
-python -B scripts/pi-sdk-conformance/differential/compare_cloudflare_gateway.py <baseline> <paired> <verdict.json>
-python -B scripts/pi-sdk-conformance/differential/test_cloudflare_gateway_replay.py
+python -B scripts/pi-sdk-conformance/differential/providers/replay_cloudflare_gateway.py bind-native <release-cargo-log> <native>
+python -B scripts/pi-sdk-conformance/differential/providers/replay_cloudflare_gateway.py prepare <release>/pi-1.6.1 <locked-source>/pi-1.6.1 <programs>
+python -B scripts/pi-sdk-conformance/differential/providers/replay_cloudflare_gateway.py capture <programs> <profile> <baseline>/<profile>/<round>
+python -B scripts/pi-sdk-conformance/differential/providers/replay_cloudflare_gateway.py capture <programs> <profile> <paired>/<profile>/<round>/pi
+python -B scripts/pi-sdk-conformance/differential/providers/replay_cloudflare_gateway.py capture <programs> <profile> <paired>/<profile>/<round>/rust --native <native>/native.json
+python -B scripts/pi-sdk-conformance/differential/providers/compare_cloudflare_gateway.py <baseline> <paired> <verdict.json>
+python -B scripts/pi-sdk-conformance/differential/providers/test_cloudflare_gateway_replay.py
 ```
 
 Run rounds 1 through 3 for each of `workerd-browser` and `workerd-node`. Finish
@@ -1806,7 +1943,6 @@ per runtime. It sends SSE keepalive comments after the held text chunk and
 watches for the connection to close before disposing of the Worker. The
 comparator verifies the provider path, auth headers, request body, response
 headers, event order, result usage, cancellation and the next successful call.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#126-cloudflare-worker-binding-与-ai-gateway)
 
 ### Pi 1.6.1 standalone coding agent CLI
 
@@ -1819,7 +1955,7 @@ for the target during compilation. Supply `--bun-target` with that version's
 matching baseline executable to compile from local inputs.
 
 ```text
-python -B scripts/pi-sdk-conformance/differential/prepare_full_pi_cli.py --source <source.tar.gz> --product <coding-agent.tgz> --ai <ai.tgz> --bun <bun> --npm-cache <npm-cache> --output <new-pi-build>
+python -B scripts/pi-sdk-conformance/differential/sdk/prepare_full_pi_cli.py --source <source.tar.gz> --product <coding-agent.tgz> --ai <ai.tgz> --bun <bun> --npm-cache <npm-cache> --output <new-pi-build>
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build -p opi-coding-agent --bin opi --release --offline --locked > <release-cargo-log>
 ```
 
@@ -1830,11 +1966,11 @@ Anthropic keychain target before running the native binary. On WSL use a
 local-only network namespace with loopback enabled.
 
 ```text
-python -B scripts/pi-sdk-conformance/differential/replay_full_pi_cli.py --pi <pi-build> --output <baseline>
-python -B scripts/pi-sdk-conformance/differential/replay_full_pi_cli.py --pi <pi-build> --output <paired-pi>
-python -B scripts/pi-sdk-conformance/differential/replay_full_pi_cli.py --rust <release-bin> --cargo-log <release-cargo-log> --output <paired-rust>
-python -B scripts/pi-sdk-conformance/differential/compare_full_pi_cli.py --baseline <baseline> --pi <paired-pi> --pi-build <pi-build> --rust <paired-rust> --before <pre-fix-rust-capture> --output <verdict.json>
-python -B scripts/pi-sdk-conformance/differential/test_full_pi_cli_replay.py
+python -B scripts/pi-sdk-conformance/differential/sdk/replay_full_pi_cli.py --pi <pi-build> --output <baseline>
+python -B scripts/pi-sdk-conformance/differential/sdk/replay_full_pi_cli.py --pi <pi-build> --output <paired-pi>
+python -B scripts/pi-sdk-conformance/differential/sdk/replay_full_pi_cli.py --rust <release-bin> --cargo-log <release-cargo-log> --output <paired-rust>
+python -B scripts/pi-sdk-conformance/differential/sdk/compare_full_pi_cli.py --baseline <baseline> --pi <paired-pi> --pi-build <pi-build> --rust <paired-rust> --before <pre-fix-rust-capture> --output <verdict.json>
+python -B scripts/pi-sdk-conformance/differential/sdk/test_full_pi_cli_replay.py
 ```
 
 The comparator uses three independent rounds for each paired runtime and
@@ -1843,13 +1979,12 @@ capture one round using `--rounds 1` with the preserved pre-fix binary and
 its Cargo log. The 23 scenarios cover offline help and model listing,
 relocation, actual requests with API-key, bearer and SigV4 authentication,
 terminal output, CLI exit codes and reopening after a denied request.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#127-pi-cli-单文件)
 
 ### Consecutive Radius browser callbacks in Pi 1.6.1
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-ai --test oauth_radius --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_radius_callback.py --snapshot <release>/pi-1.6.1 --cargo-log <build.log> --output <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_radius_callback.py --snapshot <release>/pi-1.6.1 --cargo-log <build.log> --output <fresh-dir>
 ```
 
 `radius_browser_token_non_ok_fails_typed_without_echo` checks an HTTP 400 token
@@ -1858,7 +1993,7 @@ waits for the exchange, gets 502 or 200, and frees the port for the next login.
 The probe checks both requests per login and records only redaction and result
 flags. `--expect-pre-fix --rounds 1` verifies the recorded failure on the
 pre-fix Cargo artifact. The pinned source suite can preload
-`tools/radius_callback_connection.mjs` with `--import` to close each browser
+`tools/auth/radius_callback_connection.mjs` with `--import` to close each browser
 callback connection when running the source tests with Node 24.13.0 on WSL.
 
 ### Radius login links and token validity in Pi 1.6.1
@@ -1867,7 +2002,7 @@ Use the same `oauth_radius` build log to run both interaction tests against
 the published Radius provider and `Models.getAuth`.
 
 ```text
-python -B scripts/pi-sdk-conformance/differential/replay_radius_interaction.py --snapshot <release>/pi-1.6.1 --cargo-log <build.log> --output <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_radius_interaction.py --snapshot <release>/pi-1.6.1 --cargo-log <build.log> --output <fresh-dir>
 ```
 
 The peer counts discovery, device starts, exchanges and refreshes. The link
@@ -1882,7 +2017,7 @@ For a sealed pre-fix binary, pass `--case endpoint` or `--case expiry` with
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-ai --test radius_builtin_catalog --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_radius_catalog_auth.py --snapshot <release>/pi-1.6.1 --cargo-log <build.log> --output <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_radius_catalog_auth.py --snapshot <release>/pi-1.6.1 --cargo-log <build.log> --output <fresh-dir>
 ```
 
 Both runtimes call their public Models refresh API against one loopback peer.
@@ -1895,7 +2030,7 @@ real-expiry guard and offline credential access separately. Use
 extra rotation with 330 seconds remaining.
 
 ```text
-python -B scripts/pi-sdk-conformance/differential/replay_radius_catalog_lifecycle.py --snapshot <release>/pi-1.6.1 --cargo-log <build.log> --output <fresh-dir>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_radius_catalog_lifecycle.py --snapshot <release>/pi-1.6.1 --cargo-log <build.log> --output <fresh-dir>
 ```
 
 The two lifecycle tests hold the response to the actual token POST, cancel or
@@ -1912,8 +2047,8 @@ missing Rust cache.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-coding-agent --bin opi --no-run
-python -B scripts/pi-sdk-conformance/differential/replay_radius_profile.py --snapshot <release>/pi-1.6.1 --pi-install <locked-product-install> --pi-archive <earendil-works-pi-coding-agent-1.6.1.tgz> --rust-driver <Cargo-reported-opi-test-executable> --output <fresh-dir> --rounds 3
-python -B scripts/pi-sdk-conformance/differential/test_radius_profile_replay.py -v
+python -B scripts/pi-sdk-conformance/differential/auth/replay_radius_profile.py --snapshot <release>/pi-1.6.1 --pi-install <locked-product-install> --pi-archive <earendil-works-pi-coding-agent-1.6.1.tgz> --rust-driver <Cargo-reported-opi-test-executable> --output <fresh-dir> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/auth/test_radius_profile_replay.py -v
 ```
 
 The replay starts the locked Pi CLI and the Rust config, listing and RPC
@@ -1934,7 +2069,7 @@ the pinned release and the source mirror with its locked dependencies installed.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <target> -- test --offline --locked -p opi-coding-agent --test custom_provider_map
-python -B scripts/pi-sdk-conformance/differential/replay_configured_auth.py --snapshot <pi-1.6.1> --source <source-mirror> --cargo-log <saved-cargo-output> --output <new-directory>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_configured_auth.py --snapshot <pi-1.6.1> --source <source-mirror> --cargo-log <saved-cargo-output> --output <new-directory>
 ```
 
 The same loopback peer sees Anthropic Messages, OpenAI Chat Completions and
@@ -1952,16 +2087,18 @@ host. The peer captures HTTP and WebSocket request bodies and serves SSE or
 Smithy events. It uses synthetic credentials.
 
 ```text
-python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --offline --locked -p opi-ai -p opi-agent --lib
-python -B scripts/pi-sdk-conformance/differential/replay_agent_tool_schema.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --repeat 3 --verify
+python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --offline --locked -p opi-ai -p opi-agent --lib > <release-cargo-log>
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_tool_schema.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --repeat 3 --verify
 ```
 
 The comparison checks registration, authorization and execution arguments,
 zero execution after denial, progress and result ordering, and the tool
 fields seen by the peer on every request. It records approved differences
 such as redacted errors and the raw observation hook. Full verification also
-runs nine negative controls. Use `--select <substring>` for a focused replay.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#106-agent-工具参数授权与-schema-投影)
+runs nine negative controls. Use `--case <route>/<scenario>` for exact matching.
+The earlier `--select <substring>` filter remains available. The Bedrock
+adapter uses its own HTTP client, so its requests are observed at the local
+endpoint without supplying a custom fetch callback.
 
 ## Pi 1.6.1 Agent and SDK partial JSON
 
@@ -1970,22 +2107,20 @@ The runner links an external consumer against those release libraries.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --offline --locked -p opi-ai -p opi-agent --lib > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_agent_partial_json.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --repeat 3
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_partial_json.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --repeat 3
 ```
 
-The comparison reuses the JSON cases from section 19 and the two long streams
-from section 94. Six loopback routes pause at selected argument frames until
+The comparison reuses the parser fixtures and two long argument streams. Six loopback routes pause at selected argument frames until
 the consumer has read the event. Faux uses the same 32-character slices and
 pacing on both runtimes. The comparator checks final arguments, Agent authority,
 terminal events, and the tool history received in the next model request.
 It also checks that it rejects six mutations of the recorded observations.
-To grade an existing capture again, run `compare_agent_partial_json.py <capture>`.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#111-agent-与-ai-共用路径的部分-json)
+To grade an existing capture again, run `agent/compare_agent_partial_json.py <capture>`.
 
 The OpenAI Responses SSE cases also alternate 32-character fragments from two
 function calls. The SDK and Agent observations retain the output index, raw
 fragments, final tool IDs and the results sent in the next request.
-On Linux, run `measure_tool_arguments_q05.py --interleaved` with the release
+On Linux, run `performance/measure_tool_arguments_q05.py --interleaved` with the release
 `tool_arguments_q05` executable to measure that SDK workload. The scorer uses
 the combined JSON byte count of the two calls. Regrade it with
 `--interleaved --regrade <capture>`.
@@ -1997,7 +2132,7 @@ verify the declared grammar, the streamed JSON wrapper, the two final
 arguments, and both closing positions. Repeat the same flags for `--regrade`.
 The allocation observer runs on Windows and Linux.
 
-Pass `--event-cost` to `replay_agent_partial_json.py` for the two SSE routes.
+Pass `--event-cost` to `agent/replay_agent_partial_json.py` for the two SSE routes.
 Select `--event-route codex-responses-websocket` for the same workload over
 a real WebSocket upgrade and two `response.create` messages.
 The Agent subscribers serialize each public event and record its size and
@@ -2006,7 +2141,7 @@ and the custom and function outputs in the next provider request. For the
 real product CLI projection use the sealed Pi and Rust binaries:
 
 ```text
-node scripts/pi-sdk-conformance/differential/tools/replay_product_event_cost.mjs <pi-binary> <opi-binary> <new-external-directory> 3
+node scripts/pi-sdk-conformance/differential/tools/performance/replay_product_event_cost.mjs <pi-binary> <opi-binary> <new-external-directory> 3
 ```
 
 The product runner uses an Azure loopback endpoint, synthetic credential,
@@ -2020,7 +2155,7 @@ snapshots against the Rust public parser. It runs separately from consumption
 of assistant events.
 
 ```text
-python -B scripts/pi-sdk-conformance/differential/replay_streaming_json_changes.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/streaming/replay_streaming_json_changes.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
 ```
 
 ## Pi 1.6.1 Agent and SDK Faux deferred results
@@ -2031,7 +2166,7 @@ Models and Agent APIs.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --offline --locked -p opi-ai -p opi-agent --lib > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_agent_faux_deferred.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_faux_deferred.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
 ```
 
 The in-process fixture checks the model, original input, wait behavior,
@@ -2040,7 +2175,6 @@ Agent checks include queued continuation with a ready text reply and explicit
 delivery of a fetched tool reply through the host's public streaming adapter.
 The traces include the history received by each subsequent Faux request.
 The replay records known lifecycle differences and rejects seven mutated traces.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#112-agent-与-ai-共用路径的-faux-延期结果)
 
 ## Pi 1.6.1 Agent and SDK strict-tool session cleanup
 
@@ -2051,7 +2185,7 @@ credentials.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --offline --locked -p opi-ai -p opi-agent --lib > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_agent_strict_cleanup.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_strict_cleanup.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
 ```
 
 The peer checks every POST, the projected tool schemas, the Bedrock invocation
@@ -2059,9 +2193,8 @@ headers, and whether a held response closes while its consumer is still alive.
 The replay checks the observed 20/21-tool and 16/17-union boundaries with
 controlled responses, retry and downgrade order, cancellation, exact session
 isolation and cleanup. The comparator rejects eight deliberately changed
-observations. Use `compare_agent_strict_cleanup.py <round-N.json>` to grade an
+observations. Use `agent/compare_agent_strict_cleanup.py <round-N.json>` to grade an
 existing capture.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#113-agent-与-ai-共用路径的严格工具限制和资源清理)
 
 ## Pi 1.6.1 Agent and SDK compatibility calls
 
@@ -2073,7 +2206,7 @@ entries and registers a typed route for Agent.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --offline --locked -p opi-ai -p opi-agent --lib > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_agent_compatibility.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/agent/replay_agent_compatibility.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
 ```
 
 The comparison checks selected catalog models, native and neutral options,
@@ -2082,7 +2215,6 @@ cancellation before and after the stream begins, and the first request after
 session cleanup. The server requires a separate client acknowledgment for
 each cancelled held response before the process can exit. Seven negative
 controls exercise the comparator.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#114-agent-与-ai-共用调用路径的兼容入口)
 
 ## Pi 1.6.1 Bedrock native options and Smithy retry
 
@@ -2095,7 +2227,7 @@ and intercepts only Smithy backoff and adaptive limiter timers.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- test --release --offline --locked -p opi-ai --test bedrock_retry --no-run > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_bedrock_native.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/providers/replay_bedrock_native.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
 ```
 
 The loopback peer verifies SigV4 attachment, payload hashes, the native
@@ -2104,11 +2236,10 @@ boundaries, guardrail trace and usage, quota exhaustion, adaptive refill and
 cancellation on either side of send admission. It verifies a held response
 closes while its consumer is alive and checks the first call after cleanup.
 The HTTP/2 peer sends duplicate standard `Retry-After` fields with TLS ALPN.
-Use `compare_bedrock_native.py <capture>` to grade an ungraded capture. The
+Use `providers/compare_bedrock_native.py <capture>` to grade an ungraded capture. The
 comparator exercises fourteen deliberate mutations. In the Linux wire Q05
 runner, select `--protocol bedrock-http2` for the same scoring matrix over
 the TLS HTTP/2 lane.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#115-bedrock-原生选项与-smithy-重试)
 
 ## Pi 1.6.1 Vertex Express and ADC credentials
 
@@ -2119,8 +2250,8 @@ peer. Subject-token retrieval and synthetic STS use loopback HTTP.
 
 ```text
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --offline --locked -p opi-ai --lib > <release-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_vertex_credentials.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
-python -B scripts/pi-sdk-conformance/differential/compare_vertex_credentials.py <capture>
+python -B scripts/pi-sdk-conformance/differential/providers/replay_vertex_credentials.py <release-install>/pi-1.6.1 <release-cargo-log> <new-external-directory> --rounds 3
+python -B scripts/pi-sdk-conformance/differential/providers/compare_vertex_credentials.py <capture>
 ```
 
 The comparison checks configuration and lookup, source selection, the
@@ -2129,7 +2260,6 @@ and its authorization and quota headers. The peer holds selected token
 and model responses until the cancellation step. The same SDK instance
 reopens the session after cleanup. Nine negative controls check the
 verdict. Use a fresh capture directory for each run.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#116-vertex-express-与-adc-凭据组合)
 
 ## Pi 1.6.1 Schema and Telemetry source conditions
 
@@ -2143,7 +2273,7 @@ for the npm files and the archived source packages.
 python -B scripts/opi-cargo-cache.py status --target <persistent-target> --quick --json
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --locked --offline -p opi-ai -p opi-telemetry --lib --no-default-features > <minimal-cargo-log>
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --locked --offline -p opi-ai -p opi-telemetry --lib > <default-cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_npm_source_conditions.py --release <tarball-directory> --toolchain <locked-pi-workspace> --node <node> --bun <bun> --cargo-minimal <minimal-cargo-log> --cargo-default <default-cargo-log> --output <fresh-external-directory>
+python -B scripts/pi-sdk-conformance/differential/sdk/replay_npm_source_conditions.py --release <tarball-directory> --toolchain <locked-pi-workspace> --node <node> --bun <bun> --cargo-minimal <minimal-cargo-log> --cargo-default <default-cargo-log> --output <fresh-external-directory>
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p test_npm_source_conditions_replay.py -v
 ```
 
@@ -2154,23 +2284,23 @@ even when TypeScript falls back to a declaration and succeeds. The archived
 source with workspace links provides a separate control with real `src`
 targets. The Rust consumer links each feature-specific release library from
 the hashed Cargo artifact and checks the optional tracing adapter separately.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#128-schema-与-telemetry-的-npm-source-条件)
 
 ## Pi 1.6.1 standalone CLI interactive OAuth
 
-Use the original section 127 Pi binary, its `programs.json` and both saved
-layouts. The bare directory contains only the executable. OpenRouter uses
-the section 124 product terminal and RPC release test executables. They
-share an isolated file-backed credential fixture and the real product
-commands. Use the section 127 Rust product release for the Kimi model
-request and build the standalone AI CLI for the device flow.
+Use the Pi binary, `programs.json` and both layouts from the full CLI replay.
+The bare directory contains only the executable. Supply the same Rust
+product, terminal and RPC executables used by the reference runs. The
+comparator reads the output of `sdk/compare_full_pi_cli.py` and the paired
+`report.json` from `catalog/replay_openrouter_product.py`. It requires the same
+platform and checks executable digests across the OAuth rounds. Missing
+reference runs leave this comparison unverified.
 
 ```text
 python -B scripts/opi-cargo-cache.py status --target <persistent-target> --quick --json
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --locked --offline -p opi-ai --bin opi-ai
-python -B scripts/pi-sdk-conformance/differential/replay_standalone_oauth.py --programs <programs.json> --pi <layout-executable> --layout <bare-or-release> --side pi --output <run-root>/base-<layout>-<round>
-python -B scripts/pi-sdk-conformance/differential/replay_standalone_oauth.py --programs <programs.json> --pi <layout-executable> --layout <bare-or-release> --rust-cli <product-rpc-test> --rust-tty <product-terminal-test> --rust-ai <opi-ai-release> --rust-product <opi-release> --output <run-root>/pair-<layout>-<round>
-python -B scripts/pi-sdk-conformance/differential/compare_standalone_oauth.py --input <run-root> --rounds 3 --output <verdict.json>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_standalone_oauth.py --programs <programs.json> --pi <layout-executable> --layout <bare-or-release> --side pi --output <run-root>/base-<layout>-<round>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_standalone_oauth.py --programs <programs.json> --pi <layout-executable> --layout <bare-or-release> --rust-cli <product-rpc-test> --rust-tty <product-terminal-test> --rust-ai <opi-ai-release> --rust-product <opi-release> --output <run-root>/pair-<layout>-<round>
+python -B scripts/pi-sdk-conformance/differential/auth/compare_standalone_oauth.py --input <run-root> --cli-report <full-cli.json> --product-report <openrouter/report.json> --rounds 3 --output <verdict.json>
 python -B -m unittest discover -s scripts/pi-sdk-conformance/differential -p test_standalone_oauth_replay.py -v
 ```
 
@@ -2184,7 +2314,6 @@ locally. The first Kimi request on Rust reads the committed file and uses
 the configured environment input of a mapped provider. The comparison
 checks the platform interrupt status and the post-login catalog request
 as part of their respective CLI contracts.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#129-bun-单文件交互式-oauth)
 
 ## Pi 1.6.1 standalone OAuth provider and browser replay
 
@@ -2197,12 +2326,12 @@ The applications use the generated CA and synthetic credentials from their
 isolated profiles. The replay ends at the launcher and its HTTP handoff.
 
 ```text
-rustc --edition 2024 scripts/pi-sdk-conformance/differential/tools/record_oauth_browser.rs -o <launcher-path>
+rustc --edition 2024 scripts/pi-sdk-conformance/differential/tools/auth/record_oauth_browser.rs -o <launcher-path>
 python -B scripts/opi-cargo-cache.py run --target <persistent-target> -- build --release --locked --offline -p opi-ai --bin opi-ai > <cargo-log>
-python -B scripts/pi-sdk-conformance/differential/replay_standalone_oauth_providers.py bind-native --cargo-log <cargo-log> --output <sdk-reader-directory>
-python -B scripts/pi-sdk-conformance/differential/replay_standalone_oauth_providers.py --programs <programs.json> --pi <layout-executable> --layout <bare-or-release> --launcher <launcher-path> --output <run-root>/base-<layout>-<round>
-python -B scripts/pi-sdk-conformance/differential/replay_standalone_oauth_providers.py --programs <programs.json> --pi <layout-executable> --layout <bare-or-release> --launcher <launcher-path> --rust <opi-ai-release> --rust-reopen <sdk-reader-executable> --output <run-root>/pair-<layout>-<round>
-python -B scripts/pi-sdk-conformance/differential/compare_standalone_oauth_providers.py --root <run-root> --output <comparison.json>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_standalone_oauth_providers.py bind-native --cargo-log <cargo-log> --output <sdk-reader-directory>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_standalone_oauth_providers.py --programs <programs.json> --pi <layout-executable> --layout <bare-or-release> --launcher <launcher-path> --output <run-root>/base-<layout>-<round>
+python -B scripts/pi-sdk-conformance/differential/auth/replay_standalone_oauth_providers.py --programs <programs.json> --pi <layout-executable> --layout <bare-or-release> --launcher <launcher-path> --rust <opi-ai-release> --rust-reopen <sdk-reader-executable> --output <run-root>/pair-<layout>-<round>
+python -B scripts/pi-sdk-conformance/differential/auth/compare_standalone_oauth_providers.py --root <run-root> --output <comparison.json>
 ```
 
 Run rounds 1 through 3 for both layouts on each host, starting with Pi alone.
@@ -2213,7 +2342,6 @@ uses the public credential store and resolver with a file loaded by the host.
 The grader checks the fixed request values and keeps per-provider post-save
 catalog requests in the raw traces. It mutates the wire contract, opener,
 cleanup, reopened credential, and serialized scope to check rejection.
-[Paired results and scope](../../../docs/iterations/opi-agent-pi-1-6-1/implementation.md#131-单文件-oauth-供应商与系统浏览器交接)
 
 ## Windows and WSL packaged SDK candidates
 
@@ -2224,10 +2352,10 @@ install. The runner checks the extracted npm files against those tarballs.
 
 ```text
 python -B scripts/opi-cargo-cache.py status --target <target> --quick --json
-python -B scripts/pi-sdk-conformance/run_agent_readme_examples.py --release --pi-install <npm-install> --target-dir <target> --scratch <frozen>
-python -B scripts/pi-sdk-conformance/build_sdk_candidate_consumers.py --group consumers --version 0.8.4 --frozen <frozen> --target-dir <target> --scratch <consumers>
-python -B scripts/pi-sdk-conformance/build_sdk_candidate_consumers.py --group observers --version 0.8.4 --frozen <frozen> --target-dir <target> --scratch <observers>
-python -B scripts/pi-sdk-conformance/differential/replay_sdk_candidate_profiles.py --install <npm-install> --catalog <archived-anthropic-json> --minimum <minimum-exe> --single <single-exe> --full <full-exe> --output <first-results>
+python -B scripts/pi-sdk-conformance/packages/run_agent_readme_examples.py --release --pi-install <npm-install> --target-dir <target> --scratch <frozen>
+python -B scripts/pi-sdk-conformance/packages/build_sdk_candidate_consumers.py --group consumers --version 0.8.4 --frozen <frozen> --target-dir <target> --scratch <consumers>
+python -B scripts/pi-sdk-conformance/packages/build_sdk_candidate_consumers.py --group observers --version 0.8.4 --frozen <frozen> --target-dir <target> --scratch <observers>
+python -B scripts/pi-sdk-conformance/differential/sdk/replay_sdk_candidate_profiles.py --install <npm-install> --catalog <archived-anthropic-json> --minimum <minimum-exe> --single <single-exe> --full <full-exe> --output <first-results>
 ```
 
 Each path under `<consumers>/bin` is paired with its Cargo artifact record,

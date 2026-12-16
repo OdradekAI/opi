@@ -22,8 +22,11 @@ class SupportInventoryTests(unittest.TestCase):
 
     def test_declares_every_support_helper_and_actual_consumer(self):
         rows = support_inventory.resolve_inventory(rows=self.rows)
-        self.assertEqual(len(rows), len(list(support_inventory.SUPPORT.rglob("*.rs"))))
-        self.assertEqual(sum(len(support_inventory.parse_list(row["consumers"])) for row in rows), 60)
+        consumers = {row["helper"]: set(support_inventory.parse_list(row["consumers"])) for row in rows}
+        helpers = {p.relative_to(support_inventory.SUPPORT).as_posix() for p in support_inventory.SUPPORT.rglob("*.rs")}
+        self.assertEqual(set(consumers), helpers)
+        self.assertIn("openrouter_fixtures", consumers["pending_auth.rs"])
+        self.assertIn("external_sdk", consumers["tls_fixtures.rs"])
 
     def test_rejects_stale_consumer(self):
         path = self.copy_inventory()

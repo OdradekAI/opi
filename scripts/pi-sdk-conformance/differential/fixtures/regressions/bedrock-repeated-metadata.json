@@ -1,0 +1,23 @@
+{
+  "origin": {
+    "file": "phase7-bedrock-pending-differential-v3.json",
+    "sha256": "fe615a00f0e9851108d090f5b098a204b327407497f59c9d61c31d600c963de4",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "pi": {
+    "case": "bedrock-repeated-metadata",
+    "stop": "stop",
+    "raw_stop": "end_turn",
+    "usage": {"input": 12, "output": 7, "cache_read": 3},
+    "done_count": 1,
+    "events": ["start", "text_start", "text_delta", "text_end", "done"]
+  },
+  "rust": {
+    "case": "bedrock-repeated-metadata",
+    "stop": "stop",
+    "raw_stop": "end_turn",
+    "usage": {"input": 12, "output": 7, "cache_read": 3},
+    "done_count": 1,
+    "events": ["start", "text_start", "text_delta", "text_end", "done"]
+  }
+}

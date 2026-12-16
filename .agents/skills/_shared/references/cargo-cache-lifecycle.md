@@ -1,7 +1,7 @@
 # Cargo cache lifecycle
 
 This reference owns repository Cargo cache lifecycle rules. It is shared
-reference, not an invocable skill, build gate, or progress ledger. Existing
+reference, not an invocable skill or build gate. Existing
 workflows retain admission, verification, evidence and artifact ownership.
 
 ## Build and inspect
@@ -165,8 +165,8 @@ receipts rather than replaying a partially applied plan.
 
 At task/checkpoint or Phase boundaries, or under actual capacity pressure,
 propose the appropriate branch when inspection is warranted. These events
-authorize proposals only. Keep plans outside sealed evidence and
-the implementation ledger, and outside the selected target directory:
+authorize proposals only. Keep plans outside sealed evidence and selected
+workflow artifacts, and outside the selected target directory:
 
 ```text
 python scripts/opi-cargo-cache.py plan --target <target> --output <plan.json>
@@ -176,8 +176,8 @@ Review the exact candidate paths, file identities and sizes against this
 reference's protection rules. A plan enumerates candidates, not every protected
 file; protected reasons are policy, not an exhaustive protected-file inventory.
 An empty plan, protected legacy bytes or non-actionable cache state does not
-block task passing or mutate `.opi-impl-state.json`. Report a cache failure
-separately; a failed required Cargo command still fails its normal gate.
+change task or decision status. Report a cache failure separately; a failed
+required Cargo command still fails its normal gate.
 
 Only an explicit maintenance request authorizes applying the reviewed plan:
 
@@ -221,12 +221,12 @@ and ownership, never as routine workflow cleanup.
 | Implement A, before runtime boot | Quick selected-target check |
 | Implement D; audit/remediate/slim verification | Existing gates with coordinated observation |
 | Implement E.3, after completed checkpoint | Optional plan on candidates/pressure; separate report |
-| Implement F, before archive | One full physical inventory; preserve ledger/archive authority |
+| Verification boundary | One full physical inventory when required by the selected current check |
 | Task/Phase boundary or actual capacity pressure | Propose supersession or incremental eviction; no automatic apply |
 | Eval preparation/cleanup | Runtime owns builds and freezes binaries; release owned leases, retain caches |
 | Release preparation/build/finalization | Coordinate local writers; retain versioned artifacts and failure evidence |
 
 Audit independent context may receive only physical cache metadata needed for
-build coordination. Keep implementation ledger, task history and earlier
-assessment conclusions outside that context; cache inspection never opens a
-history channel or expands audit authority.
+build coordination. Keep task history and earlier assessment conclusions
+outside that context. Cache inspection never opens a history channel or expands
+audit authority.

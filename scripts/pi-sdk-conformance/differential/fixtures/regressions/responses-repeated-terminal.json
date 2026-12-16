@@ -1,0 +1,24 @@
+{
+  "origin": {
+    "file": "phase7-responses-repeated-terminal-differential.json",
+    "sha256": "5865df44212f0e7a38773d4d0df301e435e69302edf118c637d33d35fca6ac06",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "pi": {
+    "case": "responses-repeated-terminal",
+    "stop": "stop",
+    "raw_stop": "completed",
+    "usage": {"input": 12, "output": 7, "total": 19},
+    "done_count": 1,
+    "event_types": ["start", "done"],
+    "provider_events": ["response.created", "response.completed", "response.completed", "response.created"]
+  },
+  "rust": {
+    "case": "responses-repeated-terminal",
+    "stop": "stop",
+    "raw_stop": "completed",
+    "usage": {"input": 12, "output": 7, "total": 19},
+    "done_count": 1,
+    "event_types": ["start", "done"]
+  }
+}

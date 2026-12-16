@@ -1,204 +1,196 @@
 ---
 name: opi-release
 description: Publish a verified lockstep Opi release through explicit GitHub and crates.io gates.
-arguments: "<version> [--fix] [--skip-cross]"
+arguments: "<version>"
 disable-model-invocation: true
 ---
 
 # Opi Release
 
-Publish every publishable workspace crate at one semver, then finalize its
-GitHub release. Invoke explicitly with a version without the `v` prefix.
-`opi-eval` is an unpublished development calibration tool, not a release gate.
+Use this skill only for an explicitly requested release. Publish every
+`publish = true` workspace crate at one stable semver, then publish the
+matching GitHub Release from the CI-built assets. `opi-eval` is an unpublished
+development calibration tool and is outside product release admission.
 
-## Inputs and authority
+The release policy is already settled before this skill starts. A conflict with
+that policy stops the release and moves the new decision to Wayfinder and an
+ADR. Do not make a new release policy inside the run.
 
-- `<version>`: required target semver.
-- `--fix`: permits only formatter and narrowly applicable clippy repairs during
-  preflight. Leave them uncommitted and stop for their own reviewed delivery;
-  this option does not bypass candidate CI.
-- `--skip-cross`: source/crate-only release, with no attached binary assets.
-  The current automatic tag workflow builds binaries: this option therefore
-  stops before a tag push unless an explicitly reviewed workflow strategy
-  supports it. It does not silently disable CI.
+## Input and fixed boundaries
 
-Default to CI-built assets; use local cross-build only when explicitly
-requested. Read [CI and platform policy](../../../docs/engineering/ci.md) when selecting
-verification. Ordinary patches need Linux product CI plus affected-platform
-smoke. New `0.N` series (after 1.0, a new major), major milestones, or changes
-with unbounded cross-platform impact need full Linux/Windows/macOS regression.
-Version size never exempts a platform-specific fix from that platform's proof.
+- `<version>` is required and has no `v` prefix. Accept only stable
+  `MAJOR.MINOR.PATCH` until the tag and registry workflows explicitly support
+  another form.
+- The only supported asset strategy is the CI workflow in
+  `.github/workflows/release.yml`. It builds the six Opi targets, four native
+  `opi-sandbox` archives and the Windows unsupported-posture evidence. The
+  Windows ARM64 Opi target is Tier 2 and may be absent when its workflow leg
+  fails. The sandbox archives and all other declared Opi targets are required.
+- The only command-line input is `<version>`. Formatting or clippy repairs,
+  source-only publication and local asset upload are separate decisions and are
+  not release modes.
+- The editable release set is limited to workspace and internal dependency
+  versions, `Cargo.lock`, current-version claims, the `Unreleased` promotion in
+  `CHANGELOG.md` and ignored transient release notes. Do not edit source,
+  tests, ADRs, `docs/site/` content or navigation during release preparation.
+- Keep the two fresh confirmations. The first covers the public Git and
+  GitHub Actions operations. The second is immediately before the first live
+  crates.io publication. Do not stage broadly, force-push, rewrite history,
+  yank without separate confirmation, run `cargo clean` or delete the shared
+  Cargo cache.
 
-Local preparation is authorized and reversible, not side-effect free. Keep an
-exact task-owned changed-file manifest and preserve unrelated work. The two
-fresh confirmations are: public Git/Actions/draft operations, then irreversible
-crates.io publication. No broad staging, force-push, history rewriting, automatic
-revert, workspace-wide `cargo clean`, or cache deletion.
-
-## Entry: fresh release or recovery
+## Entry and recovery
 
 Inspect `.opi-release-state.json` before preflight. For a matching incomplete
-release, read [recovery](references/recovery.md), reconcile remote facts, and
-continue at the first unfinished transition rather than reapplying fresh-entry
-requirements. A different version, changed candidate or conflicting remote
-identity stops for a decision.
+release, read [recovery](references/recovery.md), reconcile GitHub and registry
+facts and resume at the first unfinished transition. A state file is a short-
+term recovery snapshot, never a historical progress record or proof of success.
 
-The ignored file is temporary recovery state, not a progress ledger. Write it
-atomically after each verified external transition. Record version, phase,
-base/candidate commit, exact changed paths, asset strategy, selected platform
-suite/run URLs, tag/draft identity, verified published/pending crates, and final
-GitHub publication state. A lost checkpoint is reconciled from remote truth;
-the state file alone never proves success. Do not change `.opi-impl-state.json`.
+Write the snapshot atomically after each verified external transition. Its
+fields are `version`, `phase`, `base_sha`, `candidate_sha`, `changed_paths`,
+`tag`, `draft`, `asset_strategy`, `assets`, `crates` and `public_release`.
+`assets` contains only verified identities and checksums. `crates` records each
+crate as `published`, `pending` or `unknown`. Keep timings, command output and
+human verdicts in the final report or failure handoff, not in the snapshot.
 
-Record elapsed preparation, build/test, packaging, registry waiting, consumer
-verification and human waiting separately. Report unmeasured time as unknown.
+A lost snapshot is reconstructed from remote truth. A changed candidate,
+version, asset strategy or publication scope requires a new decision before
+the affected public or irreversible transition.
 
-## 1. Preflight -> verify the baseline and release plan
+## 1. Plan and prepare
 
-Before local Cargo work, read the shared
-[Cargo cache lifecycle](../_shared/references/cargo-cache-lifecycle.md),
-inspect the selected persistent target once and coordinate writers. Preserve
-versioned release artifacts and failure evidence; maintenance is separate.
+For a fresh release, require all of the following before changing files.
 
-For a fresh release:
+1. The current branch is `main`, the working tree is clean and local `HEAD`
+   equals the actual remote `refs/heads/main`. Preserve unrelated work by
+   stopping. Do not stash, clean or switch branches.
+2. The target version is greater than the latest remote release tag, and no
+   local or remote `v<version>` tag or registry version already exists.
+3. The license, root README, lockfile, publishable manifests, package readmes,
+   metadata, MSRV, registry credentials and crate ownership are valid. Reject
+   tracked secret-shaped files. Confirm that `opi-eval` remains excluded.
+4. The exact baseline SHA has a successful `ci.yml` `required` result. Inspect
+   the selected checks and URLs rather than relying on a badge. Reuse matching
+   evidence for format, clippy, tests, doctests and rustdoc, and run only
+   missing checks. `cargo audit` is optional unless the repository policy
+   declares it required. A failed formatter or clippy gate stops the release
+   for a separate reviewed fix.
+5. The complete `Unreleased` section has at least one curated user-visible
+   entry. A release with no user-visible change requires an explicit reason in
+   that section and a release confirmation.
+6. The affected-platform policy in [CI and platform policy](../../../docs/engineering/ci.md)
+   selects the required candidate suite. A normal patch uses Linux product CI
+   plus affected-platform smoke. A new `0.N` series, post-1.0 major, major
+   milestone or unbounded platform change uses Linux, Windows and macOS full
+   regression. A version bump alone never widens or narrows that policy.
 
-1. Require clean `main`; compare `HEAD` with the actual remote `refs/heads/main`,
-   not merely a possibly stale tracking ref. Neither local nor remote target
-   tag may exist. Do not switch branches or discard changes.
-2. Confirm license, root README, lockfile, changelog and publishable manifests.
-3. Query `ci.yml` for this exact baseline SHA and inspect its selected checks,
-   including the stable `required` gate. Missing, pending or failed required
-   checks block entry. Record URLs and conclusions, not only a green badge.
-4. Check package metadata/content, publish flags, internal dependency versions,
-   secret-shaped tracked files, MSRV, registry authentication, crate ownership
-   and target-version availability. `cargo audit` is required only if declared
-   by repository policy; otherwise report its optional status.
+Before the first Cargo command, read the shared [Cargo cache lifecycle](../_shared/references/cargo-cache-lifecycle.md),
+inspect the selected persistent target once and coordinate writers. Cache
+maintenance is a separate action.
 
-Use existing applicable CI for format, clippy, tests, doctests and rustdoc.
-Run only missing checks locally. Do not run the same five gates again simply
-because this is a release. `--fix` repairs invalidate affected proof and stop
-before release; do not commit those repairs here.
+Read the complete `Unreleased` section. Update the workspace version, internal
+dependency version fields and generated lockfile. Refresh current-version
+claims with the shared [version-document procedure](../_shared/references/version-documents.md).
+This bounded preparation does not invoke `opi-document`.
 
-## 2. Prepare -> verify one final local delta
+Promote the curated entries to `## <version> - YYYY-MM-DD` and retain an empty
+`Unreleased` heading. Released sections remain immutable. Keep English and
+Chinese counterparts together when both are maintained. Do not turn commit
+history, evaluation material or research evidence into changelog entries.
 
-Read the complete Unreleased section before editing it. Update the workspace
-version, publishable internal dependency version fields, and Cargo-generated
-lockfile; review unexpected transitive changes. Refresh documented versions
-using the shared [version-document procedure](../_shared/references/version-documents.md).
-This bounded preparation does not invoke `opi-document`; broader semantic
-README work requires its own explicit scope.
+Run `python scripts/opi-doc-check.py` and `git diff --check` after the final
+local edits. Review the exact changed paths and keep the release manifest
+explicit.
 
-Promote curated Unreleased content to `## <version> - YYYY-MM-DD`, retaining an
-empty Unreleased heading for future work. Commits since the previous tag only
-help identify omissions; they do not replace curated notes. Keep released
-sections immutable. Historical detail compression is separate, explicitly
-reviewed documentation maintenance, not an automatic release operation.
-Generate transient release notes and include every intentionally tracked path
-in the manifest. Check affected English/Chinese counterparts together.
+## 2. Candidate and GitHub assets
 
-Run the documentation checker and `git diff --check` once after these final
-edits. Run only affected checks again if their inputs change. No standalone
-workspace build or full local test rerun is required by a mechanical bump.
+Read `cargo metadata --format-version 1 --no-deps`, select all publishable
+workspace members and topologically order their internal path dependencies.
+Use this graph for dry-runs, publication and final version checks. Run
+`cargo publish --dry-run --allow-dirty --locked -p <crate>` in graph order while
+the prepared local delta exists. Only an unavailable exact new internal version
+may defer a dependent dry-run. Metadata, package content and unrelated
+resolution failures block the candidate. Recheck every deferred package once
+its exact dependency version is visible and before publishing that package.
 
-## 3. Package plan -> verify the graph and pending obligations
+Inspect `release.yml` and the CI policy for the selected platform suite and
+expected asset classes. Do not duplicate the workflow matrix in this skill.
+The workflow is the source of target names, artifact names and build commands.
 
-Read `cargo metadata --format-version 1 --no-deps`, select publishable workspace
-members, and topologically sort internal path dependencies. Use this one graph
-for dry-run, live publication and final version checks; do not keep a second
-hand-written order. Exclude `publish = false` members.
+Before any public Git operation, show the complete diff, exact staging
+manifest, parent commit, target version, proposed tag, selected suite, asset
+policy and planned Draft Release operation. Obtain the first fresh confirmation.
 
-Run `cargo publish --dry-run --allow-dirty --locked -p <crate>` in graph order.
-Only an unavailable exact new internal version may defer a dependent dry-run.
-Record it as **not yet verified**, not PASS; metadata, content, or unrelated
-resolution failures block. Recheck each deferred package once its dependencies
-are visible, before publishing that package.
+After confirmation, perform these transitions in order.
 
-For default CI assets, plan the supported Opi archives and native sandbox
-archives from `release.yml`. Full regression and binary distribution are
-separate: a patch may still build all advertised assets without repeating full
-three-platform regression. Release builds and extracted-artifact smoke prove
-the shipped bytes; debug CI does not replace them. Additional full release-profile
-tests are needed only for an identified profile-sensitive behavior.
+1. Stage only the reviewed manifest, verify cached names equal it and run
+   `git diff --cached --check`.
+2. Commit `chore: release v<version>`, record the candidate SHA and push
+   `main` without force.
+3. Wait for this candidate's `ci.yml` `required` result. Baseline evidence
+   never proves the candidate.
+4. Reuse exact-candidate platform results when their source, toolchain,
+   features, targets and commands still match. Otherwise dispatch
+   `platform-verify.yml` for each selected missing platform and suite. An
+   unselected platform is not a passing result.
+5. Create the annotated tag `v<version>` and push it without force.
+6. Create a GitHub Draft Release for that tag from transient notes containing
+   the promoted changelog section, candidate and tag identity, expected asset
+   classes and installation links. Do not include internal state, commit dumps
+   or evaluation material.
+   The tag workflow waits for this Draft for a bounded interval. If creation is
+   interrupted, retain its build artifacts and recover instead of substituting
+   a public release.
+7. Wait for the tag workflow and its mandatory sandbox evidence audit. Download
+   the exact assets and `SHA256SUMS.txt`, verify every checksum and compare the
+   set with the workflow policy. A missing required target or failed audit
+   blocks. Missing Windows ARM64 is acceptable only under its declared Tier 2
+   rule.
+8. Update the Draft notes with the verified checksum file and actual optional
+   asset outcome before registry publication. The uploaded checksum file and
+   the final notes must describe the same asset set.
 
-For explicitly requested local assets, first establish a single upload owner.
-The automatic tag uploader must not race a local uploader. If that cannot be
-established within the reviewed strategy, stop before pushing the tag.
-Keep local assets under `release-artifacts/v<version>/`; package only expected
-files, inspect foreign file formats, extract/native-smoke archives, reject
-missing/duplicate/unexpected assets and generate/verify `SHA256SUMS.txt` over
-the exact archive set.
+`release.yml` is the only uploader. It waits for a Draft Release and refuses to
+upload to a public release or replace existing bytes. Do not introduce a local
+uploader during this run.
 
-## 4. Public boundary -> verify the actual release candidate
+## 3. Registry publication
 
-Show the complete diff, exact staging manifest, parent commit, proposed tag,
-asset plan, selected platform suite and planned Actions/draft operations.
-Explain the public boundary and require fresh confirmation.
+Show the graph batches, dry-run results, registry versions, already verified
+crates and remaining crates. Obtain the second fresh confirmation immediately
+before the first live `cargo publish`.
 
-After confirmation:
+Publish one crate at a time in graph order with `--locked`. Verify that each
+exact version is visible in the registry before continuing. Allow at most three
+retries for transient network, HTTP 5xx or bounded index propagation delays.
+Authentication failures, validation failures, version conflicts, missing
+dependencies and unknown exits require reconciliation and a new decision.
 
-1. Stage reviewed paths explicitly. Verify cached names equal the manifest and
-   `git diff --cached --check` passes. Commit `chore: release v<version>`.
-2. Record the candidate SHA, push `main` without force and checkpoint.
-3. Wait for this candidate's required `ci.yml` checks. The baseline's CI is not
-   candidate evidence. Do not push the tag or publish crates while this fails.
-4. Reuse exact-candidate platform results where applicable; otherwise dispatch
-   `platform-verify.yml` at that full SHA for the selected missing platforms and
-   suite. A large iteration needs full regression on all three; successful
-   final-candidate Linux product CI supplies Linux coverage, so normally dispatch
-   only Windows/macOS with `suite=full`. An affected-platform patch needs at
-   least its smoke. Inspect actual selected coverage;
-   unselected platforms are not a passing result. Record URLs and checkpoint.
-5. Create annotated tag `v<version>`, push it without force and checkpoint.
-6. Create the GitHub draft from the final notes and checkpoint. The tag uploader
-   waits a bounded interval for that draft; if creation was interrupted, retain
-   build artifacts and recover rather than substituting a public release.
-7. Wait for the tag-triggered build and mandatory sandbox evidence audit.
-   Download the exact assets and checksum file, verify every checksum and
-   confirm the declared asset set. Reuse CI extracted-artifact smoke only when
-   the downloaded bytes match its recorded evidence; otherwise extract/smoke
-   on a native host. Checkpoint verified asset identities. A missing required
-   target or failed audit blocks.
+Crates.io versions are immutable. A yank or public rollback needs separate
+explicit confirmation and never deletes published bytes. Prefer a new fixed
+version when a published artifact is wrong.
 
-`release.yml` is the default upload owner. It serializes runs for the tag,
-requires a draft and does not clobber existing assets. Replacing an asset is a
-separate reviewed operation; do not overwrite bytes after verification.
+## 4. Complete and recover
 
-## 5. Irreversible boundary -> verify each published crate
+Reconfirm the candidate and tag identity, expected asset identities and
+checksums, every registry version and the GitHub Draft state. Install the exact
+published `opi-coding-agent` and `opi-sandbox` versions into isolated Cargo
+roots with `--locked`. Verify `opi --version` and the sandbox's documented CLI
+and doctor posture. Registry existence alone is not consumer build proof.
+Download and verify the assets again only when their identities changed or the
+recorded proof is incomplete.
+Treat docs.rs as eventual and non-blocking unless repository policy says
+otherwise.
 
-Show graph batches, verified/deferred dry-runs, already-published versions and
-remaining crates. Warn that crates.io versions cannot be deleted and require
-fresh confirmation immediately before the first live `cargo publish`.
+Publish the Draft Release only after consumer and remote checks pass. Then
+checkpoint completion and remove the recovery snapshot and empty transient
+notes. Retain non-empty release artifacts and failure evidence by default.
 
-Publish graph batches with `--locked`; independent crates may run concurrently
-only with unambiguous results. Verify each version through the registry before
-advancing and checkpoint each verified crate. Allow bounded index propagation
-waits. Re-run deferred dry-runs after dependency visibility and before that
-package's publication.
+The final report includes the candidate and tag, GitHub and crate URLs, actual
+platform and suite coverage, required and optional asset outcomes, checksums,
+consumer results, retries, measured stage times and snapshot disposition.
+Command exit zero alone is not completion.
 
-Automatically retry at most three times for transient network/5xx/propagation
-failures. Authentication, validation, version conflict, missing dependency or
-uncertain partial success requires reconciliation and a user decision.
-Yank-and-abort requires separate explicit confirmation and never deletes bytes.
-
-## 6. Finalize -> verify registry consumers and publish the draft
-
-Reconfirm candidate/tag identity, expected registry versions and the asset
-identities verified above; download/reverify again only if assets changed or
-proof is incomplete. Source-only strategies must claim and attach no binaries.
-
-Install the published `opi-coding-agent` and `opi-sandbox` into isolated Cargo
-roots with the exact version and `--locked`. Verify `opi --version` and the
-sandbox's documented CLI/doctor posture. Registry existence alone is not
-consumer build proof. Report docs.rs as eventual/non-blocking unless policy
-says otherwise.
-
-Publish the draft only after consumer and remote checks pass. Checkpoint
-completion, then remove the temporary state and notes; keep non-empty artifacts
-by default. Report candidate/tag, GitHub/crate URLs, build strategy, actual
-platform/suite coverage, required/optional target outcomes, checksum and consumer
-results, measured stage times and state-file disposition. Command exit zero
-alone is not completion.
-
-On any failure, retain the exact diff, original proof and verified remote set.
-Use [recovery](references/recovery.md); never restart already published work or
-silently widen authority.
+On failure, retain the exact diff, original proof and verified remote set. Use
+[recovery](references/recovery.md), reconcile before retrying and never restart
+already published work or silently widen authority.

@@ -2,10 +2,11 @@
 
 > 冻结一份评测契约，运行可比较的 Agent harness 试验，并在离线状态复核密封证据。
 
-[简体中文](README.zh.md) | [opi workspace](../../README.md)
+[English](README.md) | [opi 工作区](../../README.zh.md)
 
-`opi-eval` 在相同的显式 model、环境、任务与试验控制下比较多个 Agent
-harness（当前为 Opi 与固定版本的 pi coding-agent）。它在任何 Agent 启动之前
+`opi-eval` 可单独评测一个 Opi 构建或锁定版本的 Pi coding agent。模型、环境、
+任务和试验条件一致时，可以将已保存的 Opi 结果与另一次 Opi 或 Pi 运行离线比较。
+它在任何 Agent 启动之前
 解析并冻结这些输入，把每次试验记录到密封证据 bundle 中，并且只从仍然通过
 验证的证据推导分数。
 
@@ -14,22 +15,12 @@ harness（当前为 Opi 与固定版本的 pi coding-agent）。它在任何 Age
 链接、注册或激活它。产品 CI 和发布不运行 eval，也不以其结果为门槛。修改
 此工具时在本地执行专项离线测试；真实试验仍需评测工作流的授权与预算。
 
-## 与 `opi-eval` 技能的关系
+## 与 `opi-align` 技能的关系
 
-Companion 拥有运行时；技能拥有工作流。
-
-| 关注点 | 拥有者 |
-|---|---|
-| Rust CLI（`validate`、`doctor`、`prepare`、`plan`、`run`、`verify`、`regrade`、`report`、`conformance`） | 本 crate |
-| Python operator 模块与唯一配置模板（[`operator/`](operator/)） | 本 crate |
-| 证据 schema、密封 bundle、报告、保留记录 | 本 crate |
-| 调用策略：何时允许 live 评测、预算、隐私审查、双语报告、门禁 | [`opi-eval` 技能](../../.agents/skills/opi-eval/SKILL.md) |
-| 通过调用方提供的 `EVAL_OPERATOR` 入口与一个显式私有 profile 驱动 Companion | 技能 |
-
-技能绝不会从自己的安装位置发现源码或运行时：它消费你提供的 operator 入口
-（开发环境为 `python3 crates/opi-eval/operator/evaluate.py`）加上一个显式
-私有 profile，并围绕本文档的同一个 CLI 增加授权、预算与证据审查。本 README
-所述的一切无需技能即可工作；技能在其之上叠加受治理的工作流。
+[opi-align 技能](../../.agents/skills/opi-align/SKILL.md) 使用产品测试与差分脚本
+核对行为。用户明确要求 benchmark 时，技能才调用本 crate，并负责解释请求、
+范围、预算与结果。[Operator](operator/) 和原生 CLI 负责执行、验证、存储和报告。
+下列命令均可脱离技能独立使用。
 
 ## 架构
 
@@ -39,6 +30,7 @@ Companion 拥有运行时；技能拥有工作流。
 flowchart TD
     EXP[experiment.toml<br/>opi-eval-experiment/2] --> OP[Python operator<br/>私有 profile]
     OP -->|baseline/candidate/compare| EXT[(外部 workspace<br/>evaluations/.../record.json)]
+    EXT -->|export --id| DOCS[docs/eval/]
     EXP --> DOCTOR[doctor] --> PREP[prepare<br/>种子缓存 + 静态锁]
     PREP --> MAT[native material<br/>opi-eval-native-material/7]
     MAT --> PLAN[plan<br/>opi-eval-run-plan/2]
@@ -430,18 +422,17 @@ workspace 根目录、Python 3.11+ 下创建一个显式私有 profile：
 ```sh
 python3 crates/opi-eval/operator/evaluate.py init --config /absolute/private/eval.toml
 python3 crates/opi-eval/operator/evaluate.py resolve --config /absolute/private/eval.toml
-python3 crates/opi-eval/operator/evaluate.py baseline --config /absolute/private/eval.toml --bench tb21
-python3 crates/opi-eval/operator/evaluate.py candidate --config /absolute/private/eval.toml --bench all
+python3 crates/opi-eval/operator/evaluate.py candidate --config /absolute/private/eval.toml --bench tb21
 ```
 
-`init` 拒绝已存在 profile；`resolve` 与准备绝不授权或启动付费模型。
-`baseline` 选择已准入的 pi 版本而不构建 Opi；`candidate` 重建当前工作树
-Opi（含相关脏输入）并复用符合条件的已保存 pi 快照——缺失 baseline 时保留
-独立 candidate，绝不启动 pi。对精确冻结范围授权之后：
+`init` 会拒绝覆盖已有配置。解析和准备阶段不会启动付费试验。`candidate` 构建
+当前工作树中的 Opi，包含相关本地改动。只测 Opi 时可省略 `[baseline]`。
+单独评测 Pi 时，在准备和执行命令中都改用 `baseline`，并配置静态锁准入的 Pi
+版本。两者都不会在准备阶段查找历史结果。核对冻结范围与预算并授权后再执行。
+可在另一终端用 `watch` 监控这次评测。
 
 ```sh
 python3 crates/opi-eval/operator/evaluate.py candidate --prepared /absolute/prepared-operation --execute
-python3 crates/opi-eval/operator/evaluate.py compare --candidate /absolute/candidate/snapshot.json --out /absolute/fresh-comparison
 python3 crates/opi-eval/operator/evaluate.py watch --prepared /absolute/prepared-evaluation --max 3600
 ```
 
@@ -454,6 +445,28 @@ python3 crates/opi-eval/operator/evaluate.py watch --prepared /absolute/prepared
 
 `--bench all` 创建一个包含所选家族计划的 evaluation，并从首次 live 分发起
 使用一个截止时间。每次重试拥有全新身份；第一个有效原生结果获胜（包括零分）。
+
+### 离线比较与显式导出
+
+每次运行独立保留外部 JSON 和双语 Markdown 报告，`--tasks` 子集补跑也单独保存。
+离线比较需要两份同一测试集的快照及各自的原始证据。`--baseline` 可指向先前的
+Opi 构建或版本匹配的 Pi。只有显式运行 `compare` 且省略该参数，才可能按候选
+运行冻结的 `lookup = "auto"` 配置查找符合条件的 Pi。
+
+```sh
+python3 crates/opi-eval/operator/evaluate.py compare --candidate /absolute/opi/families/tb21/snapshot.json --baseline /absolute/prior/families/tb21/snapshot.json --out /absolute/fresh-comparison
+python3 crates/opi-eval/operator/evaluate.py export --config /absolute/private/eval.toml --id <eval-id>
+```
+
+比较会离线复核两边的原始证据，要求基线完整、Companion 一致且共同条件匹配。
+按任务身份、重复序号和种子配对，仅用有效配对计算“候选 − 基线”的平均分差。
+解读均值时一并查看缺失、无效及身份不匹配的记录。不可比时不计算分差。
+整个过程不调用模型。
+
+用 `list` 查询已保留的运行或比较 ID。只有 `export` 会把选中评测的双语摘要写入
+`docs/eval/`。遇到同名异内容文件时拒绝导出并保留原文件。配置 `storage.exports`
+后，导出时还会把机器证据复制到仓库外的私有目录。分享前请检查摘要，保留原始
+证据供后续比较。
 
 ### 外部 workspace 布局
 

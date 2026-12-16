@@ -370,7 +370,7 @@ async fn observe_cases() {
         let mut command = tokio::process::Command::new("node");
         command
             .current_dir(&root)
-            .arg("scripts/pi-sdk-conformance/differential/tools/observe_get_auth.mjs")
+            .arg("scripts/pi-sdk-conformance/differential/tools/auth/observe_get_auth.mjs")
             .arg(snapshot)
             .arg(FIXTURE)
             .arg(peer.uri())

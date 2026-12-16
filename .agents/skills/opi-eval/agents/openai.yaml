@@ -1,6 +1,0 @@
-interface:
-  display_name: "Opi Eval"
-  short_description: "Preserve pi baselines and evaluate current Opi"
-  default_prompt: "Use $opi-eval candidate with my private evaluation profile to build current-worktree Opi, evaluate the selected benchmark and compare verified pi baselines; apply source repairs only within separately confirmed scope."
-policy:
-  allow_implicit_invocation: false

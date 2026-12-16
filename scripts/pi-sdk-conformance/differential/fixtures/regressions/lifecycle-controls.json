@@ -1,0 +1,4437 @@
+{
+  "remote-cancel-before-identity-repair": {
+    "origin": {
+      "file": "phase5-deferred-remote-cancel-before-identity-repair-differential.json",
+      "sha256": "1d7e77e886384b51153b053e8f31bfb029e1f9c96d6d5f7a38cfb32d8d9dd696"
+    },
+    "result": {
+      "stop": "error",
+      "provider": "",
+      "model": "",
+      "content": [],
+      "deferred": null,
+      "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost": 0.0}
+    },
+    "comparison": {
+      "status": "fail",
+      "mismatches": [
+        {
+          "field": "refetch_result",
+          "upstream": {
+            "stop": "error",
+            "provider": "lifecycle-differential",
+            "model": "mock-model",
+            "content": [],
+            "deferred": null,
+            "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost": 0}
+          },
+          "rust": {
+            "stop": "error",
+            "provider": "",
+            "model": "",
+            "content": [],
+            "deferred": null,
+            "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost": 0.0}
+          }
+        }
+      ]
+    }
+  },
+  "remote-cancel-then-fetch": {
+    "origin": {
+      "file": "phase5-deferred-remote-cancel-then-fetch-differential.json",
+      "sha256": "765c4f2853b117e19a42364f985912dcdbfd4f84a1639875d694bdacbe34cd25"
+    },
+    "rust": {
+      "schemaVersion": 2,
+      "runtime": "rust",
+      "scenario": "models-deferred-remote-cancel-then-fetch",
+      "steps": [
+        {
+          "name": "pending",
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "fetch_count": 1,
+          "cancelled_handles": [],
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.0,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "deferred",
+                "usage.cache_read": 0.0,
+                "usage.cache_write": 0.0,
+                "usage.input": 0.0,
+                "usage.output": 0.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "deferred"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "result": {
+            "stop": "deferred",
+            "provider": "lifecycle-differential",
+            "model": "mock-model",
+            "content": [],
+            "deferred": {
+              "provider": "lifecycle-differential",
+              "modelId": "mock-model",
+              "api": "scripted-deferred",
+              "id": "deferred-1",
+              "pollAfterMs": 25
+            },
+            "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost": 0.0}
+          }
+        },
+        {
+          "name": "cancelled",
+          "dispatches": [],
+          "fetch_count": 1,
+          "cancelled_handles": [
+            {
+              "provider": "lifecycle-differential",
+              "modelId": "mock-model",
+              "api": "scripted-deferred",
+              "id": "deferred-1",
+              "pollAfterMs": 25
+            }
+          ],
+          "spans": [],
+          "measurements": [],
+          "result_delivery": "ok",
+          "telemetry_forwarded": true
+        },
+        {
+          "name": "refetch-failed",
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "fetch_count": 2,
+          "cancelled_handles": [
+            {
+              "provider": "lifecycle-differential",
+              "modelId": "mock-model",
+              "api": "scripted-deferred",
+              "id": "deferred-1",
+              "pollAfterMs": 25
+            }
+          ],
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.0,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "error",
+                "usage.cache_read": 0.0,
+                "usage.cache_write": 0.0,
+                "usage.input": 0.0,
+                "usage.output": 0.0
+              },
+              "status": {
+                "status": "error",
+                "error": {
+                  "name": "provider_error",
+                  "message": "invalid provider configuration: Scripted deferred response was cancelled: deferred-1"
+                }
+              },
+              "parent_is_caller": true,
+              "settled": true,
+              "events": []
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "error"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.0,
+              "context": "none"
+            }
+          ],
+          "result": {
+            "stop": "error",
+            "provider": "lifecycle-differential",
+            "model": "mock-model",
+            "content": [],
+            "deferred": null,
+            "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost": 0.0}
+          },
+          "result_delivery": "typed-err",
+          "typed_cause": "Config",
+          "error_message": "invalid provider configuration: Scripted deferred response was cancelled: deferred-1"
+        }
+      ]
+    }
+  },
+  "auth-setup-failure-baseline": {
+    "origin": {
+      "file": "phase5-deferred-auth-setup-failure-baseline-differential.json",
+      "sha256": "d174177af1328a5fabe1d75c631d2e45837d777107a05117f76e64cc26e06789"
+    },
+    "rust": {
+      "schemaVersion": 2,
+      "runtime": "rust",
+      "scenario": "models-deferred-auth-setup-failure",
+      "steps": [
+        {
+          "name": "auth-at-gate",
+          "auth_calls": 1,
+          "dispatches": [],
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": []
+            }
+          ],
+          "measurements": [],
+          "handle": {
+            "provider": "lifecycle-differential",
+            "modelId": "mock-model",
+            "api": "scripted-deferred",
+            "id": "deferred-1",
+            "pollAfterMs": 25
+          },
+          "wait_ms": 0,
+          "result_state": "pending"
+        },
+        {
+          "name": "fetch-failed",
+          "auth_calls": 1,
+          "dispatches": [],
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.0,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "error",
+                "usage.cache_read": 0.0,
+                "usage.cache_write": 0.0,
+                "usage.input": 0.0,
+                "usage.output": 0.0
+              },
+              "status": {
+                "status": "error",
+                "error": {"name": "provider_error", "message": "authentication failed: controlled-auth-setup-failure"}
+              },
+              "parent_is_caller": true,
+              "settled": true,
+              "events": []
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "error"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.0,
+              "context": "none"
+            }
+          ],
+          "result": {
+            "stop": "error",
+            "provider": "lifecycle-differential",
+            "model": "mock-model",
+            "content": [],
+            "deferred": null,
+            "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost": 0.0}
+          },
+          "result_delivery": "typed-err",
+          "typed_cause": "AuthFailed",
+          "error_message": "authentication failed: controlled-auth-setup-failure"
+        }
+      ]
+    }
+  },
+  "handle-route-mismatch": {
+    "origin": {
+      "file": "phase5-deferred-handle-route-mismatch-differential.json",
+      "sha256": "09bb4eb6c2537f449af60f357a65df40f828800e4ba8c10e34a922716e1b522d"
+    },
+    "step": {
+      "name": "api-mismatch",
+      "request_handle": {
+        "provider": "lifecycle-differential",
+        "modelId": "mock-model",
+        "api": "other-api",
+        "id": "deferred-1",
+        "pollAfterMs": 25
+      },
+      "sdk_now_ms": null,
+      "auth_calls": 0,
+      "fetch_count": 0,
+      "dispatches": [],
+      "remote_cancel_calls": 0,
+      "result": {
+        "stop": "error",
+        "provider": "lifecycle-differential",
+        "model": "mock-model",
+        "content": [],
+        "deferred": null,
+        "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost": 0.0}
+      },
+      "result_delivery": "typed-err",
+      "typed_cause": "Config",
+      "error_message": "invalid provider configuration: provider 'lifecycle-differential' does not support deferred responses",
+      "spans": [
+        {
+          "name": "pi.ai.poll",
+          "attributes": {
+            "api": "other-api",
+            "cost.total": 0.0,
+            "model": "mock-model",
+            "provider": "lifecycle-differential",
+            "stop": "error",
+            "usage.cache_read": 0.0,
+            "usage.cache_write": 0.0,
+            "usage.input": 0.0,
+            "usage.output": 0.0
+          },
+          "status": {
+            "status": "error",
+            "error": {
+              "name": "provider_error",
+              "message": "invalid provider configuration: provider 'lifecycle-differential' does not support deferred responses"
+            }
+          },
+          "parent_is_caller": true,
+          "settled": true,
+          "events": ["pi.ai.first_chunk"]
+        }
+      ],
+      "measurements": [
+        {
+          "name": "pi.ai.first_chunk.duration",
+          "kind": "histogram",
+          "unit": "ms",
+          "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+          "value": null,
+          "context": "poll"
+        },
+        {
+          "name": "pi.ai.request.duration",
+          "kind": "histogram",
+          "unit": "ms",
+          "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "error"},
+          "value": null,
+          "context": "poll"
+        },
+        {
+          "name": "pi.ai.tokens",
+          "kind": "counter",
+          "unit": "token",
+          "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+          "value": 0.0,
+          "context": "none"
+        },
+        {
+          "name": "pi.ai.tokens",
+          "kind": "counter",
+          "unit": "token",
+          "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+          "value": 0.0,
+          "context": "none"
+        },
+        {
+          "name": "pi.ai.tokens",
+          "kind": "counter",
+          "unit": "token",
+          "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+          "value": 0.0,
+          "context": "none"
+        },
+        {
+          "name": "pi.ai.tokens",
+          "kind": "counter",
+          "unit": "token",
+          "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+          "value": 0.0,
+          "context": "none"
+        },
+        {
+          "name": "pi.ai.cost",
+          "kind": "counter",
+          "unit": "USD",
+          "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+          "value": 0.0,
+          "context": "none"
+        }
+      ],
+      "handle_validation": "Unsupported"
+    }
+  },
+  "direct-drop-poll": {
+    "origin": {
+      "file": "phase5-deferred-direct-drop-poll-differential.json",
+      "sha256": "98aa29b1cc004c5cf63bba7a483cf600a65f9e57bcc3c7c734e776f9c10c922a"
+    },
+    "rust": {
+      "schemaVersion": 3,
+      "runtime": "rust",
+      "scenario": "models-deferred-stream-source-cleanup",
+      "steps": [
+        {
+          "name": "terminal-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 0,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "start"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ]
+        },
+        {
+          "name": "done-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "done",
+            "reason": "stop",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ]
+        },
+        {
+          "name": "next-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "pending"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ]
+        },
+        {
+          "name": "public-eof-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "eof"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ]
+        },
+        {
+          "name": "source-released",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "result",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ]
+        },
+        {
+          "name": "started-terminal-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 0,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "start"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ]
+        },
+        {
+          "name": "started-done-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "done",
+            "reason": "stop",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ]
+        },
+        {
+          "name": "started-next-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "pending"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ]
+        },
+        {
+          "name": "started-public-eof-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "eof"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ]
+        },
+        {
+          "name": "started-result-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "result",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ]
+        },
+        {
+          "name": "consumer-dropped-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "detached"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ]
+        },
+        {
+          "name": "consumer-dropped-source-released",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "detached"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ]
+        },
+        {
+          "name": "before-start-done-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "done",
+            "reason": "stop",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ]
+        },
+        {
+          "name": "cached-terminal-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "pending"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ]
+        },
+        {
+          "name": "cached-terminal-public-eof-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "eof"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ]
+        },
+        {
+          "name": "cached-terminal-result-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "result",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ]
+        },
+        {
+          "name": "stop-after-done-terminal-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 0,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "start"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "poll_finish_source_dropped": []
+        },
+        {
+          "name": "stop-after-done-done-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "done",
+            "reason": "stop",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "poll_finish_source_dropped": []
+        },
+        {
+          "name": "stop-after-done-consumer-stopped",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": true
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "stopped"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "poll_finish_source_dropped": [true]
+        },
+        {
+          "name": "stop-after-done-after-eof-release",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": true
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "stopped"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "poll_finish_source_dropped": [true]
+        },
+        {
+          "name": "stop-after-pending-tail-terminal-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 0,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "start"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "poll_finish_source_dropped": []
+        },
+        {
+          "name": "stop-after-pending-tail-done-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "done",
+            "reason": "stop",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "poll_finish_source_dropped": []
+        },
+        {
+          "name": "stop-after-pending-tail-next-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "pending"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "poll_finish_source_dropped": []
+        },
+        {
+          "name": "stop-after-pending-tail-consumer-stopped",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "stopped"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "poll_finish_source_dropped": [true]
+        },
+        {
+          "name": "stop-after-pending-tail-after-eof-release",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "stopped"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "poll_finish_source_dropped": [true]
+        },
+        {
+          "name": "stop-after-public-eof-terminal-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 0,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "start"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "poll_finish_source_dropped": []
+        },
+        {
+          "name": "stop-after-public-eof-done-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "done",
+            "reason": "stop",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "poll_finish_source_dropped": []
+        },
+        {
+          "name": "stop-after-public-eof-next-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "pending"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "poll_finish_source_dropped": []
+        },
+        {
+          "name": "stop-after-public-eof-public-eof-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "eof"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "poll_finish_source_dropped": [true]
+        },
+        {
+          "name": "stop-after-public-eof-consumer-stopped",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "stopped"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "poll_finish_source_dropped": [true]
+        },
+        {
+          "name": "cancel-after-done-terminal-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 0,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "start"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "cancel-after-done-done-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "done",
+            "reason": "stop",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "cancel-after-done-next-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "pending"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "cancel-after-done-public-eof-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "eof"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "local_cancelled": true,
+          "backend_cancelled": true
+        },
+        {
+          "name": "cancel-after-done-source-released",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "result",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "local_cancelled": true,
+          "backend_cancelled": true
+        },
+        {
+          "name": "resume-result-terminal-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 0,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "start"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-result-done-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "done",
+            "reason": "stop",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-result-next-dropped-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "pending"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-result-resumed-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "pending"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-result-source-released",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "result",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-started-terminal-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 0,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "start"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-started-done-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "done",
+            "reason": "stop",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-started-next-dropped-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "pending"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-started-resumed-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "pending"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-started-public-eof-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "eof"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-started-source-released",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "result",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-detached-terminal-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 0,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "start"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-detached-done-observed",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": false,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {
+            "kind": "done",
+            "reason": "stop",
+            "message": {
+              "stop": "stop",
+              "provider": "lifecycle-differential",
+              "model": "mock-model",
+              "content": [{"type": "text", "text": "ready"}],
+              "deferred": null,
+              "usage": {"input": 2, "output": 3, "cache_read": 4, "cache_write": 5, "cost": 0.25}
+            }
+          },
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-detached-next-dropped-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "pending"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-detached-resumed-eof-gate-held",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": false,
+            "source_dropped": false
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "detached"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {"api": "scripted-deferred", "model": "mock-model", "provider": "lifecycle-differential"},
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": false,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        },
+        {
+          "name": "resume-detached-source-released",
+          "observed": {
+            "dispatch_calls": 1,
+            "source_started": true,
+            "terminal_count": 1,
+            "source_eof": true,
+            "source_dropped": true
+          },
+          "eof_gate_reached": true,
+          "auth_calls": 1,
+          "dispatches": [
+            {
+              "handle": {
+                "provider": "lifecycle-differential",
+                "modelId": "mock-model",
+                "api": "scripted-deferred",
+                "id": "deferred-1",
+                "pollAfterMs": 25
+              },
+              "wait_ms": 0
+            }
+          ],
+          "delivery": {"kind": "detached"},
+          "remote_cancel_calls": 0,
+          "spans": [
+            {
+              "name": "pi.ai.poll",
+              "attributes": {
+                "api": "scripted-deferred",
+                "cost.total": 0.25,
+                "model": "mock-model",
+                "provider": "lifecycle-differential",
+                "stop": "stop",
+                "usage.cache_read": 4.0,
+                "usage.cache_write": 5.0,
+                "usage.input": 2.0,
+                "usage.output": 3.0
+              },
+              "status": {"status": "ok"},
+              "parent_is_caller": true,
+              "settled": true,
+              "events": ["pi.ai.first_chunk"]
+            }
+          ],
+          "measurements": [
+            {
+              "name": "pi.ai.first_chunk.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.request.duration",
+              "kind": "histogram",
+              "unit": "ms",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential", "stop": "stop"},
+              "value": null,
+              "context": "poll"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "input", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 2.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "output", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 3.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_read", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 4.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.tokens",
+              "kind": "counter",
+              "unit": "token",
+              "attributes": {"kind": "cache_write", "model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 5.0,
+              "context": "none"
+            },
+            {
+              "name": "pi.ai.cost",
+              "kind": "counter",
+              "unit": "USD",
+              "attributes": {"model": "mock-model", "provider": "lifecycle-differential"},
+              "value": 0.25,
+              "context": "none"
+            }
+          ],
+          "local_cancelled": false,
+          "backend_cancelled": false
+        }
+      ]
+    },
+    "comparison": {
+      "status": "difference",
+      "shared_observations": "pass",
+      "compared_fields": ["dispatches", "public_deliveries", "spans", "measurements"],
+      "mismatches": [],
+      "strict_alignment": false,
+      "difference": {
+        "id": "deferred-stream-source-cleanup",
+        "upstream": {
+          "terminal-gate-held": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_finally_calls": 0},
+          "done-observed": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_finally_calls": 0},
+          "public-eof-observed": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_finally_calls": 0},
+          "source-released": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_finally_calls": 1},
+          "stop-after-done-terminal-gate-held": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_finally_calls": 0},
+          "stop-after-done-done-observed": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_finally_calls": 0},
+          "stop-after-done-consumer-stopped": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_finally_calls": 0},
+          "stop-after-done-after-eof-release": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_finally_calls": 1},
+          "stop-after-public-eof-terminal-gate-held": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_finally_calls": 0},
+          "stop-after-public-eof-done-observed": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_finally_calls": 0},
+          "stop-after-public-eof-public-eof-observed": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_finally_calls": 0},
+          "stop-after-public-eof-consumer-stopped": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_finally_calls": 0},
+          "stop-after-public-eof-after-eof-release": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_finally_calls": 1}
+        },
+        "rust": {
+          "terminal-gate-held": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "done-observed": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "next-eof-gate-held": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "public-eof-observed": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_dropped": true},
+          "source-released": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_dropped": true},
+          "started-terminal-gate-held": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "started-done-observed": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "started-next-eof-gate-held": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "started-public-eof-observed": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_dropped": true},
+          "started-result-observed": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_dropped": true},
+          "consumer-dropped-eof-gate-held": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "consumer-dropped-source-released": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_dropped": true},
+          "before-start-done-observed": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "cached-terminal-eof-gate-held": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "cached-terminal-public-eof-observed": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_dropped": true},
+          "cached-terminal-result-observed": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_dropped": true},
+          "stop-after-done-terminal-gate-held": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "stop-after-done-done-observed": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "stop-after-done-consumer-stopped": {"eof_gate_reached": false, "source_eof": false, "poll_settled": true, "source_dropped": true},
+          "stop-after-done-after-eof-release": {"eof_gate_reached": false, "source_eof": false, "poll_settled": true, "source_dropped": true},
+          "stop-after-pending-tail-terminal-gate-held": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "stop-after-pending-tail-done-observed": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "stop-after-pending-tail-next-eof-gate-held": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "stop-after-pending-tail-consumer-stopped": {"eof_gate_reached": true, "source_eof": false, "poll_settled": true, "source_dropped": true},
+          "stop-after-pending-tail-after-eof-release": {"eof_gate_reached": true, "source_eof": false, "poll_settled": true, "source_dropped": true},
+          "stop-after-public-eof-terminal-gate-held": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "stop-after-public-eof-done-observed": {"eof_gate_reached": false, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "stop-after-public-eof-next-eof-gate-held": {"eof_gate_reached": true, "source_eof": false, "poll_settled": false, "source_dropped": false},
+          "stop-after-public-eof-public-eof-observed": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_dropped": true},
+          "stop-after-public-eof-consumer-stopped": {"eof_gate_reached": true, "source_eof": true, "poll_settled": true, "source_dropped": true},
+          "cancel-after-done-terminal-gate-held": {
+            "eof_gate_reached": false,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "cancel-after-done-done-observed": {
+            "eof_gate_reached": false,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "cancel-after-done-next-eof-gate-held": {
+            "eof_gate_reached": true,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "cancel-after-done-public-eof-observed": {
+            "eof_gate_reached": true,
+            "source_eof": false,
+            "poll_settled": true,
+            "source_dropped": true,
+            "local_cancelled": true
+          },
+          "cancel-after-done-source-released": {
+            "eof_gate_reached": true,
+            "source_eof": false,
+            "poll_settled": true,
+            "source_dropped": true,
+            "local_cancelled": true
+          },
+          "resume-result-terminal-gate-held": {
+            "eof_gate_reached": false,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-result-done-observed": {
+            "eof_gate_reached": false,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-result-next-dropped-eof-gate-held": {
+            "eof_gate_reached": true,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-result-resumed-eof-gate-held": {
+            "eof_gate_reached": true,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-result-source-released": {
+            "eof_gate_reached": true,
+            "source_eof": true,
+            "poll_settled": true,
+            "source_dropped": true,
+            "local_cancelled": false
+          },
+          "resume-started-terminal-gate-held": {
+            "eof_gate_reached": false,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-started-done-observed": {
+            "eof_gate_reached": false,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-started-next-dropped-eof-gate-held": {
+            "eof_gate_reached": true,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-started-resumed-eof-gate-held": {
+            "eof_gate_reached": true,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-started-public-eof-observed": {
+            "eof_gate_reached": true,
+            "source_eof": true,
+            "poll_settled": true,
+            "source_dropped": true,
+            "local_cancelled": false
+          },
+          "resume-started-source-released": {
+            "eof_gate_reached": true,
+            "source_eof": true,
+            "poll_settled": true,
+            "source_dropped": true,
+            "local_cancelled": false
+          },
+          "resume-detached-terminal-gate-held": {
+            "eof_gate_reached": false,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-detached-done-observed": {
+            "eof_gate_reached": false,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-detached-next-dropped-eof-gate-held": {
+            "eof_gate_reached": true,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-detached-resumed-eof-gate-held": {
+            "eof_gate_reached": true,
+            "source_eof": false,
+            "poll_settled": false,
+            "source_dropped": false,
+            "local_cancelled": false
+          },
+          "resume-detached-source-released": {
+            "eof_gate_reached": true,
+            "source_eof": true,
+            "poll_settled": true,
+            "source_dropped": true,
+            "local_cancelled": false
+          }
+        }
+      },
+      "decision_status": "not-approved-by-this-probe"
+    }
+  },
+  "lazy-no-consumption": {
+    "origin": {
+      "file": "phase5-lifecycle-differential.json",
+      "sha256": "4aa4cba9289b1de01fa0f6bc388bce707c2e03a0ddd4e07245330e6a0c13fb16"
+    },
+    "pi": {
+      "id": "lazy-no-consumption",
+      "status": "observed",
+      "sourceAssertions": "passed",
+      "trace": [
+        {
+          "step": "immediately-after-call",
+          "counters": {"setup": 1, "iterators": 0, "sourceReturn": 0, "sourceTerminal": 0}
+        },
+        {
+          "step": "source-at-gate-without-outer-poll",
+          "counters": {"setup": 1, "iterators": 1, "sourceReturn": 0, "sourceTerminal": 0}
+        },
+        {
+          "step": "source-completed-after-gate",
+          "counters": {"setup": 1, "iterators": 1, "sourceReturn": 0, "sourceTerminal": 1},
+          "resultStop": "stop",
+          "sameResult": true
+        }
+      ]
+    }
+  },
+  "lazy-setup-failure": {
+    "origin": {
+      "file": "phase5-lifecycle-differential.json",
+      "sha256": "4aa4cba9289b1de01fa0f6bc388bce707c2e03a0ddd4e07245330e6a0c13fb16"
+    },
+    "pi": {
+      "id": "lazy-setup-failure-phases",
+      "status": "observed",
+      "sourceAssertions": "passed",
+      "trace": [
+        {
+          "step": "setup-failures",
+          "synchronousError": "synchronous-setup-marker",
+          "rejectedStop": "error",
+          "rejectedMessage": "rejected-setup-marker",
+          "delivered": ["error"]
+        }
+      ]
+    }
+  }
+}

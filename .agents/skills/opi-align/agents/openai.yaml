@@ -1,0 +1,6 @@
+interface:
+  display_name: "Opi Align"
+  short_description: "Review or align Opi by Pi version, crate or behavior"
+  default_prompt: "Use $opi-align to identify caller-visible differences from the requested Pi target. Respect the requested review or repair scope and explain what was verified and what remains open."
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,13 @@
+{
+  "origin": {
+    "file": "phase5-preview-boundaries-verified.json",
+    "sha256": "b6c6ac93bc8fade4f607a3ecc1eadba4331c6027bbd85c354a115640d4af9830",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "case": "long-scalar",
+  "rust_final": {
+    "valid": true,
+    "raw": "{\"n\":10000000000000000000000000000000000000000000000000000000000000000}",
+    "value": {"n": 9.999999999999999e+63}
+  }
+}

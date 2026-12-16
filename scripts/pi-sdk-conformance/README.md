@@ -1,21 +1,32 @@
-# pi-sdk-conformance — packaged public SDK smoke proof
+# SDK checks and Pi comparisons
 
-This offline harness checks the public `opi-ai` Schema seam from an actual
-`cargo package` artifact in a workspace-external ordinary Cargo consumer. It
-uses crates.io `regress 0.12.0` and `url 2.5.8`, with the supported upstream data
-profile recorded by each run. It does not pin a Unicode release. The selected contract and accepted data differences are captured by the frozen
-fixtures and evidence files in this directory.
+Choose a check for the behavior under review.
 
-The harness retains bounded dependency, conformance and package evidence for
-the current tasks. Full strict/grammar projection, conformance and final SDK
-distribution acceptance remain with tasks 20.11, 20.34 and 20.57 respectively.
-There is no registry publication or live model call. The README runner accepts
-`--evidence-output <new-file>` to preserve historical records; it refuses an
-existing explicit output before creating scratch or starting Cargo.
+- Keep selection and structure checks here. Find archive runners and
+  feature matrices in [packages/](packages/), beside their Python tests.
+  The consumer templates, fixtures and frozen inputs remain at this level.
+- Use the [structure gate](#daily-structure-gate) to check the Opi test inventory,
+  ownership and selection. CI invokes this check independently of Pi.
+- Use the [package runners](#run) to exercise real Cargo archives from an
+  external consumer. They run offline without publishing or calling a model.
+- Use the [differential guide](differential/README.md) for paired scenarios,
+  [Agent source replays](differential/README.md#agent-source-replays) and
+  targeted regression checks. Each scenario identifies its required inputs.
+
+For Agent source replays, choose a prepared source build for implementation
+behavior or the pinned Pi 1.6.1 install for published behavior. Select the
+case independently. Only a verified run covers the chosen case. The provider
+and shared-owner feature matrices exercise Opi alone and record
+`frozen_pi.status` as `not-run`.
+
+Keep reviewed inputs, deliberate exceptions and regression cases here. Write
+run reports, logs and build products to the external paths described below.
+Package verification uses a fresh scratch directory with a persistent Cargo
+target. A previous report cannot establish that the current package works.
 
 ## Layout
 
-- `run_early_package_proof.py` packages `opi-ai` and `opi-telemetry` with Cargo, safely extracts the
+- `packages/run_early_package_proof.py` packages `opi-ai` and `opi-telemetry` with Cargo, safely extracts the
   artifacts into a new external scratch, resolves an ordinary consumer offline,
   validates its dependency identities/features and runs both feature profiles.
 - `consumer/` is the consumer template. Only its SDK path is substituted, with
@@ -31,14 +42,7 @@ existing explicit output before creating scratch or starting Cargo.
 - `frozen/` retains the original 43 leaf cases, historical Node/Unicode16
   expectations and seven script probes. The current consumer selects the
   recorded stock-regress outcomes for script probes.
-- `evidence/upstream-package-proof.json` records the actual executed results of
-  the current upstream proof: both feature profiles, the resolved consumer
-  graph, package and lockfile hashes, per-step exits and the full 73-check
-  reports. The remaining files retain historical vendor preparation and
-  local-registry results. Those describe the retired implementation, are not
-  current passing proof and cannot be replayed with this harness alone: the
-  vendor input archive, generation and local-registry tools have been retired.
-- `run_readme_examples.py` packages `opi-ai`, checks the three linked example
+- `packages/run_readme_examples.py` packages `opi-ai`, checks the three linked example
   files against the workspace, compiles the Rust blocks from both packaged
   manuals, and executes the handbook chat call and linked examples from a
   fresh workspace-external consumer in both caller build profiles: Cargo's
@@ -50,21 +54,23 @@ existing explicit output before creating scratch or starting Cargo.
   workspace or from the extracted Cargo archive.
 - `consumer-readme/` is that consumer's template; its `src/bin/*.rs` are
   injected by the runner from the extracted package, never authored here.
-- `evidence/readme-examples-proof.json` records each executed run: package
-  hash, per-example hashes, handbook source identity, both `opi-ai` feature graphs,
-  and the consumer's resolved dependency names.
-- `test_package_proof.py` covers scratch/cache safety, package extraction,
+- Both runners write `evidence.json` in their scratch directory. The README
+  runner also accepts `--evidence-output <new-file>` for a separate copy.
+  It rejects an existing destination before creating scratch or starting Cargo.
+- [Provider contracts](#provider-contracts) run one packaged integration
+  target in the builtins/no-tracing and default profiles. The Anthropic usage
+  runner checks two related targets in the same consumer.
+- `packages/test_packaged_contracts.py` checks source identity, feature profiles,
+  test selection and empty runs with controlled Cargo output. Execute the
+  corresponding package runner to establish actual consumer behavior.
+- `packages/test_package_proof.py` covers scratch/cache safety, package extraction,
   metadata/feature validation, failure evidence, lease release and the CLI
   negative path.
-- `run_minimal_package.py` verifies packaged core functionality in an external
+- `packages/run_minimal_package.py` verifies packaged core functionality in an external
   `opi-minimum-consumer` with and without `telemetry-tracing`. Its
   `custom_provider_registration` tests use the exact root and modules from the
   archive to exercise provider lookup, typed Chat dispatch and pre-auth rejection.
   The receipt records the module hashes and test results for each profile.
-
-The former vendor source-integrity, table regeneration, namespace packaging,
-dual-backend/dual-ICU coexistence and sparse-registry gates are retired. Ordinary
-consumer and public Schema validation remain active.
 
 ## Daily structure gate
 
@@ -100,14 +106,18 @@ the empty string, is rejected with exit 2 before creating scratch data or
 starting a subprocess, so the proof verifies upstream bundled ICU data.
 
 ```powershell
-python -B scripts/pi-sdk-conformance/run_early_package_proof.py `
-  --scratch C:/Temp/opi-sdk-proof-new `
-  --target-dir D:/Luiz/cargo-targets/opi-72fa37a0fa044958
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { python scripts/opi-cargo-cache.py resolve }
+python scripts/opi-cargo-cache.py status --target $target --quick --json
+$scratch = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+python -B scripts/pi-sdk-conformance/packages/run_early_package_proof.py --scratch "$scratch/schema" --target-dir $target
+python -B scripts/pi-sdk-conformance/packages/run_readme_examples.py --offline --scratch "$scratch/readme" --target-dir $target
+python -B scripts/pi-sdk-conformance/packages/run_provider_contract_package.py --case gemini_repeated_finish `
+  --target-dir $target --scratch "$scratch/gemini" --evidence-output "$scratch/gemini/result.json"
+python -B -m unittest discover -s scripts/pi-sdk-conformance -p test_packaged_contracts.py -v
 python -B -m unittest discover -s scripts/pi-sdk-conformance -p test_package_proof.py -v
 ```
 
-The target path shown is an example; use the current workspace cache path.
-`CARGO_TARGET_DIR` may supply it instead. Cargo uses the existing `CARGO_HOME`
+Cargo uses the existing `CARGO_HOME`
 and incremental compilation, with a lease released on command failure as well
 as success. It never deletes scratch data, targets or Cargo caches. Missing
 offline packages fail with evidence; no network fallback occurs.
@@ -136,9 +146,32 @@ hashes and the actual URL/regex/IDNA/ICU/Unicode dependency sources and features
 The consumer lockfile records resolved registry checksums; a repository lockfile
 does not constrain all future library consumers.
 
+### Provider contracts
+
+Use `packages/run_provider_contract_package.py --case <target>` with the scratch,
+target and evidence paths shown [above](#run). The exact Cargo target selects
+the packaged test, data file, dependencies and test count checks. The
+[selector](select_tests.py) returns one command per selected target. Use
+a separate output directory for each command.
+
+| Area | Cargo target for `--case` |
+|---|---|
+| Anthropic repeated message stop | `anthropic_repeated_message_stop` |
+| Bedrock metadata before Done | `bedrock_pending_metadata` |
+| Gemini finish and tail usage | `gemini_repeated_finish` |
+| Mistral finish and tail usage | `mistral_repeated_finish` |
+| OpenAI Chat response observer | `openai_chat_response_observer` |
+| OpenAI choice-level usage | `openai_choice_usage` |
+| Pi Messages terminal metadata | `pi_messages_terminal` |
+| OpenAI Responses terminal usage | `responses_repeated_terminal` |
+
+Use `packages/run_anthropic_nested_package.py` with the same three path arguments
+and no case flag for `anthropic_usage_updates` and `anthropic_nested_usage`.
+It checks the named usage tests, nested updates and telemetry features.
+
 ### Agent packaged examples and model proxy
 
-`run_agent_readme_examples.py` runs both Agent guides against the extracted
+`packages/run_agent_readme_examples.py` runs both Agent guides against the extracted
 `opi-agent`, `opi-ai` and `opi-telemetry` crates. Pass `--pi-install` to add
 Pi 1.6.1 proxy and Agent lifecycle comparisons. The installation directory
 contains the four frozen npm tarballs, their consumer lockfile and
@@ -147,7 +180,7 @@ package files before importing their entry points.
 
 ```powershell
 $target = python scripts/opi-cargo-cache.py resolve
-python -B scripts/pi-sdk-conformance/run_agent_readme_examples.py --target-dir $target --pi-install <frozen-pi-consumer> --scratch <new-external-directory>
+python -B scripts/pi-sdk-conformance/packages/run_agent_readme_examples.py --target-dir $target --pi-install <frozen-pi-consumer> --scratch <new-external-directory>
 ```
 
 The same peer serves both clients. It holds the response open during cancel
@@ -157,7 +190,7 @@ structured outcomes, package checksums and Cargo metadata.
 
 ## Transport families and SDK test layers
 
-`package_slice.py --family <ws|crypto|http> --offline --scratch <new-directory>
+`packages/package_slice.py --family <ws|crypto|http> --offline --scratch <new-directory>
 --target-dir <existing-cache>` uses the same actual `opi-ai` Cargo package for
 each bounded transport proof. The family selects scenarios and dependency
 graphs; it does not introduce an independently packaged WS, TLS or crypto
@@ -189,10 +222,14 @@ Shared TLS constants live in `tests/support/tls_fixtures.rs`, alongside the
 shared peer. They are imported by the public integration targets and remain
 inside the actual package; they are not a separate zero-test Cargo target.
 
-Run harness regressions with:
+## Offline regression tests
+
+Run the harness tests, including the test selector, ownership checks, package
+runners and README examples. Use the [differential checks](differential/README.md#checks)
+for the separate Python, Node and Rust driver tests.
 
 ```powershell
-python -B -m unittest discover -s scripts/pi-sdk-conformance -p "test_package*.py"
+python -B -m unittest discover -s scripts/pi-sdk-conformance -p "test_*.py"
 ```
 
 ## Battery

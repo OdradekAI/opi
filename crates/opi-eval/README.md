@@ -5,10 +5,10 @@
 
 [简体中文](README.zh.md) | [opi workspace](../../README.md)
 
-`opi-eval` compares Agent harnesses (currently Opi and the pinned pi
-coding-agent) under the same explicit model, environment, task, and trial
-controls. It resolves and freezes those inputs before any Agent starts,
-records each trial in a sealed evidence bundle, and derives scores only from
+`opi-eval` runs a single Opi build or the pinned Pi coding agent. Compare a
+saved Opi run with a previous Opi build or Pi under matching model,
+environment, task and trial controls. The operator freezes those inputs before
+any Agent starts. The Companion seals each trial and derives scores only from
 evidence that still verifies.
 
 The crate is an unpublished, Agent-neutral development companion used to
@@ -18,25 +18,14 @@ or activates it. Product CI and releases do not run or gate on eval. Run its
 scoped offline tests locally when changing this tool; real trials still need
 the evaluation workflow's authorization and budget.
 
-## Relationship to the `opi-eval` skill
+## Relationship to the `opi-align` skill
 
-The Companion owns the runtime; the skill owns the workflow.
-
-| Concern | Owner |
-|---|---|
-| Rust CLI (`validate`, `doctor`, `prepare`, `plan`, `run`, `verify`, `regrade`, `report`, `conformance`) | this crate |
-| Python operator modules and the sole config template ([`operator/`](operator/)) | this crate |
-| Evidence schemas, sealed bundles, reports, retention records | this crate |
-| Invocation policy: when a live evaluation is allowed, budgets, privacy review, bilingual reports, gates | [`opi-eval` skill](../../.agents/skills/opi-eval/SKILL.md) |
-| Driving the Companion through a supplied `EVAL_OPERATOR` entrypoint and one explicit private profile | the skill |
-
-The skill never discovers source code or a runtime from its install
-location: it consumes the operator entrypoint you supply
-(`python3 crates/opi-eval/operator/evaluate.py` for development) plus an
-explicit private profile, and it adds authorization, budget, and evidence
-review around the exact CLI documented here. Everything this README
-documents works without the skill; the skill adds the governed workflow on
-top.
+The optional [opi-align skill](../../.agents/skills/opi-align/SKILL.md)
+compares behavior using product tests and differential replays. Explicit
+benchmark requests use this crate independently. The skill interprets the
+request, scope, budget and results. The [operator](operator/) and native CLI
+own execution, verification, storage and reporting. All commands below work
+without the skill.
 
 ## Architecture
 
@@ -46,6 +35,7 @@ top.
 flowchart TD
     EXP[experiment.toml<br/>opi-eval-experiment/2] --> OP[Python operator<br/>private profile]
     OP -->|baseline/candidate/compare| EXT[(external workspace<br/>evaluations/.../record.json)]
+    EXT -->|export --id| DOCS[docs/eval/]
     EXP --> DOCTOR[doctor] --> PREP[prepare<br/>seeded cache + static lock]
     PREP --> MAT[native material<br/>opi-eval-native-material/7]
     MAT --> PLAN[plan<br/>opi-eval-run-plan/2]
@@ -514,20 +504,19 @@ create one explicit private profile:
 ```sh
 python3 crates/opi-eval/operator/evaluate.py init --config /absolute/private/eval.toml
 python3 crates/opi-eval/operator/evaluate.py resolve --config /absolute/private/eval.toml
-python3 crates/opi-eval/operator/evaluate.py baseline --config /absolute/private/eval.toml --bench tb21
-python3 crates/opi-eval/operator/evaluate.py candidate --config /absolute/private/eval.toml --bench all
+python3 crates/opi-eval/operator/evaluate.py candidate --config /absolute/private/eval.toml --bench tb21
 ```
 
-`init` refuses an existing profile; `resolve` and preparation never
-authorize or start a paid model. `baseline` selects the admitted pi version
-without building Opi; `candidate` rebuilds current-worktree Opi (including
-relevant dirty inputs) and reuses an eligible saved pi snapshot — missing
-baselines leave a standalone candidate and never start pi. After
-authorization for the exact frozen scope:
+`init` refuses an existing profile. Resolution and preparation run no paid
+trials. `candidate` builds the current Opi worktree, including relevant local
+changes. Opi-only profiles can omit `[baseline]`. To evaluate Pi separately,
+use `baseline` in both commands with the Pi version admitted by the static
+lock. Neither preparation searches for an earlier result. Inspect the
+frozen scope and budget before authorizing execution. Use `watch` in a
+separate terminal to monitor the selected evaluation.
 
 ```sh
 python3 crates/opi-eval/operator/evaluate.py candidate --prepared /absolute/prepared-operation --execute
-python3 crates/opi-eval/operator/evaluate.py compare --candidate /absolute/candidate/snapshot.json --out /absolute/fresh-comparison
 python3 crates/opi-eval/operator/evaluate.py watch --prepared /absolute/prepared-evaluation --max 3600
 ```
 
@@ -542,6 +531,32 @@ max-reached) and a final `opi-eval-watch-status/1` document.
 `--bench all` creates one evaluation containing the selected family plans
 and uses one deadline from the first live dispatch. Each retry has fresh
 identities; the first valid native result wins, including zero.
+
+### Compare or export saved results
+
+Each run, including a `--tasks` subset, keeps its own external JSON and
+bilingual Markdown reports. To compare, choose two family snapshots with
+their original evidence available. Use an earlier Opi run or a matching
+Pi release for `--baseline`. Only an explicit `compare` without that argument
+can use the candidate's frozen `lookup = "auto"` to find an eligible Pi run.
+
+```sh
+python3 crates/opi-eval/operator/evaluate.py compare --candidate /absolute/opi/families/tb21/snapshot.json --baseline /absolute/prior/families/tb21/snapshot.json --out /absolute/fresh-comparison
+python3 crates/opi-eval/operator/evaluate.py export --config /absolute/private/eval.toml --id <eval-id>
+```
+
+Comparison re-verifies both originals offline. It requires a complete
+baseline, the same Companion and matching shared conditions. The delta is
+candidate minus baseline for verified pairs with the same task identity,
+repetition and seed. Inspect missing, invalid and mismatched rows alongside
+the mean. An incompatible run has no delta. No model is called.
+
+Use `list` to find the ID of a retained run or comparison. Only `export`
+writes that evaluation's bilingual summaries to `docs/eval/`. Existing
+files with different contents are preserved and the export is refused.
+Optional `storage.exports` copies machine evidence to a private external
+directory during export. Review the summaries before sharing. Keep the
+original evidence for future comparisons.
 
 ### External workspace layout
 

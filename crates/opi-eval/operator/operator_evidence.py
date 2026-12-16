@@ -159,7 +159,9 @@ def unverified_slots(slots, attempts):
 
 
 def eligible(baseline, candidate):
-    if baseline.get("product") != "pi" or not baseline.get("complete") or baseline.get("status", "complete") != "complete":
+    if baseline.get("product") not in {"pi", "opi"} or baseline.get("bench") != candidate.get("bench"):
+        return False
+    if not baseline.get("complete") or baseline.get("status", "complete") != "complete":
         return False
     if baseline["semantic"]["common"] != candidate["semantic"]["common"]:
         return False
@@ -170,14 +172,14 @@ def eligible(baseline, candidate):
     if not re.fullmatch(r"[0-9a-f]{64}", companion_sha) or companion_sha != candidate.get("companion", {}).get("sha256"):
         return False
     requested_pi = candidate.get("pi_version")
-    if not requested_pi or baseline.get("version") != requested_pi:
+    if baseline["product"] == "pi" and (not requested_pi or baseline.get("version") != requested_pi):
         return False
     shared = set(baseline["semantic"]["tasks"]) & set(candidate["semantic"]["tasks"])
     return bool(shared) and any(baseline["semantic"]["tasks"][task].get("admitted") and baseline["semantic"]["tasks"][task] == candidate["semantic"]["tasks"][task] for task in shared)
 
 
 def choose_baseline(snapshots, candidate):
-    matches = [value for value in snapshots if eligible(value, candidate)]
+    matches = [value for value in snapshots if value.get("product") == "pi" and eligible(value, candidate)]
     def completed(value):
         try:
             stamp = datetime.fromisoformat(value["completed_at"].replace("Z", "+00:00"))
@@ -187,10 +189,18 @@ def choose_baseline(snapshots, candidate):
     return max(matches, key=completed) if matches else None
 
 
+def subject_identity(snapshot):
+    return {"product": snapshot["product"], "version": snapshot["version"], "id": snapshot["id"],
+            "artifact_sha256": snapshot.get("artifact_sha256"),
+            "source_sha256": snapshot.get("source", {}).get("sha256"),
+            "build_sha256": snapshot.get("build", {}).get("sha256")}
+
+
 def compare_snapshots(candidate, baseline):
-    if candidate.get("product") != "opi" or (baseline is not None and baseline.get("product") != "pi"):
-        raise OperatorError("comparison requires an Opi candidate and a pi baseline")
-    result = {"schema": "opi-eval-cross-run-comparison/1", "classification": "conformance-evidence",
+    if candidate.get("product") != "opi" or (baseline is not None and baseline.get("product") not in {"pi", "opi"}):
+        raise OperatorError("comparison requires an Opi candidate and a Pi or Opi baseline")
+    result = {"schema": "opi-eval-cross-run-comparison/1", "classification": "benchmark-evidence",
+              "subjects": {"candidate": subject_identity(candidate), "baseline": subject_identity(baseline) if baseline else None},
               "candidate": candidate.get("self"), "baseline": baseline.get("self") if baseline else None,
               "status": "baseline_missing" if baseline is None else "comparable",
               "paired_reward_delta": None, "pairs": [],
@@ -203,29 +213,33 @@ def compare_snapshots(candidate, baseline):
         result["reason"] = "baseline incomplete, unproven, wrong pi pin, changed Companion or shared execution identities differ"
         return result
     def slots(snapshot):
-        return {(slot["task"], slot["repetition"], slot["seed"]): slot for slot in snapshot["slots"]}
+        indexed = {(slot["task"], slot["repetition"], slot["seed"]): slot for slot in snapshot["slots"]}
+        if len(indexed) != len(snapshot["slots"]):
+            raise OperatorError("duplicate task, repetition and seed in comparison input")
+        return indexed
     left, right = slots(baseline), slots(candidate)
     deltas = []
     counts = {"paired": 0, "missing_baseline": 0, "missing_candidate": 0, "invalid": 0, "identity_mismatch": 0}
     for key in sorted(set(left) | set(right), key=lambda key: (key[0], key[1], str(key[2]))):
-        pi, opi = left.get(key), right.get(key)
+        prior, current = left.get(key), right.get(key)
         state = "paired"
-        if pi is None:
+        if prior is None:
             state = "missing_baseline"
-        elif opi is None:
+        elif current is None:
             state = "missing_candidate"
-        elif baseline["semantic"]["tasks"].get(key[0]) != candidate["semantic"]["tasks"].get(key[0]):
+        elif (not baseline["semantic"]["tasks"].get(key[0], {}).get("admitted")
+              or baseline["semantic"]["tasks"][key[0]] != candidate["semantic"]["tasks"].get(key[0])):
             state = "identity_mismatch"
-        elif not pi["valid"] or not opi["valid"]:
+        elif not prior["valid"] or not current["valid"]:
             state = "invalid"
         counts[state] += 1
-        delta = opi["reward"] - pi["reward"] if state == "paired" else None
+        delta = current["reward"] - prior["reward"] if state == "paired" else None
         if delta is not None:
             deltas.append(delta)
         result["pairs"].append({"task": key[0], "repetition": key[1], "seed": key[2], "state": state,
-                                "baseline_evidence": (pi or {}).get("selected"),
-                                "candidate_evidence": (opi or {}).get("selected"),
-                                "baseline_reward": (pi or {}).get("reward"), "candidate_reward": (opi or {}).get("reward"),
+                                "baseline_evidence": (prior or {}).get("selected"),
+                                "candidate_evidence": (current or {}).get("selected"),
+                                "baseline_reward": (prior or {}).get("reward"), "candidate_reward": (current or {}).get("reward"),
                                 "reward_delta": delta})
     result["coverage"] = counts
     result["paired_reward_delta"] = sum(deltas) / len(deltas) if deltas else None

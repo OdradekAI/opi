@@ -1,0 +1,57 @@
+{
+  "origin": {
+    "file": "phase7-gemini-repeated-finish-differential.json",
+    "sha256": "5bc031ee3d1671e34c86c2dfc7b312671b43ee2bf6f7be98108ba15979e32bfa",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "pi": {
+    "case": "gemini-repeated-finish",
+    "cases": [
+      {
+        "route": "simple",
+        "stop": "stop",
+        "raw_stop": "STOP",
+        "error": null,
+        "usage": {"input": 10, "output": 7},
+        "done_count": 1,
+        "event_types": ["start", "text_start", "text_delta", "text_end", "done"],
+        "provider_events": [{"finish": null, "output": null}, {"finish": "STOP", "output": 5}, {"finish": "STOP", "output": 7}],
+        "requests": 1
+      },
+      {
+        "route": "direct",
+        "stop": "stop",
+        "raw_stop": "STOP",
+        "error": null,
+        "usage": {"input": 10, "output": 7},
+        "done_count": 1,
+        "event_types": ["start", "text_start", "text_delta", "text_end", "done"],
+        "provider_events": [{"finish": null, "output": null}, {"finish": "STOP", "output": 5}, {"finish": "STOP", "output": 7}],
+        "requests": 1
+      }
+    ]
+  },
+  "rust": {
+    "case": "gemini-repeated-finish",
+    "cases": [
+      {
+        "route": "simple",
+        "stop": "stop",
+        "raw_stop": "STOP",
+        "usage": {"input": 10, "output": 7},
+        "done_count": 1,
+        "event_types": ["start", "text_start", "text_delta", "text_end", "done"],
+        "requests": 1
+      },
+      {
+        "route": "direct",
+        "stop": "stop",
+        "raw_stop": "STOP",
+        "usage": {"input": 10, "output": 7},
+        "done_count": 1,
+        "event_types": ["start", "text_start", "text_delta", "text_end", "done"],
+        "requests": 1
+      }
+    ]
+  }
+}

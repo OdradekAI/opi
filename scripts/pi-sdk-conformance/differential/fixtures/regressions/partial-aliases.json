@@ -1,0 +1,3356 @@
+{
+  "origin": {
+    "file": "phase5-partial-aliases.json",
+    "sha256": "6c86462f47f9c1747972326d59bcd92bd8f10270eb08050c964fa383ee0e1da1",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "comparison": {
+    "openai": {
+      "status": "difference",
+      "baseline_final": {
+        "stop": "tool_use",
+        "response_id": "chatcmpl-alias",
+        "input_tokens": 7,
+        "content": [{"text": "ABCD😀EF"}, {"id": "call_alias", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}]
+      },
+      "pi_text_end_offset": 10,
+      "opi_text_end_offset": 4,
+      "pi_preview": [{}, {"a": "BC"}, {"a": "BCDEF"}, {"a": "BCDEF"}, {"a": "BCDEF", "n": 2}],
+      "opi_display_projection": [{"a": null}, {"a": "BC"}, {"a": "BCDEF"}, {"a": "BCDEF", "n": null}, {"a": "BCDEF", "n": 2}],
+      "pi_mutation_reaches_terminal": true
+    },
+    "faux": {
+      "status": "difference",
+      "baseline_final": {
+        "stop": "tool_use",
+        "response_id": "faux-alias",
+        "input_tokens": 0,
+        "content": [{"text": "ABCD😀EF"}, {"id": "call_alias", "name": "record", "arguments": {"a": "BCDEF", "n": 2}}]
+      },
+      "pi_text_end_offset": 4,
+      "opi_text_end_offset": 4,
+      "pi_preview": [{}, {"a": "BC"}, {"a": "BCDEF"}, {"a": "BCDEF"}, {"a": "BCDEF", "n": 2}],
+      "opi_display_projection": [{"a": null}, {"a": "BC"}, {"a": "BCDEF"}, {"a": "BCDEF", "n": null}, {"a": "BCDEF", "n": 2}],
+      "pi_mutation_reaches_terminal": false
+    },
+    "durable": {
+      "shared": {
+        "progress": {"text": "ABCD", "input_tokens": 7},
+        "settlement": "done",
+        "calls": 1,
+        "final": {"text": "ABCD😀EF", "input_tokens": 7}
+      },
+      "owned": {
+        "progress": {"text": "ABCD", "input_tokens": 0},
+        "settlement": "done",
+        "calls": 1,
+        "final": {"text": "ABCD😀EF", "input_tokens": 7}
+      }
+    },
+    "strict_alignment": false
+  },
+  "pi": {
+    "openai": {
+      "baseline": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [{"ref": 3, "kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ABCD",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [{"ref": 3, "kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "😀EF",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [{"ref": 3, "kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {"ref": 4, "kind": "tool", "id": "call_alias", "name": "record", "args": {"ref": 5, "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "{\"a\"",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {"ref": 4, "kind": "tool", "id": "call_alias", "name": "record", "args": {"ref": 5, "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":\"BC",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "DEF\"",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 7, "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ",\"n\"",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 7, "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":2}",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ABCD😀EF",
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 7
+            }
+          },
+          {
+            "kind": "tool_call_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 7
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 7
+            }
+          }
+        ],
+        "write": null,
+        "after_terminal": {
+          "start": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "tool_use",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          },
+          "text_start": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "tool_use",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          },
+          "first_text": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "tool_use",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          },
+          "saved_text": {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+          "tool_delta": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "tool_use",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          },
+          "saved_args": {"ref": 6, "value": {"a": "BC"}},
+          "latest": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "tool_use",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          }
+        },
+        "result": {
+          "ref": 1,
+          "content_ref": 2,
+          "content": [
+            {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+            {
+              "ref": 4,
+              "kind": "tool",
+              "id": "call_alias",
+              "name": "record",
+              "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+            }
+          ],
+          "stop": "tool_use",
+          "response_id": "chatcmpl-alias",
+          "input_tokens": 7
+        },
+        "requests": 1,
+        "request": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "fixture"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096
+        },
+        "raw_frames": 11,
+        "after_usage": {
+          "start": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          },
+          "text_start": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          },
+          "first_text": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          },
+          "saved_text": {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+          "tool_delta": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          },
+          "saved_args": {"ref": 6, "value": {"a": "BC"}},
+          "latest": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          }
+        }
+      },
+      "mutated": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [{"ref": 3, "kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ABCD",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [{"ref": 3, "kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "😀EF",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [{"ref": 3, "kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {"ref": 4, "kind": "tool", "id": "call_alias", "name": "record", "args": {"ref": 5, "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "{\"a\"",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {"ref": 4, "kind": "tool", "id": "call_alias", "name": "record", "args": {"ref": 5, "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":\"BC",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "DEF\"",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 7, "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "consumer-id",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ",\"n\"",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 7, "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "consumer-id",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":2}",
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "consumer-id",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ABCD😀EF|consumer|",
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "consumer-id",
+              "input_tokens": 7
+            }
+          },
+          {
+            "kind": "tool_call_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "consumer-id",
+              "input_tokens": 7
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "consumer-id",
+              "input_tokens": 7
+            }
+          }
+        ],
+        "write": {
+          "before": {
+            "start": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            },
+            "text_start": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            },
+            "first_text": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            },
+            "saved_text": {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+            "tool_delta": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            },
+            "saved_args": {"ref": 6, "value": {"a": "BC"}},
+            "latest": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          "after": {
+            "start": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC", "consumer": true}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "consumer-id",
+              "input_tokens": 0
+            },
+            "text_start": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC", "consumer": true}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "consumer-id",
+              "input_tokens": 0
+            },
+            "first_text": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC", "consumer": true}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "consumer-id",
+              "input_tokens": 0
+            },
+            "saved_text": {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+            "tool_delta": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC", "consumer": true}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "consumer-id",
+              "input_tokens": 0
+            },
+            "saved_args": {"ref": 6, "value": {"a": "BC", "consumer": true}},
+            "latest": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [
+                {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 4,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 6, "value": {"a": "BC", "consumer": true}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "consumer-id",
+              "input_tokens": 0
+            }
+          }
+        },
+        "after_terminal": {
+          "start": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "tool_use",
+            "response_id": "consumer-id",
+            "input_tokens": 7
+          },
+          "text_start": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "tool_use",
+            "response_id": "consumer-id",
+            "input_tokens": 7
+          },
+          "first_text": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "tool_use",
+            "response_id": "consumer-id",
+            "input_tokens": 7
+          },
+          "saved_text": {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+          "tool_delta": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "tool_use",
+            "response_id": "consumer-id",
+            "input_tokens": 7
+          },
+          "saved_args": {"ref": 6, "value": {"a": "BC", "consumer": true}},
+          "latest": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "tool_use",
+            "response_id": "consumer-id",
+            "input_tokens": 7
+          }
+        },
+        "result": {
+          "ref": 1,
+          "content_ref": 2,
+          "content": [
+            {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+            {
+              "ref": 4,
+              "kind": "tool",
+              "id": "call_alias",
+              "name": "record",
+              "args": {"ref": 9, "value": {"a": "BCDEF", "n": 2}}
+            }
+          ],
+          "stop": "tool_use",
+          "response_id": "consumer-id",
+          "input_tokens": 7
+        },
+        "requests": 1,
+        "request": {
+          "model": "gpt-4o",
+          "messages": [{"role": "user", "content": "fixture"}],
+          "stream": true,
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096
+        },
+        "raw_frames": 11,
+        "after_usage": {
+          "start": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "consumer-id",
+            "input_tokens": 7
+          },
+          "text_start": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "consumer-id",
+            "input_tokens": 7
+          },
+          "first_text": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "consumer-id",
+            "input_tokens": 7
+          },
+          "saved_text": {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+          "tool_delta": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "consumer-id",
+            "input_tokens": 7
+          },
+          "saved_args": {"ref": 6, "value": {"a": "BC", "consumer": true}},
+          "latest": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [
+              {"ref": 3, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 4,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 8, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "consumer-id",
+            "input_tokens": 7
+          }
+        }
+      }
+    },
+    "faux": {
+      "baseline": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 3,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": ""}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ABCD",
+            "content": null,
+            "message": {
+              "ref": 6,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "😀EF",
+            "content": null,
+            "message": {
+              "ref": 7,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ABCD😀EF",
+            "message": {
+              "ref": 8,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 9,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {"ref": 11, "kind": "tool", "id": "call_alias", "name": "record", "args": {"ref": 12, "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "{\"a\"",
+            "content": null,
+            "message": {
+              "ref": 13,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {"ref": 11, "kind": "tool", "id": "call_alias", "name": "record", "args": {"ref": 14, "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":\"BC",
+            "content": null,
+            "message": {
+              "ref": 15,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 16, "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "DEF\"",
+            "content": null,
+            "message": {
+              "ref": 17,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 18, "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ",\"n\"",
+            "content": null,
+            "message": {
+              "ref": 19,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 18, "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":2}",
+            "content": null,
+            "message": {
+              "ref": 20,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 22,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 23,
+              "content_ref": 24,
+              "content": [
+                {"ref": 25, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 26,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          }
+        ],
+        "write": null,
+        "after_terminal": {
+          "start": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "text_start": {
+            "ref": 3,
+            "content_ref": 4,
+            "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF"}],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "first_text": {
+            "ref": 6,
+            "content_ref": 4,
+            "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF"}],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "saved_text": {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+          "tool_delta": {
+            "ref": 15,
+            "content_ref": 10,
+            "content": [
+              {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 11,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "saved_args": {"ref": 16, "value": {"a": "BC"}},
+          "latest": {
+            "ref": 22,
+            "content_ref": 10,
+            "content": [
+              {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+              {
+                "ref": 11,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          }
+        },
+        "result": {
+          "ref": 23,
+          "content_ref": 24,
+          "content": [
+            {"ref": 25, "kind": "text", "text": "ABCD😀EF"},
+            {
+              "ref": 26,
+              "kind": "tool",
+              "id": "call_alias",
+              "name": "record",
+              "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+            }
+          ],
+          "stop": "tool_use",
+          "response_id": "faux-alias",
+          "input_tokens": 0
+        },
+        "requests": 1,
+        "chunks": 7,
+        "after_usage": null,
+        "source_after": ["ABCD😀EF", {"a": "BCDEF", "n": 2}]
+      },
+      "mutated": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 3,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": ""}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ABCD",
+            "content": null,
+            "message": {
+              "ref": 6,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "😀EF",
+            "content": null,
+            "message": {
+              "ref": 7,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ABCD😀EF",
+            "message": {
+              "ref": 8,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 9,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {"ref": 11, "kind": "tool", "id": "call_alias", "name": "record", "args": {"ref": 12, "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "{\"a\"",
+            "content": null,
+            "message": {
+              "ref": 13,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {"ref": 11, "kind": "tool", "id": "call_alias", "name": "record", "args": {"ref": 14, "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":\"BC",
+            "content": null,
+            "message": {
+              "ref": 15,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 16, "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "DEF\"",
+            "content": null,
+            "message": {
+              "ref": 17,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 18, "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ",\"n\"",
+            "content": null,
+            "message": {
+              "ref": 19,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 18, "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":2}",
+            "content": null,
+            "message": {
+              "ref": 20,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 22,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "ref": 23,
+              "content_ref": 24,
+              "content": [
+                {"ref": 25, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 26,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          }
+        ],
+        "write": {
+          "before": {
+            "start": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "text_start": {
+              "ref": 3,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "first_text": {
+              "ref": 6,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "saved_text": {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+            "tool_delta": {
+              "ref": 15,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 16, "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "saved_args": {"ref": 16, "value": {"a": "BC"}},
+            "latest": {
+              "ref": 15,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 16, "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          "after": {
+            "start": {
+              "ref": 1,
+              "content_ref": 2,
+              "content": [],
+              "stop": "pending",
+              "response_id": "consumer-id",
+              "input_tokens": 0
+            },
+            "text_start": {
+              "ref": 3,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "first_text": {
+              "ref": 6,
+              "content_ref": 4,
+              "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "saved_text": {"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"},
+            "tool_delta": {
+              "ref": 15,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 16, "value": {"a": "BC", "consumer": true}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "saved_args": {"ref": 16, "value": {"a": "BC", "consumer": true}},
+            "latest": {
+              "ref": 15,
+              "content_ref": 10,
+              "content": [
+                {"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"},
+                {
+                  "ref": 11,
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"ref": 16, "value": {"a": "BC", "consumer": true}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          }
+        },
+        "after_terminal": {
+          "start": {
+            "ref": 1,
+            "content_ref": 2,
+            "content": [],
+            "stop": "pending",
+            "response_id": "consumer-id",
+            "input_tokens": 0
+          },
+          "text_start": {
+            "ref": 3,
+            "content_ref": 4,
+            "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"}],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "first_text": {
+            "ref": 6,
+            "content_ref": 4,
+            "content": [{"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"}],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "saved_text": {"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"},
+          "tool_delta": {
+            "ref": 15,
+            "content_ref": 10,
+            "content": [
+              {"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 11,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "saved_args": {"ref": 16, "value": {"a": "BC", "consumer": true}},
+          "latest": {
+            "ref": 22,
+            "content_ref": 10,
+            "content": [
+              {"ref": 5, "kind": "text", "text": "ABCD😀EF|consumer|"},
+              {
+                "ref": 11,
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          }
+        },
+        "result": {
+          "ref": 23,
+          "content_ref": 24,
+          "content": [
+            {"ref": 25, "kind": "text", "text": "ABCD😀EF"},
+            {
+              "ref": 26,
+              "kind": "tool",
+              "id": "call_alias",
+              "name": "record",
+              "args": {"ref": 21, "value": {"a": "BCDEF", "n": 2}}
+            }
+          ],
+          "stop": "tool_use",
+          "response_id": "faux-alias",
+          "input_tokens": 0
+        },
+        "requests": 1,
+        "chunks": 7,
+        "after_usage": null,
+        "source_after": ["changed script", {"a": "changed script", "n": 2}]
+      }
+    },
+    "durable": {
+      "shared": {
+        "progress": {"text": "ABCD", "input_tokens": 7},
+        "settlement": "done",
+        "calls": 1,
+        "final": {"text": "ABCD😀EF", "input_tokens": 7}
+      },
+      "owned": {
+        "progress": {"text": "ABCD", "input_tokens": 0},
+        "settlement": "done",
+        "calls": 1,
+        "final": {"text": "ABCD😀EF", "input_tokens": 7}
+      }
+    }
+  },
+  "opi": {
+    "openai": {
+      "baseline": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {"content": [], "stop": "pending", "response_id": "chatcmpl-alias", "input_tokens": 0}
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": ""}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ABCD",
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "😀EF",
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ABCD😀EF",
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {"kind": "tool", "id": "call_alias", "name": "record", "args": {"raw": "", "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "{\"a\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\"", "value": {"a": null}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":\"BC",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "DEF\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\"", "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ",\"n\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\"", "value": {"a": "BCDEF", "n": null}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 7
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 7
+            }
+          }
+        ],
+        "write": null,
+        "after_terminal": {
+          "start": {"content": [], "stop": "pending", "response_id": "chatcmpl-alias", "input_tokens": 0},
+          "text_start": {
+            "content": [{"kind": "text", "text": ""}],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "first_text": {
+            "content": [{"kind": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "saved_text": {"kind": "text", "text": ""},
+          "tool_delta": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "saved_args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}},
+          "latest": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          }
+        },
+        "after_usage": {
+          "start": {"content": [], "stop": "pending", "response_id": "chatcmpl-alias", "input_tokens": 0},
+          "text_start": {
+            "content": [{"kind": "text", "text": ""}],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "first_text": {
+            "content": [{"kind": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "saved_text": {"kind": "text", "text": ""},
+          "tool_delta": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "saved_args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}},
+          "latest": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          }
+        },
+        "result": {
+          "content": [
+            {"kind": "text", "text": "ABCD😀EF"},
+            {
+              "kind": "tool",
+              "id": "call_alias",
+              "name": "record",
+              "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+            }
+          ],
+          "stop": "tool_use",
+          "response_id": "chatcmpl-alias",
+          "input_tokens": 7
+        },
+        "requests": 1,
+        "request": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "fixture"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096
+        },
+        "raw_frames": 11
+      },
+      "mutated": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {"content": [], "stop": "pending", "response_id": "chatcmpl-alias", "input_tokens": 0}
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": ""}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ABCD",
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "😀EF",
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ABCD😀EF",
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {"kind": "tool", "id": "call_alias", "name": "record", "args": {"raw": "", "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "{\"a\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\"", "value": {"a": null}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":\"BC",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "DEF\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\"", "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ",\"n\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\"", "value": {"a": "BCDEF", "n": null}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 7
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 7
+            }
+          }
+        ],
+        "write": {
+          "before": {
+            "start": {"content": [], "stop": "pending", "response_id": "chatcmpl-alias", "input_tokens": 0},
+            "text_start": {
+              "content": [{"kind": "text", "text": ""}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            },
+            "first_text": {
+              "content": [{"kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            },
+            "saved_text": {"kind": "text", "text": ""},
+            "tool_delta": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            },
+            "saved_args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}},
+            "latest": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          },
+          "after": {
+            "start": {"content": [], "stop": "pending", "response_id": "consumer-id", "input_tokens": 0},
+            "text_start": {
+              "content": [{"kind": "text", "text": "|consumer|"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            },
+            "first_text": {
+              "content": [{"kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            },
+            "saved_text": {"kind": "text", "text": "|consumer|"},
+            "tool_delta": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            },
+            "saved_args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}},
+            "latest": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "chatcmpl-alias",
+              "input_tokens": 0
+            }
+          }
+        },
+        "after_terminal": {
+          "start": {"content": [], "stop": "pending", "response_id": "consumer-id", "input_tokens": 0},
+          "text_start": {
+            "content": [{"kind": "text", "text": "|consumer|"}],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "first_text": {
+            "content": [{"kind": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "saved_text": {"kind": "text", "text": "|consumer|"},
+          "tool_delta": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "saved_args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}},
+          "latest": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 7
+          }
+        },
+        "after_usage": {
+          "start": {"content": [], "stop": "pending", "response_id": "consumer-id", "input_tokens": 0},
+          "text_start": {
+            "content": [{"kind": "text", "text": "|consumer|"}],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "first_text": {
+            "content": [{"kind": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "saved_text": {"kind": "text", "text": "|consumer|"},
+          "tool_delta": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          },
+          "saved_args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}},
+          "latest": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "chatcmpl-alias",
+            "input_tokens": 0
+          }
+        },
+        "result": {
+          "content": [
+            {"kind": "text", "text": "ABCD😀EF"},
+            {
+              "kind": "tool",
+              "id": "call_alias",
+              "name": "record",
+              "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+            }
+          ],
+          "stop": "tool_use",
+          "response_id": "chatcmpl-alias",
+          "input_tokens": 7
+        },
+        "requests": 1,
+        "request": {
+          "model": "gpt-4o",
+          "stream": true,
+          "messages": [{"role": "user", "content": "fixture"}],
+          "stream_options": {"include_usage": true},
+          "store": false,
+          "max_completion_tokens": 4096
+        },
+        "raw_frames": 11
+      }
+    },
+    "faux": {
+      "baseline": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {"content": [], "stop": "pending", "response_id": "faux-alias", "input_tokens": 0}
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": ""}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ABCD",
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "😀EF",
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ABCD😀EF",
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {"kind": "tool", "id": "call_alias", "name": "record", "args": {"raw": "", "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "{\"a\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\"", "value": {"a": null}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":\"BC",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "DEF\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\"", "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ",\"n\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\"", "value": {"a": "BCDEF", "n": null}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          }
+        ],
+        "write": null,
+        "after_terminal": {
+          "start": {"content": [], "stop": "pending", "response_id": "faux-alias", "input_tokens": 0},
+          "text_start": {
+            "content": [{"kind": "text", "text": ""}],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "first_text": {
+            "content": [{"kind": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "saved_text": {"kind": "text", "text": ""},
+          "tool_delta": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "saved_args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}},
+          "latest": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          }
+        },
+        "after_usage": null,
+        "result": {
+          "content": [
+            {"kind": "text", "text": "ABCD😀EF"},
+            {
+              "kind": "tool",
+              "id": "call_alias",
+              "name": "record",
+              "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+            }
+          ],
+          "stop": "tool_use",
+          "response_id": "faux-alias",
+          "input_tokens": 0
+        },
+        "requests": 1
+      },
+      "mutated": {
+        "events": [
+          {
+            "kind": "start",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {"content": [], "stop": "pending", "response_id": "faux-alias", "input_tokens": 0}
+          },
+          {
+            "kind": "text_start",
+            "index": 0,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": ""}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "ABCD",
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_delta",
+            "index": 0,
+            "delta": "😀EF",
+            "content": null,
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "text_end",
+            "index": 0,
+            "delta": null,
+            "content": "ABCD😀EF",
+            "message": {
+              "content": [{"kind": "text", "text": "ABCD😀EF"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_start",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {"kind": "tool", "id": "call_alias", "name": "record", "args": {"raw": "", "value": {}}}
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "{\"a\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\"", "value": {"a": null}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":\"BC",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": "DEF\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\"", "value": {"a": "BCDEF"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ",\"n\"",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\"", "value": {"a": "BCDEF", "n": null}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_delta",
+            "index": 1,
+            "delta": ":2}",
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "tool_call_end",
+            "index": 1,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          {
+            "kind": "done",
+            "index": null,
+            "delta": null,
+            "content": null,
+            "message": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+                }
+              ],
+              "stop": "tool_use",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          }
+        ],
+        "write": {
+          "before": {
+            "start": {"content": [], "stop": "pending", "response_id": "faux-alias", "input_tokens": 0},
+            "text_start": {
+              "content": [{"kind": "text", "text": ""}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "first_text": {
+              "content": [{"kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "saved_text": {"kind": "text", "text": ""},
+            "tool_delta": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "saved_args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}},
+            "latest": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC", "value": {"a": "BC"}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          },
+          "after": {
+            "start": {"content": [], "stop": "pending", "response_id": "consumer-id", "input_tokens": 0},
+            "text_start": {
+              "content": [{"kind": "text", "text": "|consumer|"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "first_text": {
+              "content": [{"kind": "text", "text": "ABCD"}],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "saved_text": {"kind": "text", "text": "|consumer|"},
+            "tool_delta": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            },
+            "saved_args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}},
+            "latest": {
+              "content": [
+                {"kind": "text", "text": "ABCD😀EF"},
+                {
+                  "kind": "tool",
+                  "id": "call_alias",
+                  "name": "record",
+                  "args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}}
+                }
+              ],
+              "stop": "pending",
+              "response_id": "faux-alias",
+              "input_tokens": 0
+            }
+          }
+        },
+        "after_terminal": {
+          "start": {"content": [], "stop": "pending", "response_id": "consumer-id", "input_tokens": 0},
+          "text_start": {
+            "content": [{"kind": "text", "text": "|consumer|"}],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "first_text": {
+            "content": [{"kind": "text", "text": "ABCD"}],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "saved_text": {"kind": "text", "text": "|consumer|"},
+          "tool_delta": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          },
+          "saved_args": {"raw": "{\"a\":\"BC\",\"consumer\":true}", "value": {"a": "BC", "consumer": true}},
+          "latest": {
+            "content": [
+              {"kind": "text", "text": "ABCD😀EF"},
+              {
+                "kind": "tool",
+                "id": "call_alias",
+                "name": "record",
+                "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+              }
+            ],
+            "stop": "pending",
+            "response_id": "faux-alias",
+            "input_tokens": 0
+          }
+        },
+        "after_usage": null,
+        "result": {
+          "content": [
+            {"kind": "text", "text": "ABCD😀EF"},
+            {
+              "kind": "tool",
+              "id": "call_alias",
+              "name": "record",
+              "args": {"raw": "{\"a\":\"BCDEF\",\"n\":2}", "value": {"a": "BCDEF", "n": 2}}
+            }
+          ],
+          "stop": "tool_use",
+          "response_id": "faux-alias",
+          "input_tokens": 0
+        },
+        "requests": 1
+      }
+    }
+  }
+}

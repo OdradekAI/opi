@@ -74,7 +74,7 @@ def resolve(profile, explicit=()):
     version = p.get("schema")
     if version == "opi-eval-operator/2":
         keys.add("retention")
-    table(p, keys, "profile", keys)
+    table(p, keys, "profile", keys - {"baseline"})
     if not isinstance(version, str) or version not in {"opi-eval-operator/1", "opi-eval-operator/2"}:
         raise OperatorError("unsupported operator profile schema")
     model = p["model"]
@@ -150,17 +150,19 @@ def resolve(profile, explicit=()):
             if selected["scope"] == "subset" and task not in ids:
                 raise OperatorError("seed task outside selected subset")
             positive(seed, "seed", zero=True)
-    baseline_keys = {"pi_version", "lookup"}
+    if "baseline" in p:
+        baseline_keys = {"pi_version", "lookup"}
+        if version == "opi-eval-operator/2":
+            baseline_keys.add("max_age_days")
+        table(p["baseline"], baseline_keys, "baseline", baseline_keys)
+        text(p["baseline"]["pi_version"], "baseline.pi_version")
+        if not isinstance(p["baseline"]["lookup"], str) or p["baseline"]["lookup"] not in {"auto", "none"}:
+            raise OperatorError("baseline.lookup must be auto or none")
+        if version == "opi-eval-operator/2":
+            positive(p["baseline"]["max_age_days"], "baseline.max_age_days", zero=True)
+            if p["baseline"]["max_age_days"] > 36500:
+                raise OperatorError("baseline.max_age_days exceeds the 100-year bound")
     if version == "opi-eval-operator/2":
-        baseline_keys.add("max_age_days")
-    table(p["baseline"], baseline_keys, "baseline", baseline_keys)
-    text(p["baseline"]["pi_version"], "baseline.pi_version")
-    if not isinstance(p["baseline"]["lookup"], str) or p["baseline"]["lookup"] not in {"auto", "none"}:
-        raise OperatorError("baseline.lookup must be auto or none")
-    if version == "opi-eval-operator/2":
-        positive(p["baseline"]["max_age_days"], "baseline.max_age_days", zero=True)
-        if p["baseline"]["max_age_days"] > 36500:
-            raise OperatorError("baseline.max_age_days exceeds the 100-year bound")
         retention = p["retention"]
         fields = {"keep_latest_per_group"}
         table(retention, fields, "retention", fields)

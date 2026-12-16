@@ -47,9 +47,11 @@ repetitions = 1
 task_ids = []
 seeds = {}
 
+# Optional for Opi-only runs. Pi runs require the version admitted by the static lock.
 [baseline]
 pi_version = "1.0.4"
-lookup = "auto"
+# Only offline compare without --baseline can opt into Pi discovery with "auto".
+lookup = "none"
 # 0 disables age exclusion. Historical scores remain unchanged when stale.
 max_age_days = 0
 
@@ -62,7 +64,6 @@ keep_latest_per_group = 3
 # Native prepare/run requires Linux x86_64 and Docker. Choose external Linux paths.
 workspace = "/home/luiz/.local/state/opi-eval"
 cache = "/home/luiz/.cache/opi-eval"
-# Optional Windows-accessible export root (for example under /mnt/d/…):
-# every finished evaluation automatically copies its compact machine-evidence
-# set here, and bilingual conclusions land in the project's docs/eval.
+# Optional private machine-evidence copies outside the checkout.
+# Only explicit export writes here and creates bilingual summaries in docs/eval.
 # exports = "/mnt/d/Luiz/Odradek/opi-eval-results"

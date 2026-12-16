@@ -1,0 +1,25 @@
+{
+  "origin": {
+    "file": "phase7-openai-chat-response-observer-differential.json",
+    "sha256": "ab0f8aaeeebbdc96e19d6314a0fde4e2498bec12036c2343e877cc133de76010",
+    "pi_revision": "f9a26365568127461c47a07a37dcb42c140a3ac5"
+  },
+  "pi": {
+    "case": "openai-chat-response-observer-failure",
+    "observer_statuses": [200, 200],
+    "first": {"stop": "error", "event_types": ["error"]},
+    "second": {
+      "stop": "stop",
+      "event_types": ["start", "text_start", "text_delta", "text_end", "done"],
+      "usage": {"input": 2, "output": 1, "total": 3}
+    },
+    "requests": 2
+  },
+  "rust": {
+    "case": "openai-chat-response-observer-failure",
+    "observer_statuses": [200, 200],
+    "first": {"stop": "error", "event_types": ["error"]},
+    "second": {"stop": "stop", "usage": {"input": 2, "output": 1, "total": 3}},
+    "requests": 2
+  }
+}

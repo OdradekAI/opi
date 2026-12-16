@@ -31,6 +31,18 @@ The operating state of the standard distribution with no extension enabled
 and built-in local capabilities on their direct default path.
 _Avoid_: extension-free binary, minimal build
 
+## Evaluation
+
+**Behavior alignment** means checking whether Opi and a specified reference
+produce the same observable behavior for a given caller and input.
+
+**Benchmark run** means an evaluation of a selected build under a fixed task
+selection, model configuration and execution budget. Its outcome stands alone.
+
+**Comparison baseline** means the saved reference result used to calculate
+a difference against a candidate. Either an earlier Opi build or Pi can supply
+the reference for an Opi benchmark.
+
 ## Authority and extensions
 
 **User Policy**:

@@ -68,7 +68,7 @@ Use [CI/platform policy](../../../../docs/engineering/ci.md) for Linux defaults,
 native smoke and full major-iteration regression. A version number never waives
 affected-platform proof. Existing raw execution facts may be reused after
 source/build/toolchain/feature/target applicability checks; independent reviews
-still establish their own conclusions. This adds no verification ledger.
+still establish their own conclusions. This adds no shared completion record.
 
 Escalate when one change crosses rows; do not downgrade a protocol or
 model-visible change because most edited files are prose.
@@ -83,6 +83,5 @@ does not admit or revise product scope, does not select remediation finding
 sources, and does not define release manifest contents. The user-agreed task/iteration,
 relevant accepted decisions, or explicitly selected workflow/finding/release
 contract retains those authorities. New work needs no global spec or Phase
-admission; see [context alignment](../../../../docs/agents/context.md). Legacy
-registered sources apply only inside their selected historical workflow. This
-reference creates no state file, cache, ledger, or parallel source of progress truth.
+admission; see [context alignment](../../../../docs/agents/context.md). This
+reference creates no state file, cache, or parallel source of progress truth.

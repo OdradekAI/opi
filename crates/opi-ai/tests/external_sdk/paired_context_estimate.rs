@@ -135,7 +135,7 @@ fn assistant_blocks(content: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn message(key: &str, fixture: &Value) -> Message {
+pub(super) fn message(key: &str, fixture: &Value) -> Message {
     let row = &fixture["messages"][key];
     let timestamp = &row["timestamp"];
     let content = if let Some(name) = row["contentRef"].as_str() {

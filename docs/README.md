@@ -33,7 +33,7 @@ git ls-tree -r 8030700c207cb9dc181eb824a89cc4dc85050af9 -- docs/realign
 
 Current docs change with the owning code/decision. Completed briefs remain
 history; their durable conclusions move to the glossary, relevant ADR or owning
-product documentation. No global roadmap or second implementation ledger is
+product documentation. No global roadmap or separate project progress file is
 created by this layout.
 
 Agent-facing engineering/context/tracker/glossary files use one English canonical

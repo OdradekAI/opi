@@ -10,7 +10,7 @@ requiring every optional matrix job. Changing repository rules is a separate
 maintainer operation; editing YAML does not update remote branch protection.
 
 The scope job runs `scripts/opi-doc-check.py` and its Python regression suite,
-plus the scope-selector and smoke-wrapper tests. Documentation checks cover
+plus the scope-selector and workspace-smoke wrapper tests. Documentation checks cover
 files, local links, metadata and source-derived values; prose meaning and
 runtime behavior require their owning review/tests.
 
@@ -19,8 +19,8 @@ and fails closed when history cannot be read. Markdown/license/ignore-only
 changes and development-only eval changes do not start Rust product builds.
 Other changes run Linux product clippy, tests, feature-gated execution
 acceptance, doctests/rustdoc and a separate declared-MSRV check. Formatting
-remains workspace-wide and cheap. There is no repeated Phase-named acceptance
-job: default workspace tests already execute those binaries.
+remains workspace-wide and cheap. There is no duplicate acceptance job: default
+workspace tests already execute those binaries.
 
 Product Cargo gates use `--workspace --exclude opi-eval`. `opi-eval` is currently
 an unpublished development calibration tool, not product runtime, CI or release
@@ -83,9 +83,9 @@ Public Git/Actions and irreversible registry publication keep separate gates.
 
 Use the existing [scope/check-selection contract](../../.agents/skills/_shared/references/change-scope-and-check-selection.md)
 for local work. Reuse executed proof only while source/build inputs, toolchain,
-features, target and command remain applicable. An audit may inspect raw proof
+features, target and command remain applicable. A review may inspect raw proof
 but does not inherit an implementer's verdict. Changed inputs invalidate only
-affected proof. No new global verification ledger or cache is introduced.
+affected proof. No separate global progress state or cache is introduced.
 
 ## Timing and verification limits
 
@@ -97,7 +97,7 @@ took about 6m22s. These are baseline observations, not post-change measurements
 or latency guarantees. Local release preparation, registry waits and consumer
 installation need separate timing; do not infer them from tag-build duration.
 
-Run offline selector/subprocess tests, smoke-wrapper parity tests, document
+Run offline selector/subprocess tests, workspace-smoke parity tests, document
 checks and the owning Rust CI/release topology binaries after workflow edits.
 Hosted runner/toolchain behavior and end-to-end publication require separately
 authorized remote execution; a static test does not prove those outcomes.

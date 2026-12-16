@@ -160,8 +160,9 @@ PRODUCTION = {
         "external_sdk": ("assembled_matrix_drives",),
     },
 }
-ARCHIVE = "scripts/pi-sdk-conformance/run_protocol_adapters_package.py"
-PACKAGE_SLICE = "archive@scripts/pi-sdk-conformance/package_slice.py"
+ARCHIVE = "scripts/pi-sdk-conformance/packages/run_protocol_adapters_package.py"
+PACKAGE_SLICE = "archive@scripts/pi-sdk-conformance/packages/package_slice.py"
+PROVIDER_CONTRACT = "archive@scripts/pi-sdk-conformance/packages/run_provider_contract_package.py"
 PACKAGE_SLICE_FAMILIES = {
     "http_acceptance": "http",
     "retry_backoff": "http",
@@ -284,6 +285,8 @@ def make_plan(rows, paths, targets, *, full=False, repo=inventory.REPO):
             for binding in entry.split():
                 if binding == PACKAGE_SLICE and name in PACKAGE_SLICE_FAMILIES:
                     binding += f" --family {PACKAGE_SLICE_FAMILIES[name]}"
+                if binding == PROVIDER_CONTRACT:
+                    binding += f" --case {name}"
                 related.add(binding)
 
     for target in targets:

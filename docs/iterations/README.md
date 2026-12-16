@@ -43,4 +43,4 @@ an explicitly accepted limitation. `superseded` links the replacement.
 
 On resume, reconcile changed assumptions with source. On completion, update
 owning current docs and mark this brief historical through its terminal status.
-Never copy its task list into the glossary, engineering guide or old Phase ledger.
+Never copy its task list into the glossary, engineering guide or archived Phase record.

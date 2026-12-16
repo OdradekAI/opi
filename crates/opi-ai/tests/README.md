@@ -462,7 +462,9 @@ chat routes and non-chat operations. `azure.rs` and `opencode.rs` own the corres
 provider-specific assembly paths. `fixtures.rs` owns shared requests, scripted responses, auth,
 refresh and projection helpers. A topic change selects its module. A shared fixture or index
 change selects the complete target. The archived README examples exercise `register_builtin`
-from an external consumer in two feature profiles. [README example runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+from an external consumer in two feature profiles. [README example runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
+The runner saves `evidence.json` in its external scratch directory. Use
+`--evidence-output <new-file>` for an additional copy.
 
 The `catalog_operations` target exercises operation-qualified catalogs through the public SDK
 with `builtins`. `publication.rs` owns decode, refresh, atomic publication and route metadata
@@ -473,7 +475,7 @@ shared mixed-operation records, Anthropic records, auth double and request build
 topic selects its module. Changing the index or shared fixtures selects the full target.
 The external `catalog-bundled` consumer checks the embedded catalog and feature graph from a
 Cargo archive. The `catalog_operations` integration target owns dynamic publication, dispatch
-and persistence and can also run from the extracted archive. [Catalog package runner](../../../scripts/pi-sdk-conformance/run_catalog_bundled_package.py)
+and persistence and can also run from the extracted archive. [Catalog package runner](../../../scripts/pi-sdk-conformance/packages/run_catalog_bundled_package.py)
 
 The core `execution_lifecycle` target exercises the public execution contract with
 `--no-default-features`. Its topic files under `tests/execution_lifecycle/` select the
@@ -491,7 +493,7 @@ path, or pass its filter to `cargo test --locked --offline -p opi-ai --no-defaul
 
 The external minimal consumer runs `core_profile` from actual archives for core ordinary
 calls and Faux Deferred fetch. The extracted `execution_lifecycle` target provides focused
-proof of abort, tail release and cached-outcome timing. [Minimal package runner](../../../scripts/pi-sdk-conformance/run_minimal_package.py)
+proof of abort, tail release and cached-outcome timing. [Minimal package runner](../../../scripts/pi-sdk-conformance/packages/run_minimal_package.py)
 
 The `telemetry_operations` target owns frozen context across public SDK operations.
 It requires `builtins,telemetry-tracing` and uses controlled local peers for wire checks.
@@ -512,7 +514,7 @@ Changes to `src/api/system_one.rs` select `classifier_calls_freeze_context` in t
 
 The external README consumer verifies packaged builtins with and without tracing.
 The extracted `telemetry_operations` target verifies the frozen dispatch and parent,
-callback scope and wire isolation. [README package runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+callback scope and wire isolation. [README package runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
 
 The `request_enrichment` target owns request options and their effect on provider wire
 behavior. It uses `builtins` and local HTTP peers. Each topic under `tests/request_enrichment/`
@@ -531,7 +533,7 @@ Responses affinity matrix stays nested under `session_affinity`.
 
 The external `protocol-adapters` consumer verifies public exports and the feature graph
 of the actual Cargo archive. The extracted `request_enrichment` target verifies the four
-topics against local peers using `builtins`. [Protocol package runner](../../../scripts/pi-sdk-conformance/run_protocol_adapters_package.py)
+topics against local peers using `builtins`. [Protocol package runner](../../../scripts/pi-sdk-conformance/packages/run_protocol_adapters_package.py)
 
 The `node4_preparation` target covers Models preparation using `builtins` and
 local fixtures. Each topic under `tests/node4_preparation/` has a module filter.
@@ -549,7 +551,7 @@ consumer targets recorded in [the support inventory](support/OWNERS.tsv).
 
 The external `catalog-bundled` consumer verifies embedded catalog data and the feature
 graph of the actual archive. The extracted `node4_preparation` target exercises the three
-behavioral topics with `builtins`. [Catalog package runner](../../../scripts/pi-sdk-conformance/run_catalog_bundled_package.py)
+behavioral topics with `builtins`. [Catalog package runner](../../../scripts/pi-sdk-conformance/packages/run_catalog_bundled_package.py)
 
 `http_acceptance` is the HTTP transport public-contract target. It uses `builtins`
 and drives real loopback TCP or TLS peers through `HttpClient` and Models Chat.
@@ -571,7 +573,7 @@ topic that uses them. Certificates and keys come from the shared
 The external `consumer-http` exercises public Models and HTTP transport calls,
 including HTTP proxy routing and bypass, in ordinary and caller-union graphs.
 Run the extracted `http_acceptance` target to verify the detailed parser
-boundaries and HTTPS tunnels. [HTTP package runner](../../../scripts/pi-sdk-conformance/package_slice.py)
+boundaries and HTTPS tunnels. [HTTP package runner](../../../scripts/pi-sdk-conformance/packages/package_slice.py)
 
 `tls_contract` is the TLS transport public-contract target. It uses `builtins` and
 real loopback TLS peers. Select a topic path under `tests/tls_contract/` or pass its
@@ -593,7 +595,7 @@ The external `crypto` package consumer uses its own test peer and trust material
 verify public TLS/Models requests in ordinary and caller-union graphs. The extracted
 `tls_contract` target verifies all four topics, including cancellation and cleanup.
 The `ws` package family covers the shared
-certificates at the Upgrade/WSS boundary. [Package runner](../../../scripts/pi-sdk-conformance/package_slice.py)
+certificates at the Upgrade/WSS boundary. [Package runner](../../../scripts/pi-sdk-conformance/packages/package_slice.py)
 
 The `models` owner runs `external_sdk` with `builtins` and controlled peers. Pass
 a topic path under `tests/external_sdk/` to the selector or use its libtest filter.
@@ -623,7 +625,7 @@ versioned replay runs the installed Pi 1.6.1 SDKs against those same peers.
 
 The external `consumer-readme` executes the three examples shipped in the Cargo
 archive in both caller feature profiles. The extracted `external_sdk` target
-verifies the complete assembled matrix and public contracts above. [README package runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+verifies the complete assembled matrix and public contracts above. [README package runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
 
 `chat_capture_replay` is the `replay` assembly target for real producer
 output and continuation requests. It uses `builtins` and controlled local
@@ -648,7 +650,7 @@ The external `consumer-readme` owns the packaged examples, including
 capturing a public tool call and sending its result in a continuation. The
 extracted `chat_capture_replay` target owns JSON restoration and detailed
 wire projection across the builtin, Codex and Anthropic paths.
-[README package runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+[README package runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
 
 `replay_contract` is the `replay` wire target and runs with `builtins`. Pass a
 topic path under `tests/replay_contract/` to the selector or use the filter.
@@ -668,7 +670,7 @@ provide histories and requests for these tests. `chat_capture_replay` owns
 producer capture and restoration. The external `consumer-readme` uses the
 public API to replay a recorded call and its linked result on a second
 request. The extracted SDK runs the full `replay_contract` target.
-[README package runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+[README package runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
 
 The `retry` owner runs the `retry_backoff` public-contract target with `builtins`.
 Pass a topic path under `tests/retry_backoff/` to the selector or use its libtest
@@ -690,7 +692,7 @@ single-send EOF after response acceptance in two feature graphs. The extracted
 `retry_backoff` target verifies all four topics, including admitted retries and
 Smithy policy. `bedrock_retry` owns Bedrock Converse-specific retry and rebuild
 behavior. `whole_call_retry` owns explicit retries of completed calls.
-[HTTP package runner](../../../scripts/pi-sdk-conformance/package_slice.py)
+[HTTP package runner](../../../scripts/pi-sdk-conformance/packages/package_slice.py)
 
 `bedrock_retry` also checks actual sends on manually registered direct,
 native and simple calls. A success response staged after two 503s detects
@@ -740,7 +742,7 @@ and the Responses differential probes. Its data path asks the selector for broad
 The external `consumer-http` owns the public OpenAI Chat acquisition and
 single-send EOF boundary. The extracted `whole_call_retry` target verifies
 explicit whole-call retry, including callback timing, across the three topics.
-[HTTP package runner](../../../scripts/pi-sdk-conformance/package_slice.py)
+[HTTP package runner](../../../scripts/pi-sdk-conformance/packages/package_slice.py)
 
 The `provider` owner runs the `provider_lifecycle` wire target with `builtins`.
 Select a topic by its path under `tests/provider_lifecycle/` or by its libtest
@@ -760,7 +762,7 @@ with the topics that use them.
 The external `consumer-readme` executes Anthropic-backed public examples,
 including POST/auth checks, starting the call before consumption, and tool
 continuation. The extracted `provider_lifecycle` target owns typed failures,
-decoding edges and socket release. [README package runner](../../../scripts/pi-sdk-conformance/run_readme_examples.py)
+decoding edges and socket release. [README package runner](../../../scripts/pi-sdk-conformance/packages/run_readme_examples.py)
 
 The `provider/operation` owner runs `deferred_contract` at the public-contract
 boundary with no default features. Select a file under `tests/deferred_contract/`
@@ -785,7 +787,7 @@ all five topics from the extracted SDK archive for the rest of the contract.
 To replay the route-cancel observations, select
 `handle_validation::cancel_checks_all_deferred_route_fields_before_auth_or_dispatch`
 with `--exact --nocapture`. The lifecycle differential uses its own executable
-and upstream captures. [Minimal package runner](../../../scripts/pi-sdk-conformance/run_minimal_package.py)
+and upstream captures. [Minimal package runner](../../../scripts/pi-sdk-conformance/packages/run_minimal_package.py)
 
 The `utilities` owner runs `public_utilities` with `builtins`. Each topic under
 `tests/public_utilities/` has a file-path selector and a libtest filter.
@@ -809,7 +811,10 @@ The external `opi-protocol-adapters-consumer` exercises canonical header and
 environment exports in an adapter-only feature graph. Run `public_utilities`
 from the extracted SDK archive with `builtins` for the complete assertions.
 The loopback Chat argument-preview differential uses `chat_argument_preview`
-and its own fixture. [Protocol adapters package runner](../../../scripts/pi-sdk-conformance/run_protocol_adapters_package.py)
+and its own fixture. [Protocol adapters package runner](../../../scripts/pi-sdk-conformance/packages/run_protocol_adapters_package.py)
+
+`schema_fast` checks closed tool schemas, coercion and fallback for unsupported
+keywords and Draft 7. Run it with `--no-default-features --test schema_fast`.
 
 The `schema` owner runs `schema_engine` with no default features. Select files
 under `tests/schema_engine/` or pass the corresponding libtest filter.
@@ -836,7 +841,7 @@ The external `opi-sdk-conformance-consumer` runs 73 named public Schema checks
 in each of its two feature profiles. The extracted SDK archive can also run
 the complete `schema_engine` integration target. `schema_public` owns
 tool-argument normalization and public error paths.
-[Schema package runner](../../../scripts/pi-sdk-conformance/run_early_package_proof.py)
+[Schema package runner](../../../scripts/pi-sdk-conformance/packages/run_early_package_proof.py)
 
 `schema_public::pi_1_6_1` covers the public Schema builders, reference
 registry, standard and custom formats, argument copies and JSON equality.
@@ -873,7 +878,7 @@ registry mocks, typed Chat adapters and an observable auth resolver for this
 target. The external `opi-minimum-consumer` copies this test tree from the
 actual SDK archive and runs it in the core and tracing profiles. The extracted
 SDK can also run the integration target directly.
-[Minimal package runner](../../../scripts/pi-sdk-conformance/run_minimal_package.py)
+[Minimal package runner](../../../scripts/pi-sdk-conformance/packages/run_minimal_package.py)
 
 The `types/model` owner runs `model_wire_metadata` with `builtins`. Select a
 file under `tests/model_wire_metadata/` or use its libtest filter.
@@ -893,7 +898,7 @@ builders are local to this target. The external catalog-bundled consumer
 reparses the archive's embedded resources with `catalog-bundled` alone.
 Run the extracted SDK's `model_wire_metadata` target with `builtins` for the
 complete metadata, loopback request and pricing tests.
-[Catalog package runner](../../../scripts/pi-sdk-conformance/run_catalog_bundled_package.py)
+[Catalog package runner](../../../scripts/pi-sdk-conformance/packages/run_catalog_bundled_package.py)
 
 Use the existing [shared Cargo cache](../../../scripts/opi-cargo-cache.py), with
 incremental compilation enabled, local fixtures/peers and no live credentials:

@@ -26,11 +26,11 @@ INPUT_PATHS = (
     Path("Cargo.toml"), Path("Cargo.lock"),
     Path("crates/opi-ai/Cargo.toml"), Path("crates/opi-telemetry/Cargo.toml"),
     Path("crates/opi-ai/examples/lifecycle_differential.rs"),
-    DIFFERENTIAL_PATH / "tools/observe_upstream.mjs", DIFFERENTIAL_PATH / "tools/freeze_acceptance_materials.py",
+    DIFFERENTIAL_PATH / "tools/lifecycle/observe_upstream.mjs", DIFFERENTIAL_PATH / "tools/freeze_acceptance_materials.py",
     DIFFERENTIAL_PATH / "tools/inspect_acceptance_materials.mjs",
     Path("scripts/pi-sdk-conformance/differential/common.py"),
-    Path("scripts/pi-sdk-conformance/differential/compare_lifecycle.py"),
-    Path("scripts/pi-sdk-conformance/differential/run_lifecycle_differential.py"),
+    Path("scripts/pi-sdk-conformance/differential/lifecycle/compare_lifecycle.py"),
+    Path("scripts/pi-sdk-conformance/differential/lifecycle/run_lifecycle_differential.py"),
 )
 TREE_PATHS = (
     *(SNAPSHOT / f"packages/{name}/dist" for name in ("ai", "schema", "telemetry")),

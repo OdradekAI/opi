@@ -313,7 +313,7 @@ def source_snapshot(target: Path) -> str:
             continue
         relative = path.relative_to(root)
         parts = relative.parts
-        if (path.name.startswith(".opi-impl-state") or any(part in (".agents", ".claude", ".repo") for part in parts)
+        if (any(part in (".agents", ".claude", ".repo") for part in parts)
                 or (len(parts) >= 2 and parts[:2] == ("docs", "snapshots"))):
             continue
         included = (path.name in ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml")
