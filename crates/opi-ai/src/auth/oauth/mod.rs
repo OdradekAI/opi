@@ -735,18 +735,24 @@ async fn run_pkce_login_with_mode<'a>(
         }
     };
 
-    let exchange = exchange(&config, &input, &state, &redirect_uri, &verifier, budget);
-    let result = tokio::select! {
-        biased;
-        cancelled = cancellation.as_mut() => {
-            cancelled?;
-            if openrouter {
+    // OpenRouter's browser callback reports the key exchange result, so a user
+    // can cancel the in-flight exchange before a key is returned to the store.
+    // Every other flow exchanges a one-use PKCE code: its exchange runs OUTSIDE
+    // any select, so a cancellation or deadline firing mid-POST cannot drop the
+    // POST future and consume the auth code irrecoverably. The exchange applies
+    // `budget` to its own requests and reports the timeout itself.
+    let result = if openrouter {
+        tokio::select! {
+            biased;
+            cancelled = cancellation.as_mut() => {
+                cancelled?;
                 return Err(login_cancelled(presenter, config.provider_id));
             }
-            Err(ProviderError::LoginCancelled { provider_id: config.provider_id.to_owned() })
+            result = exchange(&config, &input, &state, &redirect_uri, &verifier, budget) => result,
+            _ = budget.elapsed() => Err(ProviderError::Timeout),
         }
-        result = exchange => result,
-        _ = budget.elapsed() => Err(ProviderError::Timeout),
+    } else {
+        exchange(&config, &input, &state, &redirect_uri, &verifier, budget).await
     }
     .and_then(finalize_credential);
     if let Some(mut stream) = pending_callback {
