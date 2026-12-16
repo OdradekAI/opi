@@ -1,10 +1,10 @@
-use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
 
 use opi_ai::auth::oauth::anthropic::AnthropicOAuthProvider;
 use opi_ai::auth::{OAuthCredential, OAuthProvider};
 use opi_ai::provider::ProviderError;
+use tokio::net::TcpListener;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -12,10 +12,18 @@ use super::oauth_fixtures::ScriptedPresenter;
 
 pub static PREFERRED_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Bind the way the product's callback listener binds (tokio sets
+/// `SO_REUSEADDR` on Unix), so a `TIME_WAIT` left by an earlier login's
+/// server-first callback close does not read as a busy port. Only a live
+/// listener counts as busy.
+async fn bind_preferred_port() -> std::io::Result<TcpListener> {
+    TcpListener::bind("127.0.0.1:53692").await
+}
+
 pub async fn wait_preferred_port_free() {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            match TcpListener::bind("127.0.0.1:53692") {
+            match bind_preferred_port().await {
                 Ok(listener) => {
                     drop(listener);
                     return;
@@ -34,7 +42,7 @@ pub async fn wait_preferred_port_free() {
 pub async fn occupy_preferred_port_retrying() -> TcpListener {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            match TcpListener::bind("127.0.0.1:53692") {
+            match bind_preferred_port().await {
                 Ok(listener) => return listener,
                 Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
                     tokio::time::sleep(Duration::from_millis(5)).await;
