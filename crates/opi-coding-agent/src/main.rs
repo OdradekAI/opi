@@ -1777,60 +1777,74 @@ mod tests {
         let session_dir = tempfile::tempdir().unwrap();
         let session_blocker = session_blocker(&session_dir);
         let _env = ProviderEnvGuard::scoped(&[("OPI_SESSIONS_DIR", session_blocker.as_os_str())]);
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .and(path("/v1/responses"))
-                .and(header("authorization", "Bearer synthetic-catalog-check"))
-                .respond_with(ResponseTemplate::new(200).set_body_raw(concat!(
-                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"cached route\"}\n\n",
-                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"cached\",\"status\":\"completed\",\"output\":[]}}\n\n",
-                ), "text/event-stream"))
-                .expect(1)
-                .mount(&server)
-                .await;
-            let catalogs = decode_document(&json!({"providers": {"openai": {
-                "lastModified": 1796086923000_i64,
-                "models": [{
-                    "id": "fixture-chat", "name": "Cached fixture", "api": "openai-responses",
-                    "baseUrl": "http://127.0.0.1:1/unused", "headers": {"x-catalog-origin": "remote"},
-                    "input": ["text"], "reasoning": false, "contextWindow": 16000, "maxTokens": 1024,
-                }],
-            }}})).unwrap();
-            ModelsStore::open(user_dir.path().join("remote-models.json")).unwrap()
-                .begin().commit(catalogs).await.unwrap();
-            let backend = FakeKeyringBackend::new();
-            backend.seed_raw(KEYCHAIN_PRESENCE_SERVICE, "openai", "api_key");
-            backend.seed_credential(KEYCHAIN_SERVICE, "openai", &opi_ai::Credential::ApiKey("synthetic-catalog-check".into()));
-            let mut config = OpiConfig::default();
-            config.defaults.model = "openai:fixture-chat".into();
-            config.defaults.credential_backend = Some(CredentialBackendSource::Keychain);
-            config.providers.openai.base_url = Some(format!("{}/v1", server.uri()));
-            let listing = run_list_models_command_core(&config, true, user_dir.path().to_owned(), {
-                let backend = backend.clone();
-                Box::new(move || Box::new(backend))
-            }).await;
-            assert_eq!(listing.exit_code, 0, "{}", listing.stderr);
-            assert!(listing.stdout.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .any(|entry| entry["provider"] == "openai" && entry["model"] == "fixture-chat" && entry["display_name"] == "Cached fixture"));
-            let (output, stdout, stderr) = CommandOutput::capturing();
-            let exit = run_non_interactive_core(
-                &Cli::parse_from(["opi", "--no-tools"]),
-                &config, "prompt for the cached model", None, None,
-                opi_coding_agent::policy::ToolSelection::Disabled,
-                opi_coding_agent::project_trust::TrustDecision::Untrusted,
-                workspace.path().to_owned(), user_dir.path().to_owned(),
-                Box::new(move || Box::new(backend)), None, output, |_| {},
-            ).await;
-            assert_eq!(exit, 0, "{}", stderr.lock().unwrap());
-            assert!(stdout.lock().unwrap().contains("cached route"));
-            let requests = server.received_requests().await.unwrap();
-            assert_eq!(requests.len(), 1);
-            assert!(!requests[0].headers.contains_key("x-catalog-origin"));
-            let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-            assert_eq!(body["model"], "fixture-chat");
-            assert_eq!(body["max_output_tokens"], 1024);
-        });
+        // The CLI core's debug-build poll chain (catalog listing, then an
+        // `openai-responses` call) exceeds the 2 MiB default test-thread stack.
+        // Drive it on an 8 MiB thread, the stack the conformance replay harness
+        // gives the product binary (`RUST_MIN_STACK=8388608`). The core future is
+        // `!Send` (`CommandOutput`), so `block_on` stays on that thread.
+        let workspace_root = workspace.path().to_owned();
+        let user_config_dir = user_dir.path().to_owned();
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                tokio::runtime::Runtime::new().unwrap().block_on(async {
+                    let server = MockServer::start().await;
+                    Mock::given(method("POST"))
+                        .and(path("/v1/responses"))
+                        .and(header("authorization", "Bearer synthetic-catalog-check"))
+                        .respond_with(ResponseTemplate::new(200).set_body_raw(concat!(
+                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"cached route\"}\n\n",
+                            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"cached\",\"status\":\"completed\",\"output\":[]}}\n\n",
+                        ), "text/event-stream"))
+                        .expect(1)
+                        .mount(&server)
+                        .await;
+                    let catalogs = decode_document(&json!({"providers": {"openai": {
+                        "lastModified": 1796086923000_i64,
+                        "models": [{
+                            "id": "fixture-chat", "name": "Cached fixture", "api": "openai-responses",
+                            "baseUrl": "http://127.0.0.1:1/unused", "headers": {"x-catalog-origin": "remote"},
+                            "input": ["text"], "reasoning": false, "contextWindow": 16000, "maxTokens": 1024,
+                        }],
+                    }}})).unwrap();
+                    ModelsStore::open(user_config_dir.join("remote-models.json")).unwrap()
+                        .begin().commit(catalogs).await.unwrap();
+                    let backend = FakeKeyringBackend::new();
+                    backend.seed_raw(KEYCHAIN_PRESENCE_SERVICE, "openai", "api_key");
+                    backend.seed_credential(KEYCHAIN_SERVICE, "openai", &opi_ai::Credential::ApiKey("synthetic-catalog-check".into()));
+                    let mut config = OpiConfig::default();
+                    config.defaults.model = "openai:fixture-chat".into();
+                    config.defaults.credential_backend = Some(CredentialBackendSource::Keychain);
+                    config.providers.openai.base_url = Some(format!("{}/v1", server.uri()));
+                    let listing = run_list_models_command_core(&config, true, user_config_dir.clone(), {
+                        let backend = backend.clone();
+                        Box::new(move || Box::new(backend))
+                    }).await;
+                    assert_eq!(listing.exit_code, 0, "{}", listing.stderr);
+                    assert!(listing.stdout.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+                        .any(|entry| entry["provider"] == "openai" && entry["model"] == "fixture-chat" && entry["display_name"] == "Cached fixture"));
+                    let (output, stdout, stderr) = CommandOutput::capturing();
+                    let exit = run_non_interactive_core(
+                        &Cli::parse_from(["opi", "--no-tools"]),
+                        &config, "prompt for the cached model", None, None,
+                        opi_coding_agent::policy::ToolSelection::Disabled,
+                        opi_coding_agent::project_trust::TrustDecision::Untrusted,
+                        workspace_root, user_config_dir,
+                        Box::new(move || Box::new(backend)), None, output, |_| {},
+                    ).await;
+                    assert_eq!(exit, 0, "{}", stderr.lock().unwrap());
+                    assert!(stdout.lock().unwrap().contains("cached route"));
+                    let requests = server.received_requests().await.unwrap();
+                    assert_eq!(requests.len(), 1);
+                    assert!(!requests[0].headers.contains_key("x-catalog-origin"));
+                    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+                    assert_eq!(body["model"], "fixture-chat");
+                    assert_eq!(body["max_output_tokens"], 1024);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
         assert!(session_blocker.is_file());
     }
 
