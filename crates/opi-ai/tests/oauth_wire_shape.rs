@@ -10,7 +10,10 @@
 //!   keeps `x-api-key` and emits neither `authorization` nor the beta header.
 //! - A 401/403 on credential-managed routes maps to typed non-retryable
 //!   `ProviderError::CredentialRevoked`; static routes use bodyless
-//!   `AuthFailed`, independent of the header scheme.
+//!   `AuthFailed`, independent of the header scheme. On the `github-copilot`
+//!   route only an OAuth-grant provenance stays credential-managed: a static
+//!   Copilot token (PAT or `COPILOT_GITHUB_TOKEN`) has no refresh lifecycle
+//!   and rejects as a bodyless `AuthFailed`.
 //!
 //! Phase 17.5: providers no longer resolve auth themselves. Every dispatch
 //! supplies a `ResolvedAuth` through `Provider::stream_prepared`, so these
@@ -29,7 +32,9 @@ use std::sync::Arc;
 
 use futures_util::StreamExt;
 use opi_ai::api::shared::headers::ProviderHeaders;
-use opi_ai::auth::{AuthInvalidPolicy, AuthProvenance, AuthScheme, ResolvedAuth};
+use opi_ai::auth::{
+    AuthFallback, AuthInvalidPolicy, AuthProvenance, AuthProvenanceSource, AuthScheme, ResolvedAuth,
+};
 use opi_ai::http::HttpClient;
 use opi_ai::message::{InputContent, Message, UserMessage};
 use opi_ai::provider::{CacheRetention, Provider, ProviderError, Request, ThinkingConfig};
@@ -104,6 +109,22 @@ fn bearer_auth(token: &str) -> ResolvedAuth {
         base_url: None,
         account_id: None,
         provenance: AuthProvenance::default(),
+    }
+}
+
+/// Build the Bearer `ResolvedAuth` a stored GitHub Copilot OAuth grant
+/// produces (`GitHubCopilotOAuthProvider::to_auth`). The OAuth provenance is
+/// what keeps the `github-copilot` route credential-managed when it classifies
+/// a 401/403; a default-provenance Bearer is a static token on that route.
+fn copilot_oauth_bearer_auth(token: &str) -> ResolvedAuth {
+    ResolvedAuth {
+        provenance: AuthProvenance {
+            source: AuthProvenanceSource::OAuth {
+                kind: "github-copilot".to_owned(),
+            },
+            fallback: AuthFallback::NotAttempted,
+        },
+        ..bearer_auth(token)
     }
 }
 
@@ -346,7 +367,8 @@ async fn copilot_chat_401_maps_to_credential_revoked() {
         Arc::new(HttpClient::new()),
     );
     let request = sample_request("github-copilot:gpt-4o");
-    let mut stream = provider.stream_prepared(request.clone(), bearer_auth("copilot-token"));
+    let mut stream =
+        provider.stream_prepared(request.clone(), copilot_oauth_bearer_auth("copilot-token"));
     let err = stream
         .next()
         .await
@@ -358,6 +380,48 @@ async fn copilot_chat_401_maps_to_credential_revoked() {
         }
         other => panic!("expected CredentialRevoked, got {other:?}"),
     }
+    assert!(stream.next().await.is_none(), "failure must be terminal");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+/// A Copilot credential that is not an opi-owned OAuth grant (a PAT or
+/// `COPILOT_GITHUB_TOKEN`) has no refresh lifecycle. Its rejection must stay a
+/// bodyless `AuthFailed`, so a static token failure never revokes a stored
+/// OAuth account.
+#[tokio::test]
+async fn copilot_chat_static_token_401_uses_bodyless_auth_failed() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("unauthorized"))
+        .mount(&server)
+        .await;
+
+    let provider = OpenAiChatProvider::with_auth(
+        Some(server.uri()),
+        Default::default(),
+        "github-copilot".into(),
+        vec![],
+        Arc::new(HttpClient::new()),
+    );
+    let request = sample_request("github-copilot:gpt-4o");
+    let mut stream = provider.stream_prepared(request.clone(), bearer_auth("ghp-static"));
+    let err = stream
+        .next()
+        .await
+        .expect("an event")
+        .expect_err("401 yields an error");
+    assert!(
+        matches!(
+            accepted_failure_cause(&err, &request),
+            ProviderError::AuthFailed(message) if message == "provider rejected credentials"
+        ),
+        "a static Copilot token must not enter the credential lifecycle: {err:?}"
+    );
+    let rendered = format!("{err:?} {err}");
+    assert!(
+        !rendered.contains("unauthorized"),
+        "static Copilot 401 leaked the response body: {rendered}"
+    );
     assert!(stream.next().await.is_none(), "failure must be terminal");
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
