@@ -177,11 +177,13 @@ try {
     $zip.Dispose()
 }
 
-# Clean extracted staging tree. Expand into a fresh directory instead of
-# `Expand-Archive -Force`: newer Microsoft.PowerShell.Archive builds reach the
-# three-argument ExtractToDirectory overload through `-Force`, which Windows
-# PowerShell 5.1 on .NET Framework does not have.
-Expand-Archive -Path $Archive -DestinationPath $Extracted
+# Clean extracted staging tree. Expand through .NET rather than
+# `Expand-Archive`: the newer Microsoft.PowerShell.Archive on the
+# `windows-latest` image calls a three-argument ExtractToDirectory overload
+# that Windows PowerShell 5.1 on .NET Framework does not have, even without
+# `-Force`. The two-argument overload exists on every runtime and creates the
+# destination directory itself.
+[System.IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Extracted)
 
 # Self-verify (defense-in-depth against a copy/archive bug).
 $extractedSha = Get-Sha256Path (Join-Path $Extracted 'bin/opi-sandbox')
