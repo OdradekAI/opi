@@ -83,9 +83,17 @@ fn serve_traffic(
                 "silent" => {}
                 other => panic!("unexpected traffic {other}"),
             }
-            for _ in 0..fixture["ticks"].as_u64().unwrap() {
-                if stopped.recv_timeout(tick) != Err(mpsc::RecvTimeoutError::Timeout) {
-                    return;
+            // Space ticks against absolute instants. Relative waits accumulate
+            // every wake-up overshoot, and on a loaded runner the late frames
+            // then land after the client's re-armed idle deadline (callback hold
+            // plus the idle budget) although the planned silence fits inside it.
+            let start = std::time::Instant::now();
+            for index in 1..=fixture["ticks"].as_u64().unwrap() {
+                let due = start + tick * index as u32;
+                while let Some(remaining) = due.checked_duration_since(std::time::Instant::now()) {
+                    if stopped.recv_timeout(remaining) != Err(mpsc::RecvTimeoutError::Timeout) {
+                        return;
+                    }
                 }
                 if writer.write_all(&bytes).is_err() {
                     return;
