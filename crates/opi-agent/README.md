@@ -39,7 +39,7 @@ async fn ask(models: Arc<Models>) -> Result<(), AgentError> {
 
 ### Use it in your own project
 
-Create a binary project next to the `opi` checkout with `cargo new my-agent`. Use the following manifest and add the patch table below to the same file. Both the checkout and the published crate carry version `0.8.4`. These examples use the checkout's `Agent::for_model`. For the published version, use the configured `Agent::new` constructor.
+Create a binary project next to the `opi` checkout with `cargo new my-agent`. Use the following manifest and add the patch table below to the same file. Both the checkout and the published crate carry version `0.9.0`. These examples use the checkout's `Agent::for_model`. For the published version, use the configured `Agent::new` constructor.
 
 ```toml
 [package]
@@ -48,8 +48,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-opi-agent = "=0.8.4"
-opi-ai = "=0.8.4"
+opi-agent = "=0.9.0"
+opi-ai = "=0.9.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -80,8 +80,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-opi-agent = "=0.8.4"
-opi-ai = "=0.8.4"
+opi-agent = "=0.9.0"
+opi-ai = "=0.9.0"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tokio-util = "0.7"

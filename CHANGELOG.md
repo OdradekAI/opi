@@ -1,5 +1,7 @@
 ## Unreleased
 
+## 0.9.0 - 2026-12-16
+
 ### Breaking Changes
 
 - `ToolCallArgumentMapper::with_string_field_transform` callbacks now take

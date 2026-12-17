@@ -6,7 +6,7 @@ Record spans, events and metrics from Rust code. Pass a `TelemetryContext` into 
 
 ## Record your first trace
 
-For a binary project next to the `opi` checkout, add the local `0.8.4` crate to `Cargo.toml`. The in-memory example runs offline with the default features.
+For a binary project next to the `opi` checkout, add the local `0.9.0` crate to `Cargo.toml`. The in-memory example runs offline with the default features.
 
 ```toml
 [dependencies]

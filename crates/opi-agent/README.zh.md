@@ -39,7 +39,7 @@ async fn ask(models: Arc<Models>) -> Result<(), AgentError> {
 
 ### 接入自己的项目
 
-在 `opi` 仓库的同级目录运行 `cargo new my-agent`。用下面的清单替换新项目的 `Cargo.toml`，并把后面的补丁表追加到同一文件。当前源码和已发布的包都标记为 `0.8.4`。这里的 `Agent::for_model` 来自当前源码，已发布版本使用可配置的 `Agent::new` 构造器。
+在 `opi` 仓库的同级目录运行 `cargo new my-agent`。用下面的清单替换新项目的 `Cargo.toml`，并把后面的补丁表追加到同一文件。当前源码和已发布的包都标记为 `0.9.0`。这里的 `Agent::for_model` 来自当前源码，已发布版本使用可配置的 `Agent::new` 构造器。
 
 ```toml
 [package]
@@ -48,8 +48,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-opi-agent = "=0.8.4"
-opi-ai = "=0.8.4"
+opi-agent = "=0.9.0"
+opi-ai = "=0.9.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -80,8 +80,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-opi-agent = "=0.8.4"
-opi-ai = "=0.8.4"
+opi-agent = "=0.9.0"
+opi-ai = "=0.9.0"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tokio-util = "0.7"

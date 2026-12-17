@@ -8,7 +8,7 @@ Call chat, image and classification models from Rust. Start with a complete repl
 
 ## Installation
 
-Use Rust 1.97 or later. The examples below use this checkout of `0.8.4`, which includes APIs added since the registry release. Create a binary project next to the `opi` directory.
+Use Rust 1.97 or later. The examples below use this checkout of `0.9.0`, which includes APIs added since the registry release. Create a binary project next to the `opi` directory.
 
 ```sh
 cargo new hello-opi
